@@ -221,7 +221,6 @@ describe("ProjectNavigationPanel width persistence", () => {
 					canShowAgentSection
 					selectedAgentId={null}
 					clineProviderSettings={null}
-					featurebaseFeedbackState={undefined}
 					onSelectProject={() => {}}
 					onRemoveProject={async () => true}
 					onAddProject={() => {}}
@@ -283,11 +282,6 @@ describe("ProjectNavigationPanel width persistence", () => {
 		renderPanel({
 			selectedAgentId: "cline",
 			clineProviderSettings: CLINE_OAUTH_SETTINGS,
-			featurebaseFeedbackState: {
-				authState: "ready",
-				widgetOpenCount: 0,
-				openFeedbackWidget: vi.fn(async () => {}),
-			},
 		});
 		expect(container.textContent).toContain("Kanban is in beta. Help us improve by sharing your experience.");
 		expect(container.textContent).toContain("Send feedback");
