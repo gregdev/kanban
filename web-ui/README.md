@@ -33,3 +33,9 @@ Current behavior:
 - `pnpm run typecheck`
 - `pnpm run test`
 - `pnpm run e2e`
+
+## Icons
+
+`public/assets/icon-192.png` is the source artwork for the favicon. After
+changing the app icon, regenerate the committed ICO from the repo root with
+`pnpm run assets:favicon`.

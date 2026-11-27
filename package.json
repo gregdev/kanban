@@ -48,6 +48,7 @@
 	"packageManager": "pnpm@12.21.0",
 	"scripts": {
 		"clean": "shx rm -rf dist coverage",
+		"assets:favicon": "node scripts/make-favicon.mjs",
 		"build": "pnpm run clean && pnpm run web:build && node scripts/build.mjs && shx mkdir -p dist/web-ui && shx cp -r web-ui/dist/* dist/web-ui && node scripts/upload-sentry-sourcemaps.mjs && shx chmod +x dist/cli.js",
 		"dogfood": "node scripts/dogfood.mjs",
 		"link": "pnpm run build && pnpm add --global .",
