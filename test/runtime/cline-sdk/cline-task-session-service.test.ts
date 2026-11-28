@@ -2103,6 +2103,75 @@ describe("InMemoryClineTaskSessionService", () => {
 		);
 	});
 
+	it("still compacts persisted history when SDK context compaction is disabled", async () => {
+		const { service, runtime } = createTrackedService();
+		runtime.sendTaskSessionInputMock.mockRejectedValueOnce(
+			new Error("This model's maximum context length is 1000000 tokens. Your prompt is too long."),
+		);
+		runtime.readPersistedTaskSessionMock.mockResolvedValue({
+			record: {
+				sessionId: "task-1-failed",
+				source: "core" as ClinePersistedTaskSessionSnapshot["record"]["source"],
+				status: "failed",
+				startedAt: "2026-03-17T10:00:00.000Z",
+				updatedAt: "2026-03-17T10:05:00.000Z",
+				interactive: true,
+				provider: "anthropic",
+				model: "claude-sonnet-4-6",
+				cwd: "/tmp/worktree",
+				workspaceRoot: "/tmp/workspace-root",
+				enableTools: true,
+				enableSpawn: false,
+				enableTeams: false,
+				isSubagent: false,
+			},
+			messages: [
+				{ role: "user", content: "Initial prompt" },
+				{ role: "assistant", content: "Step 1 response" },
+				{ role: "user", content: "Step 2 request" },
+				{ role: "assistant", content: "Step 2 response" },
+				{ role: "assistant", content: "Tool output summary" },
+				{ role: "user", content: "Latest user request" },
+				{ role: "assistant", content: "Latest response" },
+			],
+		});
+
+		await service.startTaskSession({
+			taskId: "task-1",
+			cwd: "/tmp/worktree",
+			prompt: "Initial prompt",
+			clineContextCompaction: {
+				enabled: false,
+				strategy: "basic",
+				reserveTokens: null,
+				preserveRecentTokens: null,
+			},
+		});
+		await vi.waitFor(() => {
+			expect(runtime.startTaskSessionMock).toHaveBeenCalledTimes(1);
+		});
+		// Simulate a single oversized turn: compaction is off, yet the provider
+		// still rejects the request, so the truncated-history fallback must run.
+		expect(runtime.startTaskSessionMock.mock.calls[0]?.[0]?.clineContextCompaction?.enabled).toBe(false);
+
+		const nextSummary = await service.sendTaskSessionInput("task-1", "Try again");
+
+		expect(nextSummary?.state).toBe("running");
+		await vi.waitFor(() => {
+			expect(runtime.startTaskSessionMock).toHaveBeenCalledTimes(2);
+		});
+		expect(runtime.stopTaskSessionMock).toHaveBeenCalledWith("task-1");
+		const restartCall = runtime.startTaskSessionMock.mock.calls[1]?.[0];
+		const compactedMessages = restartCall?.initialMessages ?? [];
+		expect(compactedMessages.length).toBeGreaterThan(0);
+		expect(compactedMessages.length).toBeLessThan(7);
+		const compactedFirstContent =
+			typeof compactedMessages[0]?.content === "string"
+				? compactedMessages[0].content
+				: JSON.stringify(compactedMessages[0]?.content ?? "");
+		expect(compactedFirstContent).toContain("Previous conversation history was removed");
+	});
+
 	it("restarts the live session from persisted history after the SDK ends the task on send failure", async () => {
 		const { service, runtime } = createTrackedService();
 		runtime.readPersistedTaskSessionMock.mockResolvedValue({

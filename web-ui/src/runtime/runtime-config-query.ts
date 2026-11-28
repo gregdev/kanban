@@ -26,6 +26,7 @@ import type {
 	RuntimeClineReasoningEffort,
 	RuntimeClineUpdateProviderResponse,
 	RuntimeConfigResponse,
+	RuntimeConfigSaveRequest,
 	RuntimeDebugResetAllStateResponse,
 	RuntimeFeaturebaseTokenResponse,
 	RuntimeProjectShortcut,
@@ -38,19 +39,24 @@ export async function fetchRuntimeConfig(workspaceId: string | null): Promise<Ru
 	return await trpcClient.runtime.getConfig.query();
 }
 
+/** Partial runtime-config patch; omitted keys keep their persisted value. */
+export interface RuntimeConfigSaveInput {
+	selectedAgentId?: RuntimeAgentId;
+	selectedShortcutLabel?: string | null;
+	agentAutonomousModeEnabled?: boolean;
+	agentCommandTimeoutSec?: number;
+	/** Patch, not a full object: `strategy`/token budgets on disk are preserved. */
+	clineContextCompaction?: RuntimeConfigSaveRequest["clineContextCompaction"];
+	shortcuts?: RuntimeProjectShortcut[];
+	readyForReviewNotificationsEnabled?: boolean;
+	autoResumeInterruptedTasks?: boolean;
+	commitPromptTemplate?: string;
+	openPrPromptTemplate?: string;
+}
+
 export async function saveRuntimeConfig(
 	workspaceId: string | null,
-	nextConfig: {
-		selectedAgentId?: RuntimeAgentId;
-		selectedShortcutLabel?: string | null;
-		agentAutonomousModeEnabled?: boolean;
-		agentCommandTimeoutSec?: number;
-		shortcuts?: RuntimeProjectShortcut[];
-		readyForReviewNotificationsEnabled?: boolean;
-		autoResumeInterruptedTasks?: boolean;
-		commitPromptTemplate?: string;
-		openPrPromptTemplate?: string;
-	},
+	nextConfig: RuntimeConfigSaveInput,
 ): Promise<RuntimeConfigResponse> {
 	const trpcClient = getRuntimeTrpcClient(workspaceId);
 	return await trpcClient.runtime.saveConfig.mutate(nextConfig);

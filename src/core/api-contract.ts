@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+	runtimeClineContextCompactionConfigPatchSchema,
+	runtimeClineContextCompactionConfigSchema,
+} from "./context-compaction-config.js";
 import { resolveTaskTitle } from "./task-title.js";
 
 export const runtimeWorkspaceFileStatusSchema = z.enum([
@@ -963,6 +967,8 @@ export const runtimeConfigResponseSchema = z.object({
 	selectedShortcutLabel: z.string().nullable(),
 	agentAutonomousModeEnabled: z.boolean(),
 	agentCommandTimeoutSec: z.number().int().min(MIN_AGENT_COMMAND_TIMEOUT_SEC).max(MAX_AGENT_COMMAND_TIMEOUT_SEC),
+	/** Native Cline SDK context compaction settings, absent on older runtimes. */
+	clineContextCompaction: runtimeClineContextCompactionConfigSchema.optional(),
 	debugModeEnabled: z.boolean().optional(),
 	effectiveCommand: z.string().nullable(),
 	globalConfigPath: z.string(),
@@ -993,6 +999,8 @@ export const runtimeConfigSaveRequestSchema = z.object({
 		.min(MIN_AGENT_COMMAND_TIMEOUT_SEC)
 		.max(MAX_AGENT_COMMAND_TIMEOUT_SEC)
 		.optional(),
+	/** Partial patch; omitted fields keep their current value. */
+	clineContextCompaction: runtimeClineContextCompactionConfigPatchSchema.optional(),
 	shortcuts: z.array(runtimeProjectShortcutSchema).optional(),
 	readyForReviewNotificationsEnabled: z.boolean().optional(),
 	autoResumeInterruptedTasks: z.boolean().optional(),

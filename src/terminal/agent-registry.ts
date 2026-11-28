@@ -112,6 +112,7 @@ export function buildRuntimeConfigResponse(
 		selectedShortcutLabel: runtimeConfig.selectedShortcutLabel,
 		agentAutonomousModeEnabled: runtimeConfig.agentAutonomousModeEnabled,
 		agentCommandTimeoutSec: runtimeConfig.agentCommandTimeoutSec,
+		clineContextCompaction: runtimeConfig.clineContextCompaction,
 		debugModeEnabled: isRuntimeDebugModeEnabled(),
 		effectiveCommand,
 		globalConfigPath: runtimeConfig.globalConfigPath,

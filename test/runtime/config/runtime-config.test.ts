@@ -544,6 +544,120 @@ describe("runtime-config auto agent selection", { concurrent: false }, () => {
 		}
 	});
 
+	it("normalizes and clamps native Cline context compaction settings", async () => {
+		const { path: tempHome, cleanup: cleanupHome } = createTempDir("kanban-home-runtime-config-compaction-");
+		const { path: tempProject, cleanup: cleanupProject } = createTempDir("kanban-project-runtime-config-compaction-");
+		const runtimeConfigDir = join(tempHome, ".cline", "kanban");
+		mkdirSync(runtimeConfigDir, { recursive: true });
+		const writeGlobalConfig = (clineContextCompaction: unknown) => {
+			writeFileSync(
+				join(runtimeConfigDir, "config.json"),
+				JSON.stringify({ selectedAgentId: "cline", clineContextCompaction }, null, 2),
+				"utf8",
+			);
+		};
+
+		try {
+			await withTemporaryEnv({ home: tempHome }, async () => {
+				writeGlobalConfig(undefined);
+				expect((await loadRuntimeConfig(tempProject)).clineContextCompaction).toEqual({
+					enabled: true,
+					strategy: "agentic",
+					reserveTokens: null,
+					preserveRecentTokens: null,
+				});
+
+				writeGlobalConfig({
+					enabled: "not-a-boolean",
+					strategy: "unsupported",
+					reserveTokens: 10,
+					preserveRecentTokens: Number.MAX_SAFE_INTEGER,
+				});
+				expect((await loadRuntimeConfig(tempProject)).clineContextCompaction).toEqual({
+					enabled: true,
+					strategy: "agentic",
+					reserveTokens: 1_000,
+					preserveRecentTokens: 1_000_000,
+				});
+
+				writeGlobalConfig({ enabled: false, strategy: "basic", reserveTokens: null });
+				expect((await loadRuntimeConfig(tempProject)).clineContextCompaction).toEqual({
+					enabled: false,
+					strategy: "basic",
+					reserveTokens: null,
+					preserveRecentTokens: null,
+				});
+			});
+		} finally {
+			cleanupProject();
+			cleanupHome();
+		}
+	});
+
+	it("persists only non-default native Cline context compaction settings", async () => {
+		const { path: tempHome, cleanup: cleanupHome } = createTempDir("kanban-home-runtime-config-compaction-persist-");
+		const { path: tempProject, cleanup: cleanupProject } = createTempDir(
+			"kanban-project-runtime-config-compaction-persist-",
+		);
+		const readPayload = () =>
+			JSON.parse(readFileSync(join(tempHome, ".cline", "kanban", "config.json"), "utf8")) as {
+				clineContextCompaction?: Record<string, unknown>;
+			};
+
+		try {
+			await withTemporaryEnv({ home: tempHome }, async () => {
+				await loadRuntimeConfig(tempProject);
+
+				const updated = await updateRuntimeConfig(tempProject, {
+					clineContextCompaction: { enabled: false, reserveTokens: 60_000 },
+				});
+				expect(updated.clineContextCompaction).toEqual({
+					enabled: false,
+					strategy: "agentic",
+					reserveTokens: 60_000,
+					preserveRecentTokens: null,
+				});
+				expect(readPayload().clineContextCompaction).toEqual({ enabled: false, reserveTokens: 60_000 });
+
+				// A partial patch keeps the settings it does not mention.
+				const patched = await updateRuntimeConfig(tempProject, {
+					clineContextCompaction: { preserveRecentTokens: 12_000 },
+				});
+				expect(patched.clineContextCompaction).toEqual({
+					enabled: false,
+					strategy: "agentic",
+					reserveTokens: 60_000,
+					preserveRecentTokens: 12_000,
+				});
+				expect(readPayload().clineContextCompaction).toEqual({
+					enabled: false,
+					reserveTokens: 60_000,
+					preserveRecentTokens: 12_000,
+				});
+
+				const reset = await updateRuntimeConfig(tempProject, {
+					clineContextCompaction: {
+						enabled: true,
+						strategy: "agentic",
+						reserveTokens: null,
+						preserveRecentTokens: null,
+					},
+				});
+				expect(reset.clineContextCompaction).toEqual({
+					enabled: true,
+					strategy: "agentic",
+					reserveTokens: null,
+					preserveRecentTokens: null,
+				});
+				expect(readPayload().clineContextCompaction).toBeUndefined();
+				expect((await loadRuntimeConfig(tempProject)).clineContextCompaction.strategy).toBe("agentic");
+			});
+		} finally {
+			cleanupProject();
+			cleanupHome();
+		}
+	});
+
 	it("normalizes configured agent env and PATH additions", async () => {
 		if (process.platform === "win32") {
 			return;

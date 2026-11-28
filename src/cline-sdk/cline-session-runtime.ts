@@ -2,6 +2,10 @@
 // This is the runtime-facing layer for starting, looking up, resuming, and
 // stopping native Cline sessions without exposing SDK details upstream.
 import type { RuntimeClineReasoningEffort, RuntimeTaskImage, RuntimeTaskSessionMode } from "../core/api-contract";
+import {
+	normalizeRuntimeClineContextCompactionConfig,
+	type RuntimeClineContextCompactionConfig,
+} from "../core/context-compaction-config";
 import { createClineConversationRepairHooks, repairClinePersistedToolResults } from "./cline-conversation-repair";
 import { extractClineSessionId } from "./cline-event-adapter";
 import {
@@ -24,6 +28,7 @@ import { buildSessionIdPrefix, createSessionId } from "./cline-session-state";
 import { createClineToolInputDiagnosisHooks } from "./cline-tool-input-diagnosis";
 import { CLINE_MODEL_CATALOG_DEFAULTS } from "./sdk-provider-boundary";
 import {
+	type ClineSdkCompactionConfig,
 	type ClineSdkExtraTool,
 	type ClineSdkPersistedMessage,
 	type ClineSdkSessionHost,
@@ -82,6 +87,22 @@ function toSdkUserImages(images?: RuntimeTaskImage[]): string[] | undefined {
 	return userImages.length > 0 ? userImages : undefined;
 }
 
+/**
+ * Translate Kanban's normalized compaction preference into the SDK session
+ * start config. Kanban's own default is explicit (enabled, `agentic`) so a
+ * session never silently falls back to the SDK's non-summarising `basic`
+ * strategy; `null` budgets are omitted so the SDK keeps its own defaults.
+ */
+function toSdkCompactionConfig(config?: RuntimeClineContextCompactionConfig): ClineSdkCompactionConfig {
+	const normalized = normalizeRuntimeClineContextCompactionConfig(config);
+	return {
+		enabled: normalized.enabled,
+		strategy: normalized.strategy,
+		...(normalized.reserveTokens !== null ? { reserveTokens: normalized.reserveTokens } : {}),
+		...(normalized.preserveRecentTokens !== null ? { preserveRecentTokens: normalized.preserveRecentTokens } : {}),
+	};
+}
+
 export interface StartClineSessionRuntimeRequest {
 	taskId: string;
 	cwd: string;
@@ -99,6 +120,8 @@ export interface StartClineSessionRuntimeRequest {
 	systemPrompt: string;
 	/** Per-command timeout for the native agent's `run_commands` tool. */
 	agentCommandTimeoutSec?: number;
+	/** SDK-side context compaction settings; omitted means enabled + `agentic`. */
+	clineContextCompaction?: RuntimeClineContextCompactionConfig;
 	userInstructionService?: ClineSdkUserInstructionService;
 	requestToolApproval?: (request: ClineSdkToolApprovalRequest) => Promise<ClineSdkToolApprovalResult>;
 }
@@ -253,6 +276,7 @@ export class InMemoryClineSessionRuntime implements ClineSessionRuntime {
 			reasoningEffort: request.reasoningEffort,
 			systemPrompt: request.systemPrompt,
 			agentCommandTimeoutSec: request.agentCommandTimeoutSec,
+			clineContextCompaction: request.clineContextCompaction,
 			taskTitle: request.taskTitle,
 			userInstructionService: request.userInstructionService,
 			requestToolApproval: request.requestToolApproval,
@@ -322,6 +346,9 @@ export class InMemoryClineSessionRuntime implements ClineSessionRuntime {
 					execution: {
 						maxConsecutiveMistakes: DEFAULT_CLINE_MAX_CONSECUTIVE_MISTAKES,
 					},
+					// Primary context-overflow defence: the SDK summarises older
+					// turns before the provider ever rejects an oversized request.
+					compaction: toSdkCompactionConfig(request.clineContextCompaction),
 					systemPrompt: request.systemPrompt,
 				},
 				initialMessages,
@@ -372,6 +399,7 @@ export class InMemoryClineSessionRuntime implements ClineSessionRuntime {
 				baseUrl: request.baseUrl,
 				reasoningEffort: request.reasoningEffort,
 				agentCommandTimeoutSec: request.agentCommandTimeoutSec,
+				clineContextCompaction: request.clineContextCompaction,
 			}),
 		});
 		if (shouldSendInitialTurn) {

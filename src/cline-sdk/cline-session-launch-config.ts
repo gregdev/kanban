@@ -7,6 +7,11 @@
 // after the runtime process exits. Secrets are never written here: the API key
 // is resolved from provider settings on every restart.
 import type { RuntimeClineReasoningEffort, RuntimeTaskSessionMode } from "../core/api-contract";
+import {
+	isDefaultRuntimeClineContextCompactionConfig,
+	normalizeRuntimeClineContextCompactionConfig,
+	type RuntimeClineContextCompactionConfig,
+} from "../core/context-compaction-config";
 import type {
 	ClineSdkSessionRecord,
 	ClineSdkToolApprovalRequest,
@@ -27,6 +32,8 @@ export interface PersistedClineStartConfig {
 	baseUrl: string | null;
 	reasoningEffort?: RuntimeClineReasoningEffort | null;
 	agentCommandTimeoutSec?: number;
+	/** Normalized on read; only the non-default overrides are written to disk. */
+	clineContextCompaction?: RuntimeClineContextCompactionConfig;
 	updatedAt: string;
 }
 
@@ -38,6 +45,7 @@ export interface CreatePersistedClineStartConfigInput {
 	baseUrl?: string | null;
 	reasoningEffort?: RuntimeClineReasoningEffort | null;
 	agentCommandTimeoutSec?: number;
+	clineContextCompaction?: RuntimeClineContextCompactionConfig;
 }
 
 /** Build the secret-free start config persisted alongside the SDK session record. */
@@ -56,8 +64,20 @@ export function createPersistedClineStartConfig(
 		input.agentCommandTimeoutSec > 0
 			? { agentCommandTimeoutSec: input.agentCommandTimeoutSec }
 			: {}),
+		...toPersistedCompactionConfig(input.clineContextCompaction),
 		updatedAt: new Date().toISOString(),
 	};
+}
+
+/** Persist the full normalized config, and only when it overrides a default. */
+function toPersistedCompactionConfig(config: RuntimeClineContextCompactionConfig | undefined): {
+	clineContextCompaction?: RuntimeClineContextCompactionConfig;
+} {
+	if (!config) {
+		return {};
+	}
+	const normalized = normalizeRuntimeClineContextCompactionConfig(config);
+	return isDefaultRuntimeClineContextCompactionConfig(normalized) ? {} : { clineContextCompaction: normalized };
 }
 
 /** Read and validate the Kanban start config stored on a persisted SDK session. */
@@ -82,6 +102,7 @@ export function readPersistedClineStartConfig(
 		rawStartConfig.agentCommandTimeoutSec > 0
 			? rawStartConfig.agentCommandTimeoutSec
 			: undefined;
+	const persistedContextCompaction = rawStartConfig.clineContextCompaction;
 	return {
 		taskId,
 		providerId,
@@ -90,6 +111,9 @@ export function readPersistedClineStartConfig(
 		baseUrl: readNonEmptyString(rawStartConfig.baseUrl),
 		...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
 		...(agentCommandTimeoutSec !== undefined ? { agentCommandTimeoutSec } : {}),
+		...(isRecord(persistedContextCompaction)
+			? { clineContextCompaction: normalizeRuntimeClineContextCompactionConfig(persistedContextCompaction) }
+			: {}),
 		updatedAt: readNonEmptyString(rawStartConfig.updatedAt) ?? "",
 	};
 }
@@ -117,6 +141,7 @@ export interface ClineRestartLaunchContext {
 	systemPrompt?: string | null;
 	taskTitle?: string | null;
 	agentCommandTimeoutSec?: number;
+	clineContextCompaction?: RuntimeClineContextCompactionConfig;
 	userInstructionService?: ClineSdkUserInstructionService;
 	requestToolApproval?: (request: ClineSdkToolApprovalRequest) => Promise<ClineSdkToolApprovalResult>;
 }
@@ -139,6 +164,7 @@ export interface ClineRestartLaunchRequest {
 	reasoningEffort?: RuntimeClineReasoningEffort | null;
 	taskTitle?: string;
 	agentCommandTimeoutSec?: number;
+	clineContextCompaction?: RuntimeClineContextCompactionConfig;
 	userInstructionService?: ClineSdkUserInstructionService;
 	requestToolApproval?: (request: ClineSdkToolApprovalRequest) => Promise<ClineSdkToolApprovalResult>;
 }
@@ -175,6 +201,7 @@ export function resolveClineRestartLaunchRequest(input: {
 	}
 	const reasoningEffort = firstDefined(persisted?.reasoningEffort, context?.reasoningEffort);
 	const agentCommandTimeoutSec = firstDefined(persisted?.agentCommandTimeoutSec, context?.agentCommandTimeoutSec);
+	const clineContextCompaction = firstDefined(persisted?.clineContextCompaction, context?.clineContextCompaction);
 	const taskTitle = readNonEmptyString(context?.taskTitle) ?? readPersistedClineSessionTitle(record);
 	return {
 		cwd,
@@ -187,6 +214,7 @@ export function resolveClineRestartLaunchRequest(input: {
 		...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
 		...(taskTitle ? { taskTitle } : {}),
 		...(agentCommandTimeoutSec !== undefined ? { agentCommandTimeoutSec } : {}),
+		...(clineContextCompaction !== undefined ? { clineContextCompaction } : {}),
 		...(context?.userInstructionService ? { userInstructionService: context.userInstructionService } : {}),
 		...(context?.requestToolApproval ? { requestToolApproval: context.requestToolApproval } : {}),
 	};

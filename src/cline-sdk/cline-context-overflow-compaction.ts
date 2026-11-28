@@ -1,8 +1,17 @@
 import type { ClineSdkPersistedMessage } from "./sdk-runtime-boundary";
 
 /**
- * Temporary Kanban-side fallback for context overflow recovery.
- * TODO: remove this once SDK-side pluggable compaction policies are available and wired through Kanban.
+ * Last-resort Kanban-side fallback for context overflow recovery.
+ *
+ * SDK-side compaction (`compaction` on the session start config, wired up in
+ * `cline-session-runtime.ts`) is now the primary path: it summarises older
+ * turns before a provider ever rejects an oversized request. This module only
+ * covers the case that cannot: a single oversized turn whose own provider
+ * payload still exceeds the window right after compaction. There, the session is
+ * rebuilt from a truncated history so the turn can proceed.
+ *
+ * TODO: remove this once the SDK can shrink a single oversized turn, or once
+ * compaction has a pre-send guard that makes the provider rejection impossible.
  */
 const CONTEXT_OVERFLOW_ERROR_PATTERNS = [
 	/prompt is too long/i,

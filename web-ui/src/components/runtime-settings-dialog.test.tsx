@@ -444,6 +444,72 @@ describe("RuntimeSettingsDialog", () => {
 		);
 	});
 
+	it("surfaces and saves the native agent context compaction toggle", async () => {
+		await act(async () => {
+			root.render(
+				<RuntimeSettingsDialog
+					open={true}
+					workspaceId={"workspace-1"}
+					initialConfig={savedClineOauthConfig}
+					onOpenChange={() => {}}
+				/>,
+			);
+		});
+
+		const compactionSwitch = document.querySelector(
+			'button[role="switch"][aria-label="Compact conversation context"]',
+		) as HTMLButtonElement | null;
+		expect(compactionSwitch).toBeInstanceOf(HTMLButtonElement);
+		// The fixture predates the setting, so the runtime default (enabled) applies.
+		expect(compactionSwitch?.getAttribute("aria-checked")).toBe("true");
+
+		await act(async () => {
+			compactionSwitch?.click();
+		});
+		expect(compactionSwitch?.getAttribute("aria-checked")).toBe("false");
+
+		const saveButton = findButtonByText(document.body, "Save");
+		expect(saveButton?.disabled).toBe(false);
+
+		await act(async () => {
+			saveButton?.click();
+		});
+
+		// Only `enabled` is patched; strategy and token budgets stay config-file owned.
+		expect(runtimeConfigSaveMock).toHaveBeenCalledWith(
+			expect.objectContaining({ clineContextCompaction: { enabled: false } }),
+		);
+	});
+
+	it("reflects a disabled persisted context compaction preference", async () => {
+		await act(async () => {
+			root.render(
+				<RuntimeSettingsDialog
+					open={true}
+					workspaceId={"workspace-1"}
+					initialConfig={
+						{
+							...savedClineOauthConfig,
+							clineContextCompaction: {
+								enabled: false,
+								strategy: "agentic",
+								reserveTokens: null,
+								preserveRecentTokens: null,
+							},
+						} as RuntimeConfigResponse
+					}
+					onOpenChange={() => {}}
+				/>,
+			);
+		});
+
+		const compactionSwitch = document.querySelector(
+			'button[role="switch"][aria-label="Compact conversation context"]',
+		) as HTMLButtonElement | null;
+		expect(compactionSwitch).toBeInstanceOf(HTMLButtonElement);
+		expect(compactionSwitch?.getAttribute("aria-checked")).toBe("false");
+	});
+
 	it("forwards cline setup saves to the dialog onSaved callback", async () => {
 		const handleSaved = vi.fn();
 		await act(async () => {

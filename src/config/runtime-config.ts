@@ -12,6 +12,13 @@ import {
 	type RuntimeAgentId,
 	type RuntimeProjectShortcut,
 } from "../core/api-contract";
+import {
+	areRuntimeClineContextCompactionConfigsEqual,
+	normalizeRuntimeClineContextCompactionConfig,
+	type RuntimeClineContextCompactionConfig,
+	type RuntimeClineContextCompactionConfigPatch,
+	toPersistedRuntimeClineContextCompactionConfig,
+} from "../core/context-compaction-config";
 import { type LockRequest, lockedFileSystem } from "../fs/locked-file-system";
 import { detectInstalledCommands } from "../terminal/agent-registry";
 import {
@@ -48,6 +55,11 @@ interface RuntimeGlobalConfigFileShape {
 	 * only sent for this kickoff and never written back to the board card.
 	 */
 	dependencyHandoffContextEnabled?: boolean;
+	/**
+	 * SDK-side context compaction for native Cline sessions. Only overrides are
+	 * persisted; absence means the defaults (enabled, `agentic`).
+	 */
+	clineContextCompaction?: RuntimeClineContextCompactionConfigPatch;
 }
 
 interface RuntimeProjectConfigFileShape {
@@ -73,6 +85,8 @@ export interface RuntimeConfigState {
 	autoResumeInterruptedTasks: boolean;
 	/** Gates the harness handoff note for auto-started linked dependents. */
 	dependencyHandoffContextEnabled: boolean;
+	/** SDK-side context compaction for native Cline task sessions. */
+	clineContextCompaction: RuntimeClineContextCompactionConfig;
 }
 
 export interface RuntimeConfigUpdateInput {
@@ -88,6 +102,8 @@ export interface RuntimeConfigUpdateInput {
 	agentPathPrepend?: string[];
 	autoResumeInterruptedTasks?: boolean;
 	dependencyHandoffContextEnabled?: boolean;
+	/** Partial patch merged onto the current compaction settings. */
+	clineContextCompaction?: RuntimeClineContextCompactionConfigPatch;
 }
 
 const DEFAULT_AGENT_ID: RuntimeAgentId = "cline";
@@ -337,6 +353,7 @@ function toRuntimeConfigState({
 			globalConfig?.dependencyHandoffContextEnabled,
 			DEFAULT_DEPENDENCY_HANDOFF_CONTEXT_ENABLED,
 		),
+		clineContextCompaction: normalizeRuntimeClineContextCompactionConfig(globalConfig?.clineContextCompaction),
 	};
 }
 
@@ -363,6 +380,7 @@ async function writeRuntimeGlobalConfigFile(
 		agentPathPrepend?: string[];
 		autoResumeInterruptedTasks?: boolean;
 		dependencyHandoffContextEnabled?: boolean;
+		clineContextCompaction?: RuntimeClineContextCompactionConfig;
 	},
 ): Promise<void> {
 	const existing = await readRuntimeConfigFile<RuntimeGlobalConfigFileShape>(configPath);
@@ -406,6 +424,12 @@ async function writeRuntimeGlobalConfigFile(
 		config.openPrPromptTemplate === undefined
 			? DEFAULT_OPEN_PR_PROMPT_TEMPLATE
 			: normalizePromptTemplate(config.openPrPromptTemplate, DEFAULT_OPEN_PR_PROMPT_TEMPLATE);
+	// Compaction is a nested patch: an omitted config preserves whatever is on
+	// disk, and normalization fills the fields the stored patch leaves out.
+	const clineContextCompaction =
+		config.clineContextCompaction === undefined
+			? normalizeRuntimeClineContextCompactionConfig(existing?.clineContextCompaction)
+			: normalizeRuntimeClineContextCompactionConfig(config.clineContextCompaction);
 
 	const payload: RuntimeGlobalConfigFileShape = {};
 	if (selectedAgentId !== undefined) {
@@ -455,6 +479,11 @@ async function writeRuntimeGlobalConfigFile(
 	}
 	if (hasOwnKey(existing, "openPrPromptTemplate") || openPrPromptTemplate !== DEFAULT_OPEN_PR_PROMPT_TEMPLATE) {
 		payload.openPrPromptTemplate = openPrPromptTemplate;
+	}
+	// Only persist overrides; the defaults are represented by the key's absence.
+	const persistedContextCompaction = toPersistedRuntimeClineContextCompactionConfig(clineContextCompaction);
+	if (Object.keys(persistedContextCompaction).length > 0) {
+		payload.clineContextCompaction = persistedContextCompaction;
 	}
 
 	// Agent env keys are opt-in: preserve and normalize whatever is on disk when the
@@ -562,6 +591,7 @@ function createRuntimeConfigStateFromValues(input: {
 	agentPathPrepend?: string[];
 	autoResumeInterruptedTasks?: boolean;
 	dependencyHandoffContextEnabled?: boolean;
+	clineContextCompaction?: RuntimeClineContextCompactionConfig;
 }): RuntimeConfigState {
 	return {
 		globalConfigPath: input.globalConfigPath,
@@ -592,6 +622,7 @@ function createRuntimeConfigStateFromValues(input: {
 			input.dependencyHandoffContextEnabled,
 			DEFAULT_DEPENDENCY_HANDOFF_CONTEXT_ENABLED,
 		),
+		clineContextCompaction: normalizeRuntimeClineContextCompactionConfig(input.clineContextCompaction),
 	};
 }
 
@@ -611,6 +642,7 @@ export function toGlobalRuntimeConfigState(current: RuntimeConfigState): Runtime
 		agentPathPrepend: current.agentPathPrepend,
 		autoResumeInterruptedTasks: current.autoResumeInterruptedTasks,
 		dependencyHandoffContextEnabled: current.dependencyHandoffContextEnabled,
+		clineContextCompaction: current.clineContextCompaction,
 	});
 }
 
@@ -651,6 +683,7 @@ export async function saveRuntimeConfig(
 		agentPathPrepend?: string[];
 		autoResumeInterruptedTasks: boolean;
 		dependencyHandoffContextEnabled?: boolean;
+		clineContextCompaction?: RuntimeClineContextCompactionConfig;
 	},
 ): Promise<RuntimeConfigState> {
 	const { globalConfigPath, projectConfigPath } = resolveRuntimeConfigPaths(cwd);
@@ -667,6 +700,7 @@ export async function saveRuntimeConfig(
 			agentPathPrepend: config.agentPathPrepend,
 			autoResumeInterruptedTasks: config.autoResumeInterruptedTasks,
 			dependencyHandoffContextEnabled: config.dependencyHandoffContextEnabled,
+			clineContextCompaction: config.clineContextCompaction,
 		});
 		await writeRuntimeProjectConfigFile(projectConfigPath, { shortcuts: config.shortcuts });
 		return createRuntimeConfigStateFromValues({
@@ -717,6 +751,13 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			autoResumeInterruptedTasks: updates.autoResumeInterruptedTasks ?? current.autoResumeInterruptedTasks,
 			dependencyHandoffContextEnabled:
 				updates.dependencyHandoffContextEnabled ?? current.dependencyHandoffContextEnabled,
+			clineContextCompaction:
+				updates.clineContextCompaction === undefined
+					? current.clineContextCompaction
+					: normalizeRuntimeClineContextCompactionConfig(
+							updates.clineContextCompaction,
+							current.clineContextCompaction,
+						),
 		};
 
 		const hasChanges =
@@ -731,6 +772,10 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			!areAgentPathPrependValuesEqual(nextConfig.agentPathPrepend, current.agentPathPrepend) ||
 			nextConfig.autoResumeInterruptedTasks !== current.autoResumeInterruptedTasks ||
 			nextConfig.dependencyHandoffContextEnabled !== current.dependencyHandoffContextEnabled ||
+			!areRuntimeClineContextCompactionConfigsEqual(
+				nextConfig.clineContextCompaction,
+				current.clineContextCompaction,
+			) ||
 			!areRuntimeProjectShortcutsEqual(nextConfig.shortcuts, current.shortcuts);
 
 		if (!hasChanges) {
@@ -749,6 +794,7 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			agentPathPrepend: nextConfig.agentPathPrepend,
 			autoResumeInterruptedTasks: nextConfig.autoResumeInterruptedTasks,
 			dependencyHandoffContextEnabled: nextConfig.dependencyHandoffContextEnabled,
+			clineContextCompaction: nextConfig.clineContextCompaction,
 		});
 		await writeRuntimeProjectConfigFile(projectConfigPath, {
 			shortcuts: nextConfig.shortcuts,
@@ -768,6 +814,7 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			agentPathPrepend: nextConfig.agentPathPrepend,
 			autoResumeInterruptedTasks: nextConfig.autoResumeInterruptedTasks,
 			dependencyHandoffContextEnabled: nextConfig.dependencyHandoffContextEnabled,
+			clineContextCompaction: nextConfig.clineContextCompaction,
 		});
 	});
 }
@@ -809,6 +856,13 @@ export async function updateGlobalRuntimeConfig(
 				autoResumeInterruptedTasks: updates.autoResumeInterruptedTasks ?? current.autoResumeInterruptedTasks,
 				dependencyHandoffContextEnabled:
 					updates.dependencyHandoffContextEnabled ?? current.dependencyHandoffContextEnabled,
+				clineContextCompaction:
+					updates.clineContextCompaction === undefined
+						? current.clineContextCompaction
+						: normalizeRuntimeClineContextCompactionConfig(
+								updates.clineContextCompaction,
+								current.clineContextCompaction,
+							),
 			};
 
 			const hasChanges =
@@ -822,7 +876,11 @@ export async function updateGlobalRuntimeConfig(
 				!areAgentEnvValuesEqual(nextConfig.agentEnv, current.agentEnv) ||
 				!areAgentPathPrependValuesEqual(nextConfig.agentPathPrepend, current.agentPathPrepend) ||
 				nextConfig.autoResumeInterruptedTasks !== current.autoResumeInterruptedTasks ||
-				nextConfig.dependencyHandoffContextEnabled !== current.dependencyHandoffContextEnabled;
+				nextConfig.dependencyHandoffContextEnabled !== current.dependencyHandoffContextEnabled ||
+				!areRuntimeClineContextCompactionConfigsEqual(
+					nextConfig.clineContextCompaction,
+					current.clineContextCompaction,
+				);
 
 			if (!hasChanges) {
 				return current;
@@ -840,6 +898,7 @@ export async function updateGlobalRuntimeConfig(
 				agentPathPrepend: nextConfig.agentPathPrepend,
 				autoResumeInterruptedTasks: nextConfig.autoResumeInterruptedTasks,
 				dependencyHandoffContextEnabled: nextConfig.dependencyHandoffContextEnabled,
+				clineContextCompaction: nextConfig.clineContextCompaction,
 			});
 
 			return createRuntimeConfigStateFromValues({
@@ -857,6 +916,7 @@ export async function updateGlobalRuntimeConfig(
 				agentPathPrepend: nextConfig.agentPathPrepend,
 				autoResumeInterruptedTasks: nextConfig.autoResumeInterruptedTasks,
 				dependencyHandoffContextEnabled: nextConfig.dependencyHandoffContextEnabled,
+				clineContextCompaction: nextConfig.clineContextCompaction,
 			});
 		},
 	);

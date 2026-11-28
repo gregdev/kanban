@@ -1384,4 +1384,116 @@ describe("InMemoryClineSessionRuntime", () => {
 		expect((error as Error).message).toContain("Restart the task");
 		expect(fakeHost.start).not.toHaveBeenCalled();
 	});
+
+	it("enables SDK context compaction by default and forwards configured values", async () => {
+		const fakeHost = {
+			start: vi.fn(async (input: { config?: { sessionId?: string } }) => ({
+				sessionId: input.config?.sessionId ?? "session-1",
+				result: {},
+			})),
+			send: vi.fn(async () => ({})),
+			stop: vi.fn(async () => {}),
+			abort: vi.fn(async () => {}),
+			delete: vi.fn(async () => true),
+			dispose: vi.fn(async () => {}),
+			get: vi.fn(async () => undefined),
+			list: vi.fn(async () => []),
+			readMessages: vi.fn(async () => []),
+			subscribe: vi.fn(() => () => {}),
+		};
+		const runtime = createInMemoryClineSessionRuntime({
+			createSessionHost: async () => fakeHost,
+			createMcpRuntimeService: createNoopMcpRuntimeService,
+		});
+
+		await runtime.startTaskSession({
+			taskId: "task-1",
+			cwd: "/tmp/worktree",
+			prompt: "",
+			providerId: "anthropic",
+			modelId: "claude-sonnet-4-6",
+			systemPrompt: "You are a helpful coding assistant.",
+		});
+		expect(fakeHost.start).toHaveBeenCalledWith(
+			expect.objectContaining({
+				config: expect.objectContaining({
+					compaction: { enabled: true, strategy: "agentic" },
+				}),
+			}),
+		);
+
+		await runtime.startTaskSession({
+			taskId: "task-2",
+			cwd: "/tmp/worktree",
+			prompt: "",
+			providerId: "anthropic",
+			modelId: "claude-sonnet-4-6",
+			systemPrompt: "You are a helpful coding assistant.",
+			clineContextCompaction: {
+				enabled: true,
+				strategy: "agentic",
+				reserveTokens: 40_000,
+				preserveRecentTokens: 12_000,
+			},
+		});
+		expect(fakeHost.start).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				config: expect.objectContaining({
+					compaction: {
+						enabled: true,
+						strategy: "agentic",
+						reserveTokens: 40_000,
+						preserveRecentTokens: 12_000,
+					},
+				}),
+			}),
+		);
+	});
+
+	it("keeps context compaction settings across an in-process restart", async () => {
+		const fakeHost = {
+			start: vi.fn(async (input: { config?: { sessionId?: string } }) => ({
+				sessionId: input.config?.sessionId ?? "session-1",
+				result: {},
+			})),
+			send: vi.fn(async () => ({})),
+			stop: vi.fn(async () => {}),
+			abort: vi.fn(async () => {}),
+			delete: vi.fn(async () => true),
+			dispose: vi.fn(async () => {}),
+			get: vi.fn(async () => undefined),
+			list: vi.fn(async () => []),
+			readMessages: vi.fn(async () => []),
+			subscribe: vi.fn(() => () => {}),
+		};
+		const runtime = createInMemoryClineSessionRuntime({
+			createSessionHost: async () => fakeHost,
+			createMcpRuntimeService: createNoopMcpRuntimeService,
+		});
+
+		await runtime.startTaskSession({
+			taskId: "task-1",
+			cwd: "/tmp/worktree",
+			prompt: "",
+			providerId: "anthropic",
+			modelId: "claude-sonnet-4-6",
+			systemPrompt: "You are a helpful coding assistant.",
+			clineContextCompaction: {
+				enabled: false,
+				strategy: "basic",
+				reserveTokens: null,
+				preserveRecentTokens: null,
+			},
+		});
+		await runtime.restartTaskSession({ taskId: "task-1", prompt: "Continue" });
+
+		expect(fakeHost.start).toHaveBeenCalledTimes(2);
+		expect(fakeHost.start.mock.calls[1]?.[0]).toEqual(
+			expect.objectContaining({
+				config: expect.objectContaining({
+					compaction: { enabled: false, strategy: "basic" },
+				}),
+			}),
+		);
+	});
 });

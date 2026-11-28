@@ -282,6 +282,7 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 						baseUrl: clineLaunchConfig.baseUrl,
 						reasoningEffort: clineLaunchConfig.reasoningEffort,
 						agentCommandTimeoutSec: scopedRuntimeConfig.agentCommandTimeoutSec,
+						clineContextCompaction: scopedRuntimeConfig.clineContextCompaction,
 					});
 				}
 				if (!summary) {
@@ -512,6 +513,7 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 							baseUrl: clineLaunchConfig.baseUrl,
 							reasoningEffort: clineLaunchConfig.reasoningEffort,
 							agentCommandTimeoutSec: scopedRuntimeConfig.agentCommandTimeoutSec,
+							clineContextCompaction: scopedRuntimeConfig.clineContextCompaction,
 						});
 					}
 				}

@@ -9,6 +9,7 @@ import type {
 	RuntimeTaskSessionSummary,
 	RuntimeTaskTurnCheckpoint,
 } from "../core/api-contract";
+import type { RuntimeClineContextCompactionConfig } from "../core/context-compaction-config";
 import { isHomeAgentSessionId } from "../core/home-agent-session";
 import { resolveHomeAgentAppendSystemPrompt } from "../prompts/append-system-prompt";
 import { captureTaskTurnCheckpoint, deleteTaskTurnCheckpointRef } from "../workspace/turn-checkpoints";
@@ -87,6 +88,8 @@ export interface StartClineTaskSessionRequest {
 	reasoningEffort?: RuntimeClineReasoningEffort | null;
 	/** Per-command timeout for the native agent's `run_commands` tool. */
 	agentCommandTimeoutSec?: number;
+	/** SDK-side context compaction settings for this session. */
+	clineContextCompaction?: RuntimeClineContextCompactionConfig;
 	systemPrompt?: string | null;
 }
 
@@ -347,6 +350,11 @@ export class InMemoryClineTaskSessionService implements ClineTaskSessionService 
 		};
 	}
 
+	// LAST RESORT, not the primary overflow path. SDK-side compaction
+	// (`compaction` on the session start config) summarises older turns before a
+	// provider ever rejects the request, so this only runs for the case it cannot
+	// cover: a turn whose own payload is still over the window immediately after
+	// compaction. TODO: remove once the SDK can shrink a single oversized turn.
 	private async retryAfterContextOverflow(input: {
 		taskId: string;
 		prompt: string;
@@ -525,6 +533,7 @@ export class InMemoryClineTaskSessionService implements ClineTaskSessionService 
 					baseUrl: request.baseUrl,
 					reasoningEffort: request.reasoningEffort,
 					agentCommandTimeoutSec: request.agentCommandTimeoutSec,
+					clineContextCompaction: request.clineContextCompaction,
 					systemPrompt,
 					userInstructionService: runtimeSetup.userInstructionService,
 					requestToolApproval: runtimeSetup.requestToolApproval,

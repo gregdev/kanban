@@ -59,6 +59,7 @@ export interface ClineSdkSlashCommand {
 export type ClineSdkToolApprovalRequest = ToolApprovalRequest;
 export type ClineSdkToolApprovalResult = ToolApprovalResult;
 export type ClineSdkExtraTool = NonNullable<ClineSdkStartSessionInput["config"]["extraTools"]>[number];
+export type ClineSdkCompactionConfig = NonNullable<ClineSdkStartSessionInput["config"]["compaction"]>;
 
 export interface CreateClineSdkRunCommandsToolOptions {
 	/** Working directory for command execution. */

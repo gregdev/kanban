@@ -103,6 +103,7 @@ export async function startWorkspaceTaskSession(
 				requestedClineTaskMode,
 				shouldCaptureTurnCheckpoint,
 				agentCommandTimeoutSec: scopedRuntimeConfig.agentCommandTimeoutSec,
+				clineContextCompaction: scopedRuntimeConfig.clineContextCompaction,
 			});
 		}
 
@@ -130,6 +131,7 @@ async function startClineTaskSession(
 		requestedClineTaskMode: "act" | "plan";
 		shouldCaptureTurnCheckpoint: boolean;
 		agentCommandTimeoutSec: number;
+		clineContextCompaction: RuntimeConfigState["clineContextCompaction"];
 	},
 ): Promise<RuntimeTaskSessionStartResponse> {
 	const clineProviderService = deps.clineProviderService ?? createClineProviderService();
@@ -160,6 +162,7 @@ async function startClineTaskSession(
 		baseUrl: clineLaunchConfig.baseUrl,
 		reasoningEffort: clineLaunchConfig.reasoningEffort,
 		agentCommandTimeoutSec: context.agentCommandTimeoutSec,
+		clineContextCompaction: context.clineContextCompaction,
 	});
 
 	let nextSummary = summary;

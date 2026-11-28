@@ -384,6 +384,7 @@ export function RuntimeSettingsDialog({
 	const [selectedAgentId, setSelectedAgentId] = useState<RuntimeAgentId>("claude");
 	const [agentAutonomousModeEnabled, setAgentAutonomousModeEnabled] = useState(true);
 	const [agentCommandTimeoutSec, setAgentCommandTimeoutSec] = useState(DEFAULT_AGENT_COMMAND_TIMEOUT_SEC);
+	const [clineContextCompactionEnabled, setClineContextCompactionEnabled] = useState(true);
 	const [readyForReviewNotificationsEnabled, setReadyForReviewNotificationsEnabled] = useState(true);
 	const [autoResumeInterruptedTasks, setAutoResumeInterruptedTasks] = useState(false);
 	const [initialThemeId, setInitialThemeId] = useState<ThemeId>(readStoredThemeId);
@@ -460,6 +461,7 @@ export function RuntimeSettingsDialog({
 	const initialSelectedAgentId = configuredAgentId ?? fallbackAgentId;
 	const initialAgentAutonomousModeEnabled = config?.agentAutonomousModeEnabled ?? true;
 	const initialAgentCommandTimeoutSec = config?.agentCommandTimeoutSec ?? DEFAULT_AGENT_COMMAND_TIMEOUT_SEC;
+	const initialClineContextCompactionEnabled = config?.clineContextCompaction?.enabled ?? true;
 	const initialReadyForReviewNotificationsEnabled = config?.readyForReviewNotificationsEnabled ?? true;
 	const initialAutoResumeInterruptedTasks = config?.autoResumeInterruptedTasks ?? false;
 	const initialShortcuts = config?.shortcuts ?? [];
@@ -488,6 +490,9 @@ export function RuntimeSettingsDialog({
 			return true;
 		}
 		if (agentCommandTimeoutSec !== initialAgentCommandTimeoutSec) {
+			return true;
+		}
+		if (clineContextCompactionEnabled !== initialClineContextCompactionEnabled) {
 			return true;
 		}
 		if (readyForReviewNotificationsEnabled !== initialReadyForReviewNotificationsEnabled) {
@@ -522,6 +527,7 @@ export function RuntimeSettingsDialog({
 		agentAutonomousModeEnabled,
 		agentCommandTimeoutSec,
 		autoResumeInterruptedTasks,
+		clineContextCompactionEnabled,
 		clineMcpSettings.hasUnsavedChanges,
 		clineSettings.hasUnsavedChanges,
 		commitPromptTemplate,
@@ -530,6 +536,7 @@ export function RuntimeSettingsDialog({
 		initialAgentAutonomousModeEnabled,
 		initialAgentCommandTimeoutSec,
 		initialAutoResumeInterruptedTasks,
+		initialClineContextCompactionEnabled,
 		initialCommitPromptTemplate,
 		initialOpenPrPromptTemplate,
 		initialReadyForReviewNotificationsEnabled,
@@ -549,6 +556,7 @@ export function RuntimeSettingsDialog({
 		setSelectedAgentId(configuredAgentId ?? fallbackAgentId);
 		setAgentAutonomousModeEnabled(config?.agentAutonomousModeEnabled ?? true);
 		setAgentCommandTimeoutSec(config?.agentCommandTimeoutSec ?? DEFAULT_AGENT_COMMAND_TIMEOUT_SEC);
+		setClineContextCompactionEnabled(config?.clineContextCompaction?.enabled ?? true);
 		setReadyForReviewNotificationsEnabled(config?.readyForReviewNotificationsEnabled ?? true);
 		setAutoResumeInterruptedTasks(config?.autoResumeInterruptedTasks ?? false);
 		setShortcuts(config?.shortcuts ?? []);
@@ -559,6 +567,7 @@ export function RuntimeSettingsDialog({
 		config?.agentAutonomousModeEnabled,
 		config?.agentCommandTimeoutSec,
 		config?.autoResumeInterruptedTasks,
+		config?.clineContextCompaction?.enabled,
 		config?.commitPromptTemplate,
 		config?.openPrPromptTemplate,
 		config?.readyForReviewNotificationsEnabled,
@@ -735,6 +744,8 @@ export function RuntimeSettingsDialog({
 			selectedAgentId,
 			agentAutonomousModeEnabled,
 			agentCommandTimeoutSec: clampAgentCommandTimeoutSec(agentCommandTimeoutSec),
+			// Patch only `enabled`; strategy and token budgets stay config-file owned.
+			clineContextCompaction: { enabled: clineContextCompactionEnabled },
 			readyForReviewNotificationsEnabled,
 			autoResumeInterruptedTasks,
 			shortcuts,
@@ -875,6 +886,27 @@ export function RuntimeSettingsDialog({
 								<p className="text-text-secondary text-[13px] ml-6 mt-1 mb-0">
 									Native Cline agents stop a foreground "run_commands" call after this timeout. Raise it for
 									long test suites, or start very long runs detached and poll their log instead.
+								</p>
+							</div>
+						) : null}
+						{selectedAgentId === "cline" ? (
+							<div className="mt-3">
+								<div className="flex items-center gap-2">
+									<RadixSwitch.Root
+										aria-label="Compact conversation context"
+										checked={clineContextCompactionEnabled}
+										disabled={controlsDisabled}
+										onCheckedChange={setClineContextCompactionEnabled}
+										className="relative h-5 w-9 rounded-full bg-surface-4 data-[state=checked]:bg-accent cursor-pointer disabled:opacity-40"
+									>
+										<RadixSwitch.Thumb className="block h-4 w-4 rounded-full bg-white shadow-sm transition-transform translate-x-0.5 data-[state=checked]:translate-x-[18px]" />
+									</RadixSwitch.Root>
+									<span className="text-[13px] text-text-primary">Compact conversation context</span>
+								</div>
+								<p className="text-text-secondary text-[13px] ml-11 mt-1 mb-0">
+									When the conversation approaches the model's context window, summarise older turns and keep
+									working instead of failing the request. Leave this on unless you are debugging context
+									handling.
 								</p>
 							</div>
 						) : null}

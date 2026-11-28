@@ -709,6 +709,50 @@ describe("applyClineSessionEvent", () => {
 		expect(result.summaries).toHaveLength(0);
 	});
 
+	it("renders an auto-compaction notice as one status message without touching the summary", () => {
+		const entry = createEntry("task-1");
+		entry.summary.state = "running";
+		const noticeEvent = {
+			type: "agent_event",
+			payload: {
+				sessionId: "session-1",
+				event: {
+					type: "notice",
+					noticeType: "status",
+					displayRole: "status",
+					message: "auto-compacting",
+					reason: "auto_compaction",
+					metadata: {
+						kind: "auto_compaction",
+						reason: "auto_compaction",
+						iteration: 3,
+						triggerTokens: 190_000,
+						contextWindowTokens: 200_000,
+					},
+				},
+			},
+		};
+
+		const result = applyEvent({ entry, event: noticeEvent });
+
+		expect(result.messages).toHaveLength(1);
+		expect(result.messages[0]?.role).toBe("status");
+		expect(result.messages[0]?.content).toBe("Compacting conversation context (threshold 190000 of 200000 tokens).");
+		expect(result.messages[0]?.meta?.reason).toBe("auto_compaction");
+		expect(result.messages[0]?.meta?.displayRole).toBe("status");
+		// A compaction notice is informational: it must not emit a summary patch,
+		// which is what would flip the card into error/review state.
+		expect(result.summaries).toHaveLength(0);
+		expect(result.entry.summary.state).toBe("running");
+		expect(result.entry.summary.reviewReason).toBeNull();
+
+		// The SDK re-emits the notice when the same request is retried; that is
+		// still one compaction and must stay one transcript line.
+		const duplicate = applyEvent({ entry, event: noticeEvent });
+		expect(duplicate.messages).toHaveLength(0);
+		expect(entry.messages).toHaveLength(1);
+	});
+
 	it("passes through credit-limit notices when reason is absent", () => {
 		const entry = createEntry("task-1");
 		entry.summary.state = "running";

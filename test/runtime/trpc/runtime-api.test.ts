@@ -192,6 +192,12 @@ function createRuntimeConfigState(): RuntimeConfigState {
 		agentPathPrepend: [],
 		autoResumeInterruptedTasks: false,
 		dependencyHandoffContextEnabled: true,
+		clineContextCompaction: {
+			enabled: true,
+			strategy: "agentic",
+			reserveTokens: null,
+			preserveRecentTokens: null,
+		},
 		globalConfigPath: "/tmp/global-config.json",
 		projectConfigPath: "/tmp/project-config.json",
 	};
@@ -1677,6 +1683,12 @@ describe("createRuntimeApi startTaskSession", () => {
 			baseUrl: "https://openrouter.ai/api/v1",
 			reasoningEffort: undefined,
 			agentCommandTimeoutSec: 300,
+			clineContextCompaction: {
+				enabled: true,
+				strategy: "agentic",
+				reserveTokens: null,
+				preserveRecentTokens: null,
+			},
 		});
 	});
 

@@ -161,6 +161,39 @@ function getRetainedClineToolActivity(entry: ClineTaskSessionEntry): {
 	};
 }
 
+const AUTO_COMPACTION_REASON = "auto_compaction";
+const AUTO_COMPACTION_NOTICE_TEXT = "Compacting conversation context";
+
+function readTokenCount(value: unknown): number | null {
+	return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.round(value) : null;
+}
+
+/**
+ * The SDK's own status notice message is a machine-ish label
+ * ("auto-compacting"). Render a readable line instead and, when the SDK reports
+ * them, keep the trigger and context-window token counts so the line explains
+ * why compaction fired.
+ */
+function formatAutoCompactionNoticeMessage(metadata: unknown): string {
+	const record = asRecord(metadata);
+	const triggerTokens = readTokenCount(record?.triggerTokens);
+	const contextWindowTokens = readTokenCount(record?.contextWindowTokens);
+	if (triggerTokens !== null && contextWindowTokens !== null) {
+		return `${AUTO_COMPACTION_NOTICE_TEXT} (threshold ${triggerTokens} of ${contextWindowTokens} tokens).`;
+	}
+	return `${AUTO_COMPACTION_NOTICE_TEXT}.`;
+}
+
+/**
+ * The SDK emits its status notice from `prepareTurn`, so a request retried
+ * within the same compaction can report the same compaction twice. Collapse
+ * those into one transcript line by checking that nothing landed after it.
+ */
+function hasPendingAutoCompactionNotice(entry: ClineTaskSessionEntry): boolean {
+	const lastMessage = entry.messages.at(-1);
+	return lastMessage?.role === "status" && lastMessage.meta?.reason === AUTO_COMPACTION_REASON;
+}
+
 function extractAgentErrorMessage(error: unknown): string | null {
 	if (typeof error === "string") {
 		const normalized = error.trim();
@@ -391,16 +424,25 @@ export function applyClineSessionEvent(input: ApplyClineSessionEventInput): void
 		) {
 			return;
 		}
-		if (message) {
+		const isAutoCompaction = noticeReason === AUTO_COMPACTION_REASON;
+		if (isAutoCompaction && hasPendingAutoCompactionNotice(entry)) {
+			return;
+		}
+		// A compaction notice is purely informational: it must never move the
+		// summary into an error/review state while the turn keeps running.
+		const displayMessage = isAutoCompaction
+			? formatAutoCompactionNoticeMessage(asRecord(agentEvent)?.metadata)
+			: message;
+		if (displayMessage) {
 			const displayRole = typeof agentEvent.displayRole === "string" ? agentEvent.displayRole : "system";
-			const reason = typeof agentEvent.reason === "string" ? agentEvent.reason : null;
-			const normalizedRole = displayRole === "status" ? "status" : "system";
-			const noticeMessage = createMessage(taskId, normalizedRole, message);
+			// Compaction is always surfaced as status, never as a system notice.
+			const effectiveDisplayRole = isAutoCompaction || displayRole === "status" ? "status" : "system";
+			const noticeMessage = createMessage(taskId, effectiveDisplayRole, displayMessage);
 			noticeMessage.meta = {
 				hookEventName: "agent_notice",
 				messageKind: noticeType,
-				displayRole,
-				reason,
+				displayRole: effectiveDisplayRole,
+				reason: noticeReason,
 			};
 			entry.messages.push(noticeMessage);
 			input.emitMessage(taskId, noticeMessage);
