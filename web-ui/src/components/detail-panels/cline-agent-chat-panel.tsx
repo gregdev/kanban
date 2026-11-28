@@ -17,15 +17,22 @@ import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { ClineChatComposer } from "@/components/detail-panels/cline-chat-composer";
 import { ClineChatMessageItem } from "@/components/detail-panels/cline-chat-message-item";
 import {
+	type ChatScrollBehavior,
+	CHAT_SCROLL_PIN_EPSILON_PX,
+	resolveChatFollowOutput,
+} from "@/components/detail-panels/chat-scroll-pin";
+import {
 	buildClineAgentModelPickerOptions,
 	buildClineSelectedModelButtonText,
 	getClineReasoningEnabledModelIds,
 } from "@/components/detail-panels/cline-model-picker-options";
 import { ClineThinkingIndicator } from "@/components/detail-panels/cline-thinking-indicator";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/components/ui/cn";
 import { Link } from "@/components/ui/link";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip } from "@/components/ui/tooltip";
+import { useChatScrollPin } from "@/hooks/use-chat-scroll-pin";
 import { useClineChatPanelController } from "@/hooks/use-cline-chat-panel-controller";
 import type { ClineChatActionResult } from "@/hooks/use-cline-chat-runtime-actions";
 import type { ClineChatMessage } from "@/hooks/use-cline-chat-session";
@@ -39,7 +46,6 @@ import type {
 } from "@/runtime/types";
 import type { TaskImage } from "@/types";
 
-const BOTTOM_LOCK_THRESHOLD_PX = 24;
 const CLINE_BUY_CREDITS_URL = "https://app.cline.bot/";
 
 const ClineCreditLimitNotice = React.memo(function ClineCreditLimitNotice() {
@@ -201,7 +207,23 @@ export const ClineAgentChatPanel = React.forwardRef<ClineAgentChatPanelHandle, C
 		});
 		const [draftImages, setDraftImages] = useState<TaskImage[]>([]);
 		const virtuosoRef = useRef<VirtuosoHandle | null>(null);
-		const [isAtBottom, setIsAtBottom] = useState(true);
+		// Virtuoso renders the footer inside the scroller, so scrolling to the last item
+		// with `align: "end"` is what lands on the true bottom (it adds the footer height).
+		const scrollToBottom = useCallback((behavior: ChatScrollBehavior) => {
+			virtuosoRef.current?.scrollToIndex({ index: "LAST", align: "end", behavior });
+		}, []);
+		const {
+			pinned: isScrollPinned,
+			isAtBottom,
+			attachScroller,
+			handleAtBottomStateChange,
+			handleTotalListHeightChanged,
+			handleScrollToBottom,
+		} = useChatScrollPin({
+			taskId,
+			isStreaming: showAgentProgressIndicator,
+			scrollToBottom,
+		});
 		const clineSettings = useRuntimeSettingsClineController({
 			open: true,
 			workspaceId,
@@ -254,16 +276,6 @@ export const ClineAgentChatPanel = React.forwardRef<ClineAgentChatPanelHandle, C
 		useEffect(() => {
 			setComposerError(null);
 		}, [taskId]);
-
-		useEffect(() => {
-			setIsAtBottom(true);
-		}, [taskId]);
-
-		// Virtuoso renders the footer inside the scroller, so scrolling to the last item with
-		// `align: "end"` is what lands on the true bottom (it adds the footer height).
-		const handleScrollToBottom = useCallback(() => {
-			virtuosoRef.current?.scrollToIndex({ index: "LAST", align: "end", behavior: "smooth" });
-		}, []);
 
 		useEffect(() => {
 			const persistedMode = modeByTaskIdRef.current.get(taskId);
@@ -414,6 +426,12 @@ export const ClineAgentChatPanel = React.forwardRef<ClineAgentChatPanelHandle, C
 			persistClineModelSettings,
 		]);
 
+		// Memoised so the memoised footer does not re-render on every streamed delta.
+		const footerContext = useMemo<ChatFooterContext>(
+			() => ({ showAgentProgressIndicator, isCreditLimitNoticeVisible }),
+			[isCreditLimitNoticeVisible, showAgentProgressIndicator],
+		);
+
 		return (
 			<div className="flex min-h-0 min-w-0 flex-1 flex-col">
 				{readOnly && messages.length === 0 && !isSending ? (
@@ -431,30 +449,38 @@ export const ClineAgentChatPanel = React.forwardRef<ClineAgentChatPanelHandle, C
 							initialTopMostItemIndex={messages.length > 0 ? messages.length - 1 : 0}
 							computeItemKey={(_, message) => message.id}
 							itemContent={(_, message) => (
-								<div className="px-2 py-1">
-									<ClineChatMessageItem message={message} />
+								<div className="animate-[kb-message-enter_150ms_ease-out] px-2 py-1 motion-reduce:animate-none!">
+									<ClineChatMessageItem message={message} isScrollPinned={isScrollPinned} />
 								</div>
 							)}
-							followOutput
-							atBottomThreshold={BOTTOM_LOCK_THRESHOLD_PX}
-							atBottomStateChange={setIsAtBottom}
-							context={{ showAgentProgressIndicator, isCreditLimitNoticeVisible }}
+							followOutput={(atBottom) => resolveChatFollowOutput(isScrollPinned, atBottom)}
+							atBottomThreshold={CHAT_SCROLL_PIN_EPSILON_PX}
+							atBottomStateChange={handleAtBottomStateChange}
+							totalListHeightChanged={handleTotalListHeightChanged}
+							scrollerRef={attachScroller}
+							context={footerContext}
 							components={{ Footer: ChatFooter }}
 						/>
-						{!isAtBottom ? (
-							<div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-end p-2">
-								<Tooltip side="top" content="Scroll to bottom">
-									<Button
-										variant="default"
-										size="sm"
-										className="pointer-events-auto h-7 w-7 rounded-full p-0 shadow-lg"
-										aria-label="Scroll to bottom"
-										icon={<ArrowDown size={14} />}
-										onClick={handleScrollToBottom}
-									/>
-								</Tooltip>
-							</div>
-						) : null}
+						<div
+							data-testid="chat-scroll-to-bottom"
+							aria-hidden={isAtBottom}
+							className={cn(
+								"pointer-events-none absolute inset-x-0 bottom-0 flex justify-end p-2 transition-opacity duration-200 motion-reduce:transition-none",
+								isAtBottom ? "opacity-0" : "opacity-100",
+							)}
+						>
+							<Tooltip side="top" content="Scroll to bottom">
+								<Button
+									variant="default"
+									size="sm"
+									className="pointer-events-auto h-7 w-7 rounded-full p-0 shadow-lg"
+									aria-label="Scroll to bottom"
+									icon={<ArrowDown size={14} />}
+									tabIndex={isAtBottom ? -1 : 0}
+									onClick={handleScrollToBottom}
+								/>
+							</Tooltip>
+						</div>
 					</div>
 				)}
 				{panelError ? (

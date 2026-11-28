@@ -128,20 +128,50 @@ function ToolMessageBlock({ message }: { message: ClineChatMessage }): ReactElem
 	);
 }
 
-function ReasoningMessageBlock({ message }: { message: ClineChatMessage }): ReactElement {
+function ReasoningMessageBlock({
+	message,
+	isScrollPinned,
+}: {
+	message: ClineChatMessage;
+	isScrollPinned: boolean;
+}): ReactElement {
 	const isStreaming = message.meta?.hookEventName === "reasoning_delta";
 	const [expanded, setExpanded] = useState(isStreaming);
+	const [autoCollapsePending, setAutoCollapsePending] = useState(false);
 	const wasStreamingRef = useRef(isStreaming);
 
 	useEffect(() => {
-		if (wasStreamingRef.current && !isStreaming) {
-			setExpanded(false);
-		}
+		const wasStreaming = wasStreamingRef.current;
 		wasStreamingRef.current = isStreaming;
-	}, [isStreaming]);
+		if (!wasStreaming || isStreaming) {
+			return;
+		}
+		// A collapsed block removes height above the viewport, so a reader who
+		// scrolled up to read this reasoning would be yanked onto older messages.
+		// Defer the collapse until they follow the transcript again.
+		if (isScrollPinned) {
+			setExpanded(false);
+			return;
+		}
+		setAutoCollapsePending(true);
+	}, [isScrollPinned, isStreaming]);
+
+	useEffect(() => {
+		if (!autoCollapsePending || !isScrollPinned) {
+			return;
+		}
+		setAutoCollapsePending(false);
+		setExpanded(false);
+	}, [autoCollapsePending, isScrollPinned]);
+
+	const handleOpenChange = (nextExpanded: boolean) => {
+		// A manual toggle always wins, including over a deferred auto-collapse.
+		setAutoCollapsePending(false);
+		setExpanded(nextExpanded);
+	};
 
 	return (
-		<Collapsible.Root open={expanded} onOpenChange={setExpanded} className="w-full">
+		<Collapsible.Root open={expanded} onOpenChange={handleOpenChange} className="w-full">
 			<Collapsible.Trigger asChild>
 				<button
 					type="button"
@@ -166,7 +196,7 @@ function ReasoningMessageBlock({ message }: { message: ClineChatMessage }): Reac
 					</span>
 				</button>
 			</Collapsible.Trigger>
-			<Collapsible.Content className="overflow-hidden data-[state=closed]:animate-[kb-collapsible-up_200ms_ease-out] data-[state=open]:animate-[kb-collapsible-down_200ms_ease-out]">
+			<Collapsible.Content className="overflow-hidden data-[state=closed]:animate-[kb-collapsible-up_150ms_ease-out] data-[state=open]:animate-[kb-collapsible-down_150ms_ease-out] motion-reduce:animate-none!">
 				<div className="mt-1 w-full px-1.5 text-sm italic whitespace-pre-wrap break-words text-text-tertiary">
 					{message.content}
 				</div>
@@ -177,14 +207,17 @@ function ReasoningMessageBlock({ message }: { message: ClineChatMessage }): Reac
 
 export const ClineChatMessageItem = React.memo(function ClineChatMessageItem({
 	message,
+	isScrollPinned,
 }: {
 	message: ClineChatMessage;
+	/** Whether the transcript is following new output (see `chat-scroll-pin`). */
+	isScrollPinned: boolean;
 }): ReactElement {
 	if (message.role === "tool") {
 		return <ToolMessageBlock message={message} />;
 	}
 	if (message.role === "reasoning") {
-		return <ReasoningMessageBlock message={message} />;
+		return <ReasoningMessageBlock message={message} isScrollPinned={isScrollPinned} />;
 	}
 	if (message.role === "user") {
 		const hasText = message.content.trim().length > 0;

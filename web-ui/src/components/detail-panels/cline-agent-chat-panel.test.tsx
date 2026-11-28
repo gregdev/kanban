@@ -1,19 +1,23 @@
 import { EditorView } from "@codemirror/view";
-import React, { act, createRef, forwardRef, type ReactElement, useImperativeHandle } from "react";
+import React, { act, createRef, forwardRef, type ReactElement, useEffect, useImperativeHandle, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { CHAT_SCROLL_PIN_EPSILON_PX } from "@/components/detail-panels/chat-scroll-pin";
 import { ClineAgentChatPanel, type ClineAgentChatPanelHandle } from "@/components/detail-panels/cline-agent-chat-panel";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ClineChatMessage } from "@/hooks/use-cline-chat-session";
 import type { RuntimeTaskHookActivity, RuntimeTaskSessionSummary } from "@/runtime/types";
 import { resetWorkspaceMetadataStore, setTaskWorkspaceSnapshot } from "@/stores/workspace-metadata-store";
 
+type VirtuosoFollowOutput = boolean | string | ((atBottom: boolean) => boolean | string);
+
 const virtuosoLastProps = vi.hoisted(() => ({
 	current: null as {
-		followOutput?: boolean | string;
+		followOutput?: VirtuosoFollowOutput;
 		atBottomThreshold?: number;
 		atBottomStateChange?: (atBottom: boolean) => void;
+		totalListHeightChanged?: (height: number) => void;
 	} | null,
 }));
 
@@ -31,6 +35,8 @@ vi.mock("react-virtuoso", () => ({
 			followOutput,
 			atBottomThreshold,
 			atBottomStateChange,
+			totalListHeightChanged,
+			scrollerRef,
 		}: {
 			data: unknown[];
 			itemContent: (index: number, item: unknown) => React.ReactNode;
@@ -38,16 +44,30 @@ vi.mock("react-virtuoso", () => ({
 			context?: unknown;
 			className?: string;
 			style?: React.CSSProperties;
-			followOutput?: boolean | string;
+			followOutput?: VirtuosoFollowOutput;
 			atBottomThreshold?: number;
 			atBottomStateChange?: (atBottom: boolean) => void;
+			totalListHeightChanged?: (height: number) => void;
+			scrollerRef?: (ref: HTMLElement | null | Window) => unknown;
 		},
 		ref,
 	) {
-		virtuosoLastProps.current = { followOutput, atBottomThreshold, atBottomStateChange };
+		virtuosoLastProps.current = { followOutput, atBottomThreshold, atBottomStateChange, totalListHeightChanged };
 		useImperativeHandle(ref, () => ({ scrollToIndex: virtuosoScrollToIndexMock }));
+		const rootRef = useRef<HTMLDivElement | null>(null);
+		useEffect(() => {
+			scrollerRef?.(rootRef.current);
+			return () => {
+				scrollerRef?.(null);
+			};
+		}, [scrollerRef]);
 		return (
-			<div className={`overflow-y-auto ${className ?? ""}`} style={style}>
+			<div
+				ref={rootRef}
+				data-testid="virtuoso-scroller"
+				className={`overflow-y-auto ${className ?? ""}`}
+				style={style}
+			>
 				{data.map((item, index) => (
 					<div key={index}>{itemContent(index, item)}</div>
 				))}
@@ -107,6 +127,68 @@ function setComposerText(view: EditorView, text: string): void {
 
 function pressComposerKey(view: EditorView, init: KeyboardEventInit): void {
 	view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+}
+
+/** The mocked Virtuoso root doubles as the transcript scroller. */
+function getTranscriptScroller(container: HTMLElement): HTMLElement {
+	const scroller = container.querySelector<HTMLElement>('[data-testid="virtuoso-scroller"]');
+	if (!scroller) {
+		throw new Error("Expected the transcript scroller");
+	}
+	return scroller;
+}
+
+function scrollTranscriptUp(scroller: HTMLElement): void {
+	scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
+}
+
+/** `followOutput` is a predicate now; resolve it the way Virtuoso would. */
+function resolveFollowOutput(atBottom: boolean): boolean | string | undefined {
+	const followOutput = virtuosoLastProps.current?.followOutput;
+	return typeof followOutput === "function" ? followOutput(atBottom) : followOutput;
+}
+
+function findReasoningToggle(container: HTMLElement): HTMLButtonElement {
+	const toggle = Array.from(container.querySelectorAll("button")).find((button) =>
+		button.textContent?.includes("Reasoning"),
+	);
+	if (!(toggle instanceof HTMLButtonElement)) {
+		throw new Error("Expected the reasoning toggle button");
+	}
+	return toggle;
+}
+
+const STREAMING_REASONING_MESSAGE: ClineChatMessage = {
+	id: "reasoning-1",
+	role: "reasoning",
+	content: "Thinking through the next edit",
+	createdAt: 1,
+	meta: { hookEventName: "reasoning_delta", streamType: "reasoning" },
+};
+
+const COMPLETED_REASONING_MESSAGE: ClineChatMessage = {
+	...STREAMING_REASONING_MESSAGE,
+	meta: { hookEventName: "reasoning_end", streamType: "reasoning" },
+};
+
+/** Re-renders the panel with a running summary and the reasoning turn to inspect. */
+async function renderReasoningPanel(
+	root: Root,
+	message: ClineChatMessage,
+	onLoadMessages: () => Promise<ClineChatMessage[]>,
+): Promise<void> {
+	await act(async () => {
+		renderPanel(
+			root,
+			<ClineAgentChatPanel
+				taskId="task-1"
+				summary={createSummary("running")}
+				onLoadMessages={onLoadMessages}
+				incomingMessage={message}
+			/>,
+		);
+		await Promise.resolve();
+	});
 }
 
 describe("ClineAgentChatPanel", () => {
@@ -673,8 +755,9 @@ describe("ClineAgentChatPanel", () => {
 
 		expect(container.textContent).toContain("First reply");
 		expect(container.textContent).toContain("Second reply");
-		expect(virtuosoLastProps.current?.followOutput).toBe(true);
-		expect(virtuosoLastProps.current?.atBottomThreshold).toBe(24);
+		expect(resolveFollowOutput(true)).toBe("auto");
+		expect(resolveFollowOutput(false)).toBe(false);
+		expect(virtuosoLastProps.current?.atBottomThreshold).toBe(CHAT_SCROLL_PIN_EPSILON_PX);
 	});
 
 	it("renders all messages across multiple content updates", async () => {
@@ -1329,7 +1412,7 @@ describe("ClineAgentChatPanel", () => {
 
 		expect(container.textContent).toContain("Rename the config flag");
 		expect(container.textContent).not.toContain("No session transcript was recorded for this task.");
-		expect(virtuosoLastProps.current?.followOutput).toBe(true);
+		expect(resolveFollowOutput(true)).toBe("auto");
 	});
 
 	it("offers a scroll-to-bottom button only while the transcript is scrolled up", async () => {
@@ -1345,13 +1428,16 @@ describe("ClineAgentChatPanel", () => {
 			await Promise.resolve();
 		});
 
-		// The scroller starts pinned to the bottom, so there is nothing to jump back to yet.
-		expect(container.querySelector('[aria-label="Scroll to bottom"]')).toBeNull();
+		const scrollToBottomLayer = container.querySelector('[data-testid="chat-scroll-to-bottom"]');
+		expect(scrollToBottomLayer).toBeInstanceOf(HTMLDivElement);
+		// The layer stays mounted so it can fade; only its visibility flips.
+		expect(scrollToBottomLayer?.getAttribute("aria-hidden")).toBe("true");
 
 		await act(async () => {
 			virtuosoLastProps.current?.atBottomStateChange?.(false);
 		});
 
+		expect(scrollToBottomLayer?.getAttribute("aria-hidden")).toBe("false");
 		const scrollToBottomButton = container.querySelector<HTMLButtonElement>('[aria-label="Scroll to bottom"]');
 		expect(scrollToBottomButton).toBeInstanceOf(HTMLButtonElement);
 		if (!(scrollToBottomButton instanceof HTMLButtonElement)) {
@@ -1368,6 +1454,188 @@ describe("ClineAgentChatPanel", () => {
 			virtuosoLastProps.current?.atBottomStateChange?.(true);
 		});
 
-		expect(container.querySelector('[aria-label="Scroll to bottom"]')).toBeNull();
+		expect(scrollToBottomLayer?.getAttribute("aria-hidden")).toBe("true");
+	});
+
+	it("only follows output while the reader is pinned to the bottom", async () => {
+		await act(async () => {
+			renderPanel(
+				root,
+				<ClineAgentChatPanel
+					taskId="task-1"
+					summary={createSummary("running")}
+					onLoadMessages={async () => [
+						{ id: "assistant-1", role: "assistant", content: "First reply", createdAt: 1 },
+					]}
+				/>,
+			);
+			await Promise.resolve();
+		});
+
+		expect(resolveFollowOutput(true)).toBe("auto");
+
+		// One upward wheel gesture is intent to stop following, so the predicate must
+		// refuse even when Virtuoso still reports "at bottom".
+		const scroller = getTranscriptScroller(container);
+		await act(async () => {
+			scrollTranscriptUp(scroller);
+		});
+		expect(resolveFollowOutput(true)).toBe(false);
+
+		// Returning inside the epsilon band re-pins.
+		await act(async () => {
+			virtuosoLastProps.current?.atBottomStateChange?.(true);
+		});
+		expect(resolveFollowOutput(true)).toBe("auto");
+	});
+
+	it("re-anchors to the bottom when the transcript shrinks under a following reader", async () => {
+		await act(async () => {
+			renderPanel(
+				root,
+				<ClineAgentChatPanel
+					taskId="task-1"
+					summary={createSummary("running")}
+					onLoadMessages={async () => [
+						{ id: "assistant-1", role: "assistant", content: "First reply", createdAt: 1 },
+					]}
+				/>,
+			);
+			await Promise.resolve();
+		});
+
+		// The first measurement only establishes the baseline.
+		await act(async () => {
+			virtuosoLastProps.current?.totalListHeightChanged?.(900);
+		});
+		expect(virtuosoScrollToIndexMock).not.toHaveBeenCalled();
+
+		// Growth is `followOutput`'s job; a height-only change must not move the view.
+		await act(async () => {
+			virtuosoLastProps.current?.totalListHeightChanged?.(1100);
+		});
+		expect(virtuosoScrollToIndexMock).not.toHaveBeenCalled();
+
+		// The reasoning collapse / progress footer unmounting removes height and the
+		// browser would clamp scrollTop, so the reader has to be re-anchored.
+		await act(async () => {
+			virtuosoLastProps.current?.totalListHeightChanged?.(640);
+		});
+		expect(virtuosoScrollToIndexMock).toHaveBeenCalledWith({ index: "LAST", align: "end", behavior: "auto" });
+	});
+
+	it("does not re-anchor a reader who scrolled up when the transcript shrinks", async () => {
+		await act(async () => {
+			renderPanel(
+				root,
+				<ClineAgentChatPanel
+					taskId="task-1"
+					summary={createSummary("running")}
+					onLoadMessages={async () => [
+						{ id: "assistant-1", role: "assistant", content: "First reply", createdAt: 1 },
+					]}
+				/>,
+			);
+			await Promise.resolve();
+		});
+
+		await act(async () => {
+			virtuosoLastProps.current?.totalListHeightChanged?.(900);
+		});
+		await act(async () => {
+			scrollTranscriptUp(getTranscriptScroller(container));
+		});
+		virtuosoScrollToIndexMock.mockClear();
+
+		await act(async () => {
+			virtuosoLastProps.current?.totalListHeightChanged?.(240);
+		});
+		expect(virtuosoScrollToIndexMock).not.toHaveBeenCalled();
+	});
+
+	it("re-pins when the transcript switches tasks", async () => {
+		await act(async () => {
+			renderPanel(
+				root,
+				<ClineAgentChatPanel
+					taskId="task-1"
+					summary={createSummary("running")}
+					onLoadMessages={async () => [
+						{ id: "assistant-1", role: "assistant", content: "First reply", createdAt: 1 },
+					]}
+				/>,
+			);
+			await Promise.resolve();
+		});
+		await act(async () => {
+			virtuosoLastProps.current?.atBottomStateChange?.(false);
+		});
+		expect(container.querySelector('[data-testid="chat-scroll-to-bottom"]')?.getAttribute("aria-hidden")).toBe(
+			"false",
+		);
+
+		await act(async () => {
+			renderPanel(
+				root,
+				<ClineAgentChatPanel
+					taskId="task-2"
+					summary={createSummary("running", null, { taskId: "task-2" })}
+					onLoadMessages={async () => [
+						{ id: "assistant-2", role: "assistant", content: "Another task", createdAt: 1 },
+					]}
+				/>,
+			);
+			await Promise.resolve();
+		});
+
+		expect(container.querySelector('[data-testid="chat-scroll-to-bottom"]')?.getAttribute("aria-hidden")).toBe(
+			"true",
+		);
+	});
+
+	it("does not auto-collapse a reasoning block while the reader is scrolled up", async () => {
+		const onLoadMessages = vi.fn(async () => []);
+		await renderReasoningPanel(root, STREAMING_REASONING_MESSAGE, onLoadMessages);
+		expect(container.textContent).toContain("Thinking through the next edit");
+
+		// The reader scrolls up mid-stream to read the reasoning, then the turn ends.
+		await act(async () => {
+			scrollTranscriptUp(getTranscriptScroller(container));
+		});
+		await renderReasoningPanel(root, COMPLETED_REASONING_MESSAGE, onLoadMessages);
+
+		// Collapsing now would remove the height they are reading.
+		expect(container.textContent).toContain("Thinking through the next edit");
+
+		// Following again applies the deferred collapse.
+		await act(async () => {
+			virtuosoLastProps.current?.atBottomStateChange?.(true);
+		});
+		expect(container.textContent).not.toContain("Thinking through the next edit");
+	});
+
+	it("keeps the manual reasoning toggle working while the reader is scrolled up", async () => {
+		const onLoadMessages = vi.fn(async () => []);
+		await renderReasoningPanel(root, STREAMING_REASONING_MESSAGE, onLoadMessages);
+		await act(async () => {
+			scrollTranscriptUp(getTranscriptScroller(container));
+		});
+		await renderReasoningPanel(root, COMPLETED_REASONING_MESSAGE, onLoadMessages);
+
+		await act(async () => {
+			findReasoningToggle(container).click();
+		});
+		expect(container.textContent).not.toContain("Thinking through the next edit");
+
+		await act(async () => {
+			findReasoningToggle(container).click();
+		});
+		expect(container.textContent).toContain("Thinking through the next edit");
+
+		// A manual choice wins over the deferred auto-collapse.
+		await act(async () => {
+			virtuosoLastProps.current?.atBottomStateChange?.(true);
+		});
+		expect(container.textContent).toContain("Thinking through the next edit");
 	});
 });

@@ -1125,6 +1125,20 @@ body.kb-dependency-link-mode .kb-board-card-shell button {
   }
 }
 
+/* Mount-only entrance for a new chat row. Deliberately transform/opacity only:
+   animating height (or the streaming text itself) is what makes a live
+   transcript feel janky. */
+@keyframes kb-message-enter {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 @keyframes kb-overlay-hide {
   from {
     opacity: 1;
