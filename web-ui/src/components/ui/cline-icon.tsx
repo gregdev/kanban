@@ -1,11 +1,19 @@
 export function ClineIcon({ size = 20, className }: { size?: number; className?: string }): React.ReactElement {
 	return (
-		<svg width={size} height={size} viewBox="0 0 92 95" fill="currentColor" className={className}>
+		<svg width={size} height={size} className={className} xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+			<rect x="1.5" y="1.5" width="97" height="97" rx="21" fill="#1d2021" stroke="#504945" stroke-width="3" />
 			<path
-				d="M65.45 15.8c10.89 0 19.71 8.865 19.71 19.8v6.6l5.74 11.465a4.8 4.8 0 0 1-.007 4.595L85.16 68.6v6.6c0 10.935-8.83 19.8-19.71 19.8H26.02c-10.89 0-19.71-8.865-19.71-19.8v-6.6L.45 57.295a4.8 4.8 0 0 1-.008-3.666L6.31 42.2v-6.6c0-10.935 8.83-19.8 19.71-19.8h39.43ZM30.73 38c-4.97 0-9 4.03-9 9v16c0 4.97 4.03 9 9 9s9-4.03 9-9V47c0-4.97-4.03-9-9-9Zm29 0c-4.97 0-9 4.03-9 9v16c0 4.97 4.03 9 9 9s9-4.03 9-9V47c0-4.97-4.03-9-9-9Z"
-				fillRule="nonzero"
+				d="M36 20 Q26 20 26 30 V41 Q26 50 17 50 Q26 50 26 59 V70 Q26 80 36 80"
+				fill="none"
+				stroke="#fabd2f"
+				stroke-width="8"
+				stroke-linecap="round"
+				stroke-linejoin="round"
 			/>
-			<circle cx="45.735" cy="11" r="11" />
+			<rect x="44" y="22" width="42" height="16" rx="5" fill="#ebdbb2" />
+			<rect x="44" y="42" width="42" height="16" rx="5" fill="#fe8019" />
+			<rect x="44" y="62" width="42" height="16" rx="5" fill="#ebdbb2" />
+			<circle cx="76" cy="50" r="4.5" fill="#1d2021" />
 		</svg>
 	);
 }
