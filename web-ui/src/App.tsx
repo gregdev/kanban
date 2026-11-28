@@ -837,7 +837,6 @@ export default function App(): ReactElement {
 						canShowAgentSection={canShowAgentSection}
 						agentSectionContent={homeSidebarAgentPanel}
 						selectedAgentId={settingsRuntimeProjectConfig?.selectedAgentId ?? null}
-						clineProviderSettings={settingsRuntimeProjectConfig?.clineProviderSettings ?? null}
 						onSelectProject={(projectId) => {
 							void handleSelectProject(projectId);
 						}}
