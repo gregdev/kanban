@@ -349,7 +349,18 @@ async function canReachKanbanServer(workspaceId: string | null): Promise<boolean
 	}
 }
 
-async function tryOpenExistingServer(options: { noOpen: boolean; shouldAutoOpenBrowser: boolean }): Promise<boolean> {
+/**
+ * Detect an already-running runtime for the current workspace and report its URL.
+ *
+ * This path is reached by *any* `kanban` invocation that finds the port taken,
+ * which includes agent-spawned and scripted invocations the user never typed
+ * (`kanban` with no arguments is the command Kanban itself hands to agents as
+ * the "start Kanban in this workspace" prefix). Opening a browser tab from here
+ * made a stray invocation commandeer the user's browser, so this deliberately
+ * only prints the URL: the caller decides whether a tab is wanted, and for a
+ * reused server the answer is no.
+ */
+async function tryReuseExistingServer(): Promise<boolean> {
 	let workspaceId: string | null = null;
 	if (hasGitRepository(process.cwd())) {
 		const { loadWorkspaceContext } = await import("./state/workspace-state.js");
@@ -364,19 +375,6 @@ async function tryOpenExistingServer(options: { noOpen: boolean; shouldAutoOpenB
 		? buildKanbanRuntimeUrl(`/${encodeURIComponent(workspaceId)}`)
 		: getKanbanRuntimeOrigin();
 	console.log(`Kanban already running at ${getKanbanRuntimeOrigin()}`);
-	if (!options.noOpen && options.shouldAutoOpenBrowser) {
-		try {
-			const { openInBrowser } = await import("./server/browser.js");
-			openInBrowser(projectUrl, {
-				warn: (message) => {
-					console.warn(message);
-				},
-			});
-		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			console.warn(`Could not open browser automatically: ${message}`);
-		}
-	}
 	console.log(`Project URL: ${projectUrl}`);
 	return true;
 }
@@ -703,11 +701,7 @@ async function runMainCommand(options: CliOptions, shouldAutoOpenBrowser: boolea
 	try {
 		runtime = await startServerWithAutoPortRetry(options);
 	} catch (error) {
-		if (
-			options.port?.mode !== "auto" &&
-			isAddressInUseError(error) &&
-			(await tryOpenExistingServer({ noOpen: options.noOpen, shouldAutoOpenBrowser }))
-		) {
+		if (options.port?.mode !== "auto" && isAddressInUseError(error) && (await tryReuseExistingServer())) {
 			return;
 		}
 		throw error;

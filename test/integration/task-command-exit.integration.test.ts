@@ -162,21 +162,6 @@ function readBrowserOpenLog(logPath: string): string[] {
 		.filter(Boolean);
 }
 
-async function waitForBrowserOpenCount(logPath: string, expectedCount: number, timeoutMs = 10_000): Promise<void> {
-	const startedAt = Date.now();
-	while (Date.now() - startedAt < timeoutMs) {
-		if (readBrowserOpenLog(logPath).length >= expectedCount) {
-			return;
-		}
-		await new Promise<void>((resolve) => {
-			setTimeout(resolve, 25);
-		});
-	}
-	throw new Error(
-		`Timed out waiting for browser open count ${expectedCount}. Current log: ${readBrowserOpenLog(logPath).join(", ")}`,
-	);
-}
-
 async function waitForExit(process: ChildProcess, timeoutMs: number): Promise<boolean> {
 	if (process.exitCode !== null) {
 		return true;
@@ -336,17 +321,17 @@ describe("source task commands", () => {
 		}
 	});
 
-	it("opens only for launch invocations", { timeout: 60_000 }, async () => {
+	it("reuses a running server without opening a browser tab", { timeout: 60_000 }, async () => {
 		if (process.platform === "win32") {
 			return;
 		}
 
-		const { path: homeDir, cleanup: cleanupHome } = createTempDir("kanban-home-root-launch-open-");
-		const { path: projectPath, cleanup: cleanupProject } = createTempDir("kanban-project-root-launch-open-");
+		const { path: homeDir, cleanup: cleanupHome } = createTempDir("kanban-home-reuse-server-");
+		const { path: projectPath, cleanup: cleanupProject } = createTempDir("kanban-project-reuse-server-");
 
 		try {
 			initGitRepository(projectPath);
-			writeFileSync(join(projectPath, "README.md"), "# Root Launch Browser Open Test\n", "utf8");
+			writeFileSync(join(projectPath, "README.md"), "# Reuse Running Server Test\n", "utf8");
 			commitAll(projectPath, "init");
 
 			const port = String(await getAvailablePort());
@@ -380,12 +365,12 @@ describe("source task commands", () => {
 			try {
 				await waitForServerStart(serverProcess);
 
-				for (const [args, expectedOpenCount] of [
-					[[], 1],
-					[["task", "list", "--project-path", projectPath], 1],
-					[["--agent", "codex"], 2],
-					[["--port", port], 3],
-				] as const) {
+				// Launch-shaped invocations against an already-running runtime must
+				// report the project URL and exit. They must never open a browser:
+				// `kanban` with no arguments is also the command Kanban hands to
+				// agents as the "start Kanban here" prefix, so a stray spawn used to
+				// commandeer the user's browser with a surprise tab.
+				for (const args of [[], ["--agent", "codex"], ["--port", port]] as const) {
 					const result = await runCliCommandAndCollectOutput({
 						args: [...args],
 						cwd: projectPath,
@@ -393,9 +378,23 @@ describe("source task commands", () => {
 					});
 					expect(result.didExit).toBe(true);
 					expect(result.exitCode).toBe(0);
-					await waitForBrowserOpenCount(browserOpenLogPath, expectedOpenCount);
-					expect(readBrowserOpenLog(browserOpenLogPath)).toHaveLength(expectedOpenCount);
+					expect(result.stdout).toContain("Kanban already running at ");
+					expect(result.stdout).toContain("Project URL: ");
 				}
+
+				const taskListResult = await runCliCommandAndCollectOutput({
+					args: ["task", "list", "--project-path", projectPath],
+					cwd: projectPath,
+					env,
+				});
+				expect(taskListResult.didExit).toBe(true);
+				expect(taskListResult.exitCode).toBe(0);
+
+				// Give a (regressed) browser open time to land before asserting none did.
+				await new Promise<void>((resolve) => {
+					setTimeout(resolve, 500);
+				});
+				expect(readBrowserOpenLog(browserOpenLogPath)).toEqual([]);
 			} finally {
 				await requestGracefulShutdown(serverProcess);
 				const stopped = await waitForExit(serverProcess, 5_000);
