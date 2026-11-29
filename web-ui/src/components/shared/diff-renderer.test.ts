@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
 	buildDisplayItems,
+	buildHighlightedLineMap,
 	CONTEXT_RADIUS,
 	INCREMENTAL_EXPAND_STEP,
 	INCREMENTAL_EXPAND_THRESHOLD,
 	MIN_COLLAPSE_LINES,
+	resolvePrismLanguage,
+	resolvePrismLineGrammars,
 	type UnifiedDiffRow,
 } from "@/components/shared/diff-renderer";
 
@@ -190,5 +193,70 @@ describe("buildDisplayItems", () => {
 			expect(INCREMENTAL_EXPAND_STEP).toBe(20);
 			expect(INCREMENTAL_EXPAND_THRESHOLD).toBe(40);
 		});
+	});
+});
+
+describe("single-file component highlighting", () => {
+	const vueSource = [
+		"<template>",
+		'  <div class="card">{{ count }}</div>',
+		"</template>",
+		"",
+		'<script setup lang="ts">',
+		"const count: number = 0;",
+		"</script>",
+	].join("\n");
+
+	it("resolves SFC paths to a sensible primary language", () => {
+		expect(resolvePrismLanguage("src/App.vue")).toBe("markup");
+		expect(resolvePrismLanguage("src/Button.svelte")).toBe("markup");
+		expect(resolvePrismLanguage("src/Card.astro")).toBe("markup");
+	});
+
+	it("resolves a grammar for every line of a vue file", () => {
+		const grammars = resolvePrismLineGrammars("src/App.vue", vueSource);
+		expect(grammars).toHaveLength(7);
+		expect(grammars.every((lineGrammar) => lineGrammar.grammar != null)).toBe(true);
+		expect(grammars.map((lineGrammar) => lineGrammar.language)).toEqual([
+			"markup",
+			"markup",
+			"markup",
+			"markup",
+			"markup",
+			"typescript",
+			"markup",
+		]);
+	});
+
+	it("highlights template and script lines into token spans", () => {
+		const highlighted = buildHighlightedLineMap(vueSource, resolvePrismLineGrammars("src/App.vue", vueSource));
+		const templateLine = highlighted.get(2) ?? "";
+		expect(templateLine).toContain("token tag");
+		expect(templateLine).toContain("token attr-name");
+		const scriptLine = highlighted.get(6) ?? "";
+		expect(scriptLine).toContain("token keyword");
+		expect(scriptLine).toContain("count");
+	});
+
+	it("keeps one grammar for every line of a plain file", () => {
+		const source = "const a: number = 1;\nconst b = 2;";
+		const grammars = resolvePrismLineGrammars("src/a.ts", source);
+		expect(grammars).toHaveLength(2);
+		expect(grammars.every((lineGrammar) => lineGrammar.language === "typescript")).toBe(true);
+		expect(buildHighlightedLineMap(source, grammars).get(1)).toContain("token keyword");
+	});
+
+	it("resolves svelte and astro block grammars", () => {
+		const svelteSource = ['<script lang="ts">', "let a: number = 1;", "</script>"].join("\n");
+		expect(
+			resolvePrismLineGrammars("src/Button.svelte", svelteSource).map((lineGrammar) => lineGrammar.language),
+		).toEqual(["markup", "typescript", "markup"]);
+
+		const astroSource = ["---", "const a = 1;", "---", '<style lang="scss">', ".a { color: red; }", "</style>"].join(
+			"\n",
+		);
+		expect(
+			resolvePrismLineGrammars("src/Card.astro", astroSource).map((lineGrammar) => lineGrammar.language),
+		).toEqual(["markup", "markup", "markup", "markup", "scss", "markup"]);
 	});
 });

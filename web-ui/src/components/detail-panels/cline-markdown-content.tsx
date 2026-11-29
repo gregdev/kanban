@@ -1,77 +1,11 @@
-import Prism from "prismjs";
 import type { ReactElement, ReactNode } from "react";
-import "prismjs/components/prism-bash";
-import "prismjs/components/prism-c";
-import "prismjs/components/prism-clike";
-import "prismjs/components/prism-cpp";
-import "prismjs/components/prism-csharp";
-import "prismjs/components/prism-css";
-import "prismjs/components/prism-go";
-import "prismjs/components/prism-java";
-import "prismjs/components/prism-javascript";
-import "prismjs/components/prism-json";
-import "prismjs/components/prism-jsx";
-import "prismjs/components/prism-markdown";
-import "prismjs/components/prism-markup";
-import "prismjs/components/prism-markup-templating";
-import "prismjs/components/prism-php";
-import "prismjs/components/prism-python";
-import "prismjs/components/prism-ruby";
-import "prismjs/components/prism-rust";
-import "prismjs/components/prism-sql";
-import "prismjs/components/prism-swift";
-import "prismjs/components/prism-tsx";
-import "prismjs/components/prism-typescript";
-import "prismjs/components/prism-yaml";
 import type { Components } from "react-markdown";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import { INLINE_CODE_CLASS_NAME } from "@/components/detail-panels/inline-code-text";
+import { extractLanguageTag, highlightFencedCode } from "@/components/detail-panels/markdown-code-highlight";
 import { cn } from "@/components/ui/cn";
-
-const PRISM_LANGUAGE_ALIASES: Record<string, string> = {
-	bash: "bash",
-	c: "c",
-	cpp: "cpp",
-	cs: "csharp",
-	css: "css",
-	go: "go",
-	html: "markup",
-	java: "java",
-	js: "javascript",
-	json: "json",
-	jsx: "jsx",
-	md: "markdown",
-	mdx: "markdown",
-	php: "php",
-	py: "python",
-	rb: "ruby",
-	rs: "rust",
-	sh: "bash",
-	sql: "sql",
-	swift: "swift",
-	ts: "typescript",
-	tsx: "tsx",
-	typescript: "typescript",
-	xml: "markup",
-	yaml: "yaml",
-	yml: "yaml",
-	zsh: "bash",
-};
-
-function normalizeLanguageTag(className: string | undefined): string | null {
-	if (!className) {
-		return null;
-	}
-	const match = /language-([A-Za-z0-9_-]+)/.exec(className);
-	if (!match?.[1]) {
-		return null;
-	}
-	const requestedLanguage = match[1].toLowerCase();
-	const resolvedLanguage = PRISM_LANGUAGE_ALIASES[requestedLanguage] ?? requestedLanguage;
-	return Prism.languages[resolvedLanguage] ? resolvedLanguage : null;
-}
 
 function toCodeString(children: ReactNode): string {
 	const value = String(children ?? "");
@@ -147,16 +81,15 @@ const markdownComponents: Components = {
 			);
 		}
 
-		const prismLanguage = normalizeLanguageTag(className);
-		const prismGrammar = prismLanguage ? (Prism.languages[prismLanguage] ?? null) : null;
-		const highlighted = prismGrammar && prismLanguage ? Prism.highlight(code, prismGrammar, prismLanguage) : null;
+		const requestedLanguage = extractLanguageTag(className);
+		const highlighted = requestedLanguage ? highlightFencedCode(code, requestedLanguage) : null;
 
 		if (highlighted) {
 			return (
 				<pre className="kb-markdown-code my-0.5 overflow-x-auto rounded-md border border-border bg-surface-1 px-2 py-1.5 text-xs leading-5 text-text-primary">
 					<code
-						className={cn("font-mono", `language-${prismLanguage}`)}
-						dangerouslySetInnerHTML={{ __html: highlighted }}
+						className={cn("font-mono", `language-${highlighted.language}`)}
+						dangerouslySetInnerHTML={{ __html: highlighted.html }}
 					/>
 				</pre>
 			);

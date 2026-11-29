@@ -383,4 +383,82 @@ describe("DiffViewerPanel", () => {
 		expect(onSendToTerminal).toHaveBeenCalledWith("src/example.ts:1 | const value = 2;\n> Ship this");
 		expect(onCommentsChange).toHaveBeenCalledWith(new Map());
 	});
+
+	it("highlights vue diffs with the grammar of each block", async () => {
+		const sharedHeader = ["<template>", '  <div class="card">hi</div>', "</template>", '<script setup lang="ts">'];
+		const workspaceFiles: RuntimeWorkspaceFileChange[] = [
+			{
+				path: "src/App.vue",
+				status: "modified",
+				additions: 1,
+				deletions: 1,
+				oldText: [...sharedHeader, "const count = 1;", "</script>"].join("\n") + "\n",
+				newText: [...sharedHeader, "const count: number = 2;", "</script>"].join("\n") + "\n",
+			},
+		];
+
+		await act(async () => {
+			root.render(
+				<DiffViewerPanel
+					workspaceFiles={workspaceFiles}
+					selectedPath={null}
+					onSelectedPathChange={() => {}}
+					comments={new Map<string, DiffLineComment>()}
+					onCommentsChange={() => {}}
+				/>,
+			);
+		});
+
+		const rows = Array.from(container.querySelectorAll(".kb-diff-row"));
+		const templateRow = rows.find((row) => row.textContent?.includes("card"));
+		expect(templateRow?.querySelector("span.token.tag")).toBeInstanceOf(HTMLSpanElement);
+		expect(templateRow?.querySelector("span.token.attr-name")).toBeInstanceOf(HTMLSpanElement);
+
+		const scriptRow = rows.find((row) => row.textContent?.includes("const count: number = 2;"));
+		expect(scriptRow?.querySelector("span.token.keyword")).toBeInstanceOf(HTMLSpanElement);
+		expect(scriptRow?.querySelector("span.token.builtin")).toBeInstanceOf(HTMLSpanElement);
+	});
+
+	it("highlights both sides of a split vue diff", async () => {
+		const workspaceFiles: RuntimeWorkspaceFileChange[] = [
+			{
+				path: "src/App.vue",
+				status: "modified",
+				additions: 1,
+				deletions: 1,
+				oldText: ["<template>", "  <p>hi</p>", "</template>", "<script>", "const a = 1;", "</script>"].join("\n"),
+				newText: [
+					"<template>",
+					"  <p>hi</p>",
+					"</template>",
+					'<script lang="ts">',
+					"const a: number = 1;",
+					"</script>",
+				].join("\n"),
+			},
+		];
+
+		await act(async () => {
+			root.render(
+				<DiffViewerPanel
+					workspaceFiles={workspaceFiles}
+					selectedPath={null}
+					onSelectedPathChange={() => {}}
+					comments={new Map<string, DiffLineComment>()}
+					onCommentsChange={() => {}}
+					viewMode="split"
+				/>,
+			);
+		});
+
+		const removedRow = Array.from(container.querySelectorAll(".kb-diff-row-removed")).find((row) =>
+			row.textContent?.includes("const a"),
+		);
+		expect(removedRow?.querySelector("span.token.keyword")).toBeInstanceOf(HTMLSpanElement);
+		const addedRow = Array.from(container.querySelectorAll(".kb-diff-row-added")).find((row) =>
+			row.textContent?.includes("number"),
+		);
+		expect(addedRow?.querySelector("span.token.keyword")).toBeInstanceOf(HTMLSpanElement);
+		expect(addedRow?.querySelector("span.token.builtin")).toBeInstanceOf(HTMLSpanElement);
+	});
 });

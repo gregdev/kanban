@@ -1,31 +1,17 @@
 import { diffLines, diffWordsWithSpace } from "diff";
 import { ChevronDown, ChevronsUpDown, ChevronUp } from "lucide-react";
 import Prism from "prismjs";
-import "prismjs/components/prism-bash";
-import "prismjs/components/prism-c";
-import "prismjs/components/prism-clike";
-import "prismjs/components/prism-cpp";
-import "prismjs/components/prism-csharp";
-import "prismjs/components/prism-css";
-import "prismjs/components/prism-go";
-import "prismjs/components/prism-java";
-import "prismjs/components/prism-javascript";
-import "prismjs/components/prism-json";
-import "prismjs/components/prism-jsx";
-import "prismjs/components/prism-markdown";
-import "prismjs/components/prism-markup";
-import "prismjs/components/prism-markup-templating";
-import "prismjs/components/prism-php";
-import "prismjs/components/prism-python";
-import "prismjs/components/prism-ruby";
-import "prismjs/components/prism-rust";
-import "prismjs/components/prism-sql";
-import "prismjs/components/prism-swift";
-import "prismjs/components/prism-tsx";
-import "prismjs/components/prism-typescript";
-import "prismjs/components/prism-yaml";
 import { useCallback, useMemo, useState } from "react";
 
+import "@/components/shared/prism-languages";
+import {
+	getHighlightedLineHtml,
+	type LineGrammar,
+	lineGrammarForLanguage,
+	NO_LINE_GRAMMAR,
+	resolveSfcLineGrammars,
+} from "@/components/shared/prism-line-highlight";
+import { isSfcPath } from "@/components/shared/sfc-language";
 import { Button } from "@/components/ui/button";
 
 export const CONTEXT_RADIUS = 3;
@@ -61,6 +47,7 @@ export type DiffDisplayItem =
 	| { type: "collapsed"; block: CollapsedContextBlock };
 
 const PRISM_LANGUAGE_BY_EXTENSION: Record<string, string> = {
+	astro: "markup",
 	bash: "bash",
 	c: "c",
 	cc: "cpp",
@@ -71,6 +58,8 @@ const PRISM_LANGUAGE_BY_EXTENSION: Record<string, string> = {
 	cxx: "cpp",
 	go: "go",
 	h: "c",
+	handlebars: "handlebars",
+	hbs: "handlebars",
 	hh: "cpp",
 	hpp: "cpp",
 	htm: "markup",
@@ -79,6 +68,7 @@ const PRISM_LANGUAGE_BY_EXTENSION: Record<string, string> = {
 	js: "javascript",
 	json: "json",
 	jsx: "jsx",
+	less: "less",
 	md: "markdown",
 	mdx: "markdown",
 	mjs: "javascript",
@@ -86,13 +76,16 @@ const PRISM_LANGUAGE_BY_EXTENSION: Record<string, string> = {
 	py: "python",
 	rb: "ruby",
 	rs: "rust",
-	scss: "css",
+	sass: "sass",
+	scss: "scss",
 	sh: "bash",
 	sql: "sql",
+	svelte: "markup",
 	svg: "markup",
 	swift: "swift",
 	ts: "typescript",
 	tsx: "tsx",
+	vue: "markup",
 	xml: "markup",
 	yaml: "yaml",
 	yml: "yaml",
@@ -133,27 +126,31 @@ function toLines(text: string): string[] {
 	return text.endsWith("\n") ? rawLines.slice(0, -1) : rawLines;
 }
 
-export function getHighlightedLineHtml(
-	line: string,
-	grammar: Prism.Grammar | null,
-	language: string | null,
-): string | null {
-	if (!grammar || !language) {
-		return null;
+/**
+ * Resolve the grammar of every line of `text`.
+ *
+ * Plain files share one grammar for the whole file. Single-file components do
+ * not: their template, `<script>` and `<style>` blocks need different grammars,
+ * so each line is resolved individually through `resolveSfcLineGrammars`.
+ */
+export function resolvePrismLineGrammars(path: string, text: string | null | undefined): LineGrammar[] {
+	const lines = toLines(text ?? "");
+	if (isSfcPath(path)) {
+		return resolveSfcLineGrammars(lines);
 	}
-	return Prism.highlight(line.length > 0 ? line : " ", grammar, language);
+	const fileGrammar = lineGrammarForLanguage(resolvePrismLanguage(path));
+	return lines.map(() => fileGrammar);
 }
 
 export function buildHighlightedLineMap(
 	text: string | null | undefined,
-	grammar: Prism.Grammar | null,
-	language: string | null,
+	grammars: readonly LineGrammar[],
 ): Map<number, string> {
 	const lines = toLines(text ?? "");
 	const highlightedByLine = new Map<number, string>();
 	for (let index = 0; index < lines.length; index += 1) {
-		const line = lines[index] ?? "";
-		const highlighted = getHighlightedLineHtml(line, grammar, language);
+		const lineGrammar = grammars[index] ?? NO_LINE_GRAMMAR;
+		const highlighted = getHighlightedLineHtml(lines[index] ?? "", lineGrammar.grammar, lineGrammar.language);
 		if (highlighted != null) {
 			highlightedByLine.set(index + 1, highlighted);
 		}

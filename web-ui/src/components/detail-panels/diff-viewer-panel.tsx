@@ -8,13 +8,12 @@ import {
 	buildUnifiedDiffRows,
 	CollapsedBlockControls,
 	DiffRowText,
-	getHighlightedLineHtml,
-	resolvePrismGrammar,
-	resolvePrismLanguage,
+	resolvePrismLineGrammars,
 	truncatePathMiddle,
 	type UnifiedDiffRow,
 	useIncrementalExpand,
 } from "@/components/shared/diff-renderer";
+import { getHighlightedLineHtml, getLineGrammarAt } from "@/components/shared/prism-line-highlight";
 import { Button } from "@/components/ui/button";
 import { ContextMenuArea, type ContextMenuSectionSpec } from "@/components/ui/context-menu";
 import type { RuntimeWorkspaceFileChange } from "@/runtime/types";
@@ -140,16 +139,10 @@ function UnifiedDiff({
 	onDeleteComment: (lineNumber: number, variant: "added" | "removed" | "context") => void;
 }): React.ReactElement {
 	const { expandedBlocks, expandTop, expandBottom, expandAll } = useIncrementalExpand();
-	const prismLanguage = useMemo(() => resolvePrismLanguage(path), [path]);
-	const prismGrammar = useMemo(() => resolvePrismGrammar(prismLanguage), [prismLanguage]);
-	const highlightedOldByLine = useMemo(
-		() => buildHighlightedLineMap(oldText, prismGrammar, prismLanguage),
-		[oldText, prismGrammar, prismLanguage],
-	);
-	const highlightedNewByLine = useMemo(
-		() => buildHighlightedLineMap(newText, prismGrammar, prismLanguage),
-		[newText, prismGrammar, prismLanguage],
-	);
+	const oldGrammars = useMemo(() => resolvePrismLineGrammars(path, oldText), [oldText, path]);
+	const newGrammars = useMemo(() => resolvePrismLineGrammars(path, newText), [newText, path]);
+	const highlightedOldByLine = useMemo(() => buildHighlightedLineMap(oldText, oldGrammars), [oldGrammars, oldText]);
+	const highlightedNewByLine = useMemo(() => buildHighlightedLineMap(newText, newGrammars), [newGrammars, newText]);
 	const rows = useMemo(() => buildUnifiedDiffRows(oldText, newText), [oldText, newText]);
 	const displayItems = useMemo(() => buildDisplayItems(rows, expandedBlocks), [expandedBlocks, rows]);
 
@@ -171,6 +164,10 @@ function UnifiedDiff({
 				: row.variant === "removed"
 					? (highlightedOldByLine.get(row.lineNumber) ?? null)
 					: (highlightedNewByLine.get(row.lineNumber) ?? null);
+		// Single-file components change language per block: a removed row is
+		// highlighted with the grammar of the old side, everything else with the
+		// grammar of the row's line on the new side.
+		const rowGrammar = getLineGrammarAt(row.variant === "removed" ? oldGrammars : newGrammars, row.lineNumber);
 
 		const handleRowClick =
 			row.lineNumber != null && !hasComment
@@ -209,8 +206,8 @@ function UnifiedDiff({
 					<DiffRowText
 						row={row}
 						highlightedLineHtml={highlightedLineHtml}
-						grammar={prismGrammar}
-						language={prismLanguage}
+						grammar={rowGrammar.grammar}
+						language={rowGrammar.language}
 					/>
 				</div>
 				{existingComment ? (
@@ -343,8 +340,8 @@ function SplitDiff({
 	onDeleteComment: (lineNumber: number, variant: "added" | "removed" | "context") => void;
 }): React.ReactElement {
 	const { expandedBlocks, expandTop, expandBottom, expandAll } = useIncrementalExpand();
-	const prismLanguage = useMemo(() => resolvePrismLanguage(path), [path]);
-	const prismGrammar = useMemo(() => resolvePrismGrammar(prismLanguage), [prismLanguage]);
+	const oldGrammars = useMemo(() => resolvePrismLineGrammars(path, oldText), [oldText, path]);
+	const newGrammars = useMemo(() => resolvePrismLineGrammars(path, newText), [newText, path]);
 	const rows = useMemo(() => buildUnifiedDiffRows(oldText, newText), [oldText, newText]);
 	const displayItems = useMemo(() => buildDisplayItems(rows, expandedBlocks), [expandedBlocks, rows]);
 
@@ -370,7 +367,8 @@ function SplitDiff({
 				? baseClass
 				: `${baseClass} kb-diff-row-noncommentable`;
 		const canClickRow = canCommentOnSide && !hasComment;
-		const highlightedLineHtml = getHighlightedLineHtml(row.text, prismGrammar, prismLanguage);
+		const rowGrammar = getLineGrammarAt(row.variant === "removed" ? oldGrammars : newGrammars, rowLineNumber);
+		const highlightedLineHtml = getHighlightedLineHtml(row.text, rowGrammar.grammar, rowGrammar.language);
 
 		return (
 			<div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
@@ -412,8 +410,8 @@ function SplitDiff({
 					<DiffRowText
 						row={row}
 						highlightedLineHtml={highlightedLineHtml}
-						grammar={prismGrammar}
-						language={prismLanguage}
+						grammar={rowGrammar.grammar}
+						language={rowGrammar.language}
 					/>
 				</div>
 				{existingComment ? (
