@@ -27,6 +27,7 @@ import type { Components } from "react-markdown";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
+import { INLINE_CODE_CLASS_NAME } from "@/components/detail-panels/inline-code-text";
 import { cn } from "@/components/ui/cn";
 
 const PRISM_LANGUAGE_ALIASES: Record<string, string> = {
@@ -140,13 +141,7 @@ const markdownComponents: Components = {
 		const isInline = !className || !className.includes("language-");
 		if (isInline) {
 			return (
-				<code
-					className={cn(
-						"rounded bg-surface-2 px-1 py-0.5 font-mono text-xs whitespace-pre-wrap break-all text-text-primary",
-						className,
-					)}
-					{...props}
-				>
+				<code className={cn(INLINE_CODE_CLASS_NAME, className)} {...props}>
 					{code}
 				</code>
 			);
