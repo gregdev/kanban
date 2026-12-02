@@ -1,8 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
+	type DiffLineHighlighter,
+	type DiffLineHighlighterOptions,
+	collectHighlightTargets,
+	createDiffLineHighlighter,
+	pendingHighlightTargets,
+} from "@/components/shared/diff-line-highlight";
+import {
 	buildDisplayItems,
-	buildHighlightedLineMap,
+	buildUnifiedDiffRows,
 	CONTEXT_RADIUS,
+	type DiffDisplayItem,
 	INCREMENTAL_EXPAND_STEP,
 	INCREMENTAL_EXPAND_THRESHOLD,
 	MIN_COLLAPSE_LINES,
@@ -10,6 +18,7 @@ import {
 	resolvePrismLineGrammars,
 	type UnifiedDiffRow,
 } from "@/components/shared/diff-renderer";
+import { getHighlightedLineHtml } from "@/components/shared/prism-line-highlight";
 
 function makeContextRows(count: number, startLine = 1): UnifiedDiffRow[] {
 	const rows: UnifiedDiffRow[] = [];
@@ -229,11 +238,15 @@ describe("single-file component highlighting", () => {
 	});
 
 	it("highlights template and script lines into token spans", () => {
-		const highlighted = buildHighlightedLineMap(vueSource, resolvePrismLineGrammars("src/App.vue", vueSource));
-		const templateLine = highlighted.get(2) ?? "";
+		const rows = buildUnifiedDiffRows(null, vueSource);
+		const highlighter = createDiffLineHighlighter({ path: "src/App.vue", oldText: null, newText: vueSource });
+		for (const row of rows) {
+			highlighter.highlightRow(row);
+		}
+		const templateLine = highlighter.getHighlightedHtml(rows[1]!) ?? "";
 		expect(templateLine).toContain("token tag");
 		expect(templateLine).toContain("token attr-name");
-		const scriptLine = highlighted.get(6) ?? "";
+		const scriptLine = highlighter.getHighlightedHtml(rows[5]!) ?? "";
 		expect(scriptLine).toContain("token keyword");
 		expect(scriptLine).toContain("count");
 	});
@@ -243,7 +256,13 @@ describe("single-file component highlighting", () => {
 		const grammars = resolvePrismLineGrammars("src/a.ts", source);
 		expect(grammars).toHaveLength(2);
 		expect(grammars.every((lineGrammar) => lineGrammar.language === "typescript")).toBe(true);
-		expect(buildHighlightedLineMap(source, grammars).get(1)).toContain("token keyword");
+
+		const rows = buildUnifiedDiffRows(null, source);
+		const highlighter = createDiffLineHighlighter({ path: "src/a.ts", oldText: null, newText: source });
+		for (const row of rows) {
+			highlighter.highlightRow(row);
+		}
+		expect(highlighter.getHighlightedHtml(rows[0]!)).toContain("token keyword");
 	});
 
 	it("resolves svelte and astro block grammars", () => {
@@ -258,5 +277,171 @@ describe("single-file component highlighting", () => {
 		expect(
 			resolvePrismLineGrammars("src/Card.astro", astroSource).map((lineGrammar) => lineGrammar.language),
 		).toEqual(["markup", "markup", "markup", "markup", "scss", "markup"]);
+	});
+});
+
+interface RecordedHighlight {
+	line: string;
+	language: string | null;
+}
+
+function createRecordingHighlighter(options: DiffLineHighlighterOptions): {
+	highlighter: DiffLineHighlighter;
+	calls: RecordedHighlight[];
+} {
+	const calls: RecordedHighlight[] = [];
+	const highlighter = createDiffLineHighlighter({
+		...options,
+		highlightLine: (line, grammar, language) => {
+			calls.push({ line, language });
+			return getHighlightedLineHtml(line, grammar, language);
+		},
+	});
+	return { highlighter, calls };
+}
+
+/** Every row the diff puts in the DOM, in render order. */
+function renderedRowTexts(items: readonly DiffDisplayItem[]): string[] {
+	const texts: string[] = [];
+	for (const item of items) {
+		if (item.type === "row") {
+			texts.push(item.row.text);
+			continue;
+		}
+		if (item.block.expanded) {
+			texts.push(...item.block.rows.map((row) => row.text));
+		}
+	}
+	return texts;
+}
+
+/** A source where every line is unique, so recorded highlight calls are identifiable. */
+function makeUniqueLineSource(count: number): string[] {
+	const lines: string[] = [];
+	for (let index = 1; index <= count; index += 1) {
+		lines.push(`const value${index} = ${index};`);
+	}
+	return lines;
+}
+
+function makeSingleChangeDiff(rowCount = 60): { oldText: string; newText: string; rows: UnifiedDiffRow[] } {
+	const oldLines = makeUniqueLineSource(rowCount);
+	const newLines = [...oldLines];
+	newLines[rowCount / 2] = "const changed = true;";
+	const oldText = oldLines.join("\n");
+	const newText = newLines.join("\n");
+	return { oldText, newText, rows: buildUnifiedDiffRows(oldText, newText) };
+}
+
+describe("visible-line highlighting", () => {
+	it("requests highlighting only for the rows the diff renders", () => {
+		const { oldText, newText, rows } = makeSingleChangeDiff();
+		const displayItems = buildDisplayItems(rows, {});
+		const { highlighter, calls } = createRecordingHighlighter({ path: "src/a.ts", oldText, newText });
+
+		// Nothing is highlighted up front: until the render asks for a row it
+		// shows plain text, which is what keeps a file switch instant.
+		expect(highlighter.getHighlightedHtml(rows[0]!)).toBeNull();
+
+		const targets = collectHighlightTargets(displayItems);
+		for (const row of targets) {
+			highlighter.highlightRow(row);
+		}
+
+		// 61 diff rows for the whole file, but the collapsed context leaves one
+		// hunk plus CONTEXT_RADIUS of surrounding context on screen.
+		expect(rows).toHaveLength(61);
+		expect(calls).toHaveLength(8);
+		expect(calls.map((call) => call.line)).toEqual(renderedRowTexts(displayItems));
+		expect(highlighter.getHighlightedHtml(targets[0]!)).toContain("token keyword");
+
+		const collapsedBlock = displayItems.flatMap((item) => (item.type === "collapsed" ? [item.block] : []))[0];
+		if (!collapsedBlock) {
+			throw new Error("expected a collapsed context block");
+		}
+		expect(collapsedBlock.count).toBe(27);
+		expect(collapsedBlock.rows.every((row) => !highlighter.isHighlighted(row))).toBe(true);
+		expect(highlighter.getHighlightedHtml(collapsedBlock.rows[0]!)).toBeNull();
+	});
+
+	it("highlights a collapsed block's rows exactly once when it is expanded", () => {
+		const { oldText, newText, rows } = makeSingleChangeDiff();
+		const collapsedItems = buildDisplayItems(rows, {});
+		const block = collapsedItems.flatMap((item) => (item.type === "collapsed" ? [item.block] : []))[0];
+		if (!block) {
+			throw new Error("expected a collapsed context block");
+		}
+
+		const { highlighter, calls } = createRecordingHighlighter({ path: "src/a.ts", oldText, newText });
+		for (const row of collectHighlightTargets(collapsedItems)) {
+			highlighter.highlightRow(row);
+		}
+		const highlightedWhileCollapsed = calls.length;
+
+		const expandedItems = buildDisplayItems(rows, { [block.id]: true });
+		const expandedBlock = expandedItems.flatMap((item) =>
+			item.type === "collapsed" && item.block.expanded ? [item.block] : [],
+		)[0];
+		// Expanding reveals the same rows, with the same content, that were hidden.
+		expect(expandedBlock?.rows.map((row) => row.text)).toEqual(block.rows.map((row) => row.text));
+
+		const pending = pendingHighlightTargets(highlighter, collectHighlightTargets(expandedItems));
+		expect(pending).toHaveLength(block.count);
+		for (const row of pending) {
+			highlighter.highlightRow(row);
+		}
+		expect(calls).toHaveLength(highlightedWhileCollapsed + block.count);
+
+		// Rendering the expanded block again (a re-render, a scroll, collapsing
+		// and re-expanding) adds no work: the cache is per side and line.
+		const secondPass = pendingHighlightTargets(
+			highlighter,
+			collectHighlightTargets(buildDisplayItems(rows, { [block.id]: true })),
+		);
+		expect(secondPass).toHaveLength(0);
+		for (const row of secondPass) {
+			highlighter.highlightRow(row);
+		}
+		expect(calls).toHaveLength(highlightedWhileCollapsed + block.count);
+	});
+
+	it("uses the grammar of the side each vue row shows", () => {
+		const oldText = [
+			"<template>",
+			'  <p class="card">hi</p>',
+			"</template>",
+			"<script>",
+			"const count = 1;",
+			"</script>",
+		].join("\n");
+		const newText = [
+			"<template>",
+			'  <p class="card">hi</p>',
+			"</template>",
+			'<script lang="ts">',
+			"const count: number = 2;",
+			"</script>",
+		].join("\n");
+
+		const rows = buildUnifiedDiffRows(oldText, newText);
+		const displayItems = buildDisplayItems(rows, {});
+		const { highlighter, calls } = createRecordingHighlighter({ path: "src/App.vue", oldText, newText });
+		for (const row of collectHighlightTargets(displayItems)) {
+			highlighter.highlightRow(row);
+		}
+
+		expect(calls).toContainEqual({ line: '  <p class="card">hi</p>', language: "markup" });
+		expect(calls).toContainEqual({ line: "const count = 1;", language: "javascript" });
+		expect(calls).toContainEqual({ line: "const count: number = 2;", language: "typescript" });
+
+		const removedRow = rows.find((row) => row.variant === "removed" && row.text === "const count = 1;");
+		const addedRow = rows.find((row) => row.variant === "added" && row.text === "const count: number = 2;");
+		// Same line number on both sides, but the old `<script>` block is plain
+		// javascript while the new one is typescript, so the cache is per side.
+		expect(removedRow?.lineNumber).toBe(5);
+		expect(addedRow?.lineNumber).toBe(5);
+		expect(removedRow && highlighter.getGrammar(removedRow).language).toBe("javascript");
+		expect(addedRow && highlighter.getGrammar(addedRow).language).toBe("typescript");
+		expect(highlighter.getHighlightedHtml(addedRow!)).toContain("token builtin");
 	});
 });

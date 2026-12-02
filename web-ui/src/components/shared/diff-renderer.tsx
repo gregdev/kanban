@@ -8,7 +8,6 @@ import {
 	getHighlightedLineHtml,
 	type LineGrammar,
 	lineGrammarForLanguage,
-	NO_LINE_GRAMMAR,
 	resolveSfcLineGrammars,
 } from "@/components/shared/prism-line-highlight";
 import { isSfcPath } from "@/components/shared/sfc-language";
@@ -140,22 +139,6 @@ export function resolvePrismLineGrammars(path: string, text: string | null | und
 	}
 	const fileGrammar = lineGrammarForLanguage(resolvePrismLanguage(path));
 	return lines.map(() => fileGrammar);
-}
-
-export function buildHighlightedLineMap(
-	text: string | null | undefined,
-	grammars: readonly LineGrammar[],
-): Map<number, string> {
-	const lines = toLines(text ?? "");
-	const highlightedByLine = new Map<number, string>();
-	for (let index = 0; index < lines.length; index += 1) {
-		const lineGrammar = grammars[index] ?? NO_LINE_GRAMMAR;
-		const highlighted = getHighlightedLineHtml(lines[index] ?? "", lineGrammar.grammar, lineGrammar.language);
-		if (highlighted != null) {
-			highlightedByLine.set(index + 1, highlighted);
-		}
-	}
-	return highlightedByLine;
 }
 
 function buildModifiedSegments(

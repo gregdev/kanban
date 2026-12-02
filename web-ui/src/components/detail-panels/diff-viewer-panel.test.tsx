@@ -461,4 +461,55 @@ describe("DiffViewerPanel", () => {
 		expect(addedRow?.querySelector("span.token.keyword")).toBeInstanceOf(HTMLSpanElement);
 		expect(addedRow?.querySelector("span.token.builtin")).toBeInstanceOf(HTMLSpanElement);
 	});
+
+	it("highlights a collapsed context block only once it is expanded", async () => {
+		const oldLines: string[] = [];
+		for (let index = 1; index <= 60; index += 1) {
+			oldLines.push(`const value${index} = ${index};`);
+		}
+		const newLines = [...oldLines];
+		newLines[30] = "const changed = true;";
+		const workspaceFiles: RuntimeWorkspaceFileChange[] = [
+			{
+				path: "src/big.ts",
+				status: "modified",
+				additions: 1,
+				deletions: 1,
+				oldText: oldLines.join("\n"),
+				newText: newLines.join("\n"),
+			},
+		];
+
+		await act(async () => {
+			root.render(
+				<DiffViewerPanel
+					workspaceFiles={workspaceFiles}
+					selectedPath={null}
+					onSelectedPathChange={() => {}}
+					comments={new Map<string, DiffLineComment>()}
+					onCommentsChange={() => {}}
+				/>,
+			);
+		});
+
+		// The collapsed block is a control, so its rows never reach the DOM (and
+		// are never highlighted) before the user asks for them.
+		expect(container.textContent).toContain("Show 27 unmodified lines");
+		expect(container.textContent).not.toContain("value1 =");
+
+		const expandButton = Array.from(container.querySelectorAll("button")).find((button) =>
+			button.textContent?.includes("Show 27 unmodified lines"),
+		);
+		expect(expandButton).toBeInstanceOf(HTMLButtonElement);
+
+		await act(async () => {
+			expandButton?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+		});
+
+		const revealedRow = Array.from(container.querySelectorAll(".kb-diff-row")).find((row) =>
+			row.textContent?.includes("value1 ="),
+		);
+		expect(revealedRow).toBeInstanceOf(HTMLDivElement);
+		expect(revealedRow?.querySelector("span.token.keyword")).toBeInstanceOf(HTMLSpanElement);
+	});
 });

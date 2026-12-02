@@ -4,16 +4,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useHotkeys } from "react-hotkeys-hook";
 import {
 	buildDisplayItems,
-	buildHighlightedLineMap,
 	buildUnifiedDiffRows,
 	CollapsedBlockControls,
 	DiffRowText,
-	resolvePrismLineGrammars,
 	truncatePathMiddle,
 	type UnifiedDiffRow,
 	useIncrementalExpand,
 } from "@/components/shared/diff-renderer";
-import { getHighlightedLineHtml, getLineGrammarAt } from "@/components/shared/prism-line-highlight";
+import { useDiffLineHighlight } from "@/components/shared/diff-line-highlight";
 import { Button } from "@/components/ui/button";
 import { ContextMenuArea, type ContextMenuSectionSpec } from "@/components/ui/context-menu";
 import type { RuntimeWorkspaceFileChange } from "@/runtime/types";
@@ -139,12 +137,9 @@ function UnifiedDiff({
 	onDeleteComment: (lineNumber: number, variant: "added" | "removed" | "context") => void;
 }): React.ReactElement {
 	const { expandedBlocks, expandTop, expandBottom, expandAll } = useIncrementalExpand();
-	const oldGrammars = useMemo(() => resolvePrismLineGrammars(path, oldText), [oldText, path]);
-	const newGrammars = useMemo(() => resolvePrismLineGrammars(path, newText), [newText, path]);
-	const highlightedOldByLine = useMemo(() => buildHighlightedLineMap(oldText, oldGrammars), [oldGrammars, oldText]);
-	const highlightedNewByLine = useMemo(() => buildHighlightedLineMap(newText, newGrammars), [newGrammars, newText]);
 	const rows = useMemo(() => buildUnifiedDiffRows(oldText, newText), [oldText, newText]);
 	const displayItems = useMemo(() => buildDisplayItems(rows, expandedBlocks), [expandedBlocks, rows]);
+	const lineHighlight = useDiffLineHighlight({ path, oldText, newText, displayItems });
 
 	const renderRow = (row: UnifiedDiffRow): React.ReactElement => {
 		const rowKey = row.lineNumber != null ? commentKey(path, row.lineNumber, row.variant) : null;
@@ -158,16 +153,13 @@ function UnifiedDiff({
 					: "kb-diff-row kb-diff-row-context";
 		const rowClass = hasComment ? `${baseClass} kb-diff-row-commented` : baseClass;
 		const canClickRow = row.lineNumber != null && !hasComment;
-		const highlightedLineHtml =
-			row.lineNumber == null
-				? null
-				: row.variant === "removed"
-					? (highlightedOldByLine.get(row.lineNumber) ?? null)
-					: (highlightedNewByLine.get(row.lineNumber) ?? null);
 		// Single-file components change language per block: a removed row is
 		// highlighted with the grammar of the old side, everything else with the
-		// grammar of the row's line on the new side.
-		const rowGrammar = getLineGrammarAt(row.variant === "removed" ? oldGrammars : newGrammars, row.lineNumber);
+		// grammar of the row's line on the new side. Both come from the same
+		// per-row highlighter, which renders a not-yet-highlighted row as plain
+		// text instead of blocking the file switch.
+		const rowGrammar = lineHighlight.getGrammar(row);
+		const highlightedLineHtml = lineHighlight.getHighlightedHtml(row);
 
 		const handleRowClick =
 			row.lineNumber != null && !hasComment
@@ -340,10 +332,9 @@ function SplitDiff({
 	onDeleteComment: (lineNumber: number, variant: "added" | "removed" | "context") => void;
 }): React.ReactElement {
 	const { expandedBlocks, expandTop, expandBottom, expandAll } = useIncrementalExpand();
-	const oldGrammars = useMemo(() => resolvePrismLineGrammars(path, oldText), [oldText, path]);
-	const newGrammars = useMemo(() => resolvePrismLineGrammars(path, newText), [newText, path]);
 	const rows = useMemo(() => buildUnifiedDiffRows(oldText, newText), [oldText, newText]);
 	const displayItems = useMemo(() => buildDisplayItems(rows, expandedBlocks), [expandedBlocks, rows]);
+	const lineHighlight = useDiffLineHighlight({ path, oldText, newText, displayItems });
 
 	const renderSide = (row: UnifiedDiffRow, side: "left" | "right"): React.ReactElement => {
 		const rowLineNumber = row.lineNumber;
@@ -367,8 +358,8 @@ function SplitDiff({
 				? baseClass
 				: `${baseClass} kb-diff-row-noncommentable`;
 		const canClickRow = canCommentOnSide && !hasComment;
-		const rowGrammar = getLineGrammarAt(row.variant === "removed" ? oldGrammars : newGrammars, rowLineNumber);
-		const highlightedLineHtml = getHighlightedLineHtml(row.text, rowGrammar.grammar, rowGrammar.language);
+		const rowGrammar = lineHighlight.getGrammar(row);
+		const highlightedLineHtml = lineHighlight.getHighlightedHtml(row);
 
 		return (
 			<div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
