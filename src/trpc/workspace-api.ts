@@ -1,5 +1,6 @@
 import { TRPCError } from "@trpc/server";
 import type { ClineTaskSessionService } from "../cline-sdk/cline-task-session-service";
+import { loadRuntimeConfig } from "../config/runtime-config";
 import type {
 	RuntimeBoardData,
 	RuntimeGitCheckoutResponse,
@@ -363,10 +364,14 @@ export function createWorkspaceApi(deps: CreateWorkspaceApiDependencies): Runtim
 		},
 		ensureWorktree: async (workspaceScope, input) => {
 			const body = parseWorktreeEnsureRequest(input);
+			// The project config owns the setup command; read it here so the
+			// worktree module stays free of config-file concerns.
+			const runtimeConfig = await loadRuntimeConfig(workspaceScope.workspacePath);
 			return await ensureTaskWorktreeIfDoesntExist({
 				cwd: workspaceScope.workspacePath,
 				taskId: body.taskId,
 				baseRef: body.baseRef,
+				worktreeSetup: runtimeConfig.worktreeSetup,
 			});
 		},
 		deleteWorktree: async (workspaceScope, input) => {

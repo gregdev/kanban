@@ -26,7 +26,8 @@
       "@runtime-task-interruption": ["../src/core/task-interruption.ts"],
       "@runtime-task-title": ["../src/core/task-title.ts"],
       "@runtime-task-worktree-path": ["../src/workspace/task-worktree-path.ts"],
-      "@runtime-task-state": ["../src/core/task-board-mutations.ts"]
+      "@runtime-task-state": ["../src/core/task-board-mutations.ts"],
+      "@runtime-worktree-setup": ["../src/core/worktree-setup.ts"]
     },
     "types": ["vitest/globals"]
   },

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -57,6 +57,38 @@ async function withTemporaryHome<T>(run: () => Promise<T>): Promise<T> {
 		}
 		cleanup();
 	}
+}
+
+const isWindows = process.platform === "win32";
+
+/** Repository with a committed README, an ignored `node_modules` and an ignored `.env`. */
+function initSetupFixtureRepository(repoPath: string): void {
+	mkdirSync(repoPath, { recursive: true });
+	runGit(repoPath, ["init"]);
+	runGit(repoPath, ["config", "user.name", "Kanban Test"]);
+	runGit(repoPath, ["config", "user.email", "kanban-test@example.com"]);
+	writeFileSync(join(repoPath, ".gitignore"), "node_modules/\nweb-ui/node_modules/\n.env\n", "utf8");
+	writeFileSync(join(repoPath, "README.md"), "hello\n", "utf8");
+	runGit(repoPath, ["add", ".gitignore", "README.md"]);
+	runGit(repoPath, ["commit", "-m", "init"]);
+
+	// What the main checkout would have locally: an install and a secret file.
+	mkdirSync(join(repoPath, "node_modules"), { recursive: true });
+	writeFileSync(join(repoPath, "node_modules", "marker.txt"), "shared\n", "utf8");
+	mkdirSync(join(repoPath, "web-ui", "node_modules"), { recursive: true });
+	writeFileSync(join(repoPath, "web-ui", "node_modules", "marker.txt"), "nested\n", "utf8");
+	writeFileSync(join(repoPath, ".env"), "SECRET=1\n", "utf8");
+}
+
+function countSetupRuns(worktreePath: string): number {
+	const runsPath = join(worktreePath, "setup-runs.txt");
+	if (!existsSync(runsPath)) {
+		return 0;
+	}
+	return readFileSync(runsPath, "utf8")
+		.split("\n")
+		.map((line) => line.trim())
+		.filter((line) => line.length > 0).length;
 }
 
 describe("task-worktree integration", { concurrent: false }, () => {
@@ -438,6 +470,143 @@ describe("task-worktree integration", { concurrent: false }, () => {
 
 				expect(restored.warning).toContain("Saved task changes could not be reapplied automatically.");
 				expect(runGit(restored.path, ["rev-parse", "HEAD"])).toBe(createdCommit);
+			} finally {
+				cleanup();
+			}
+		});
+	});
+
+	it("mirrors dependency directories when no setup command applies", async () => {
+		await withTemporaryHome(async () => {
+			const { path: sandboxRoot, cleanup } = createTempDir("kanban-task-worktree-no-setup-");
+			try {
+				const repoPath = join(sandboxRoot, "repo");
+				initSetupFixtureRepository(repoPath);
+
+				const ensured = await ensureTaskWorktreeIfDoesntExist({
+					cwd: repoPath,
+					taskId: "task-no-setup",
+					baseRef: "HEAD",
+				});
+				expect(ensured.ok, JSON.stringify(ensured)).toBe(true);
+				if (!ensured.ok) {
+					throw new Error("Task worktree was not created");
+				}
+
+				// Unchanged behaviour: with no command (and no pnpm signals) the
+				// dependency directories are still mirrored as symlinks.
+				expectMirroredPathBehavior(join(ensured.path, "node_modules"));
+				expectMirroredPathBehavior(join(ensured.path, ".env"));
+			} finally {
+				cleanup();
+			}
+		});
+	});
+
+	it.skipIf(isWindows)("runs the configured setup command once and leaves dependency dirs unsymlinked", async () => {
+		await withTemporaryHome(async () => {
+			const { path: sandboxRoot, cleanup } = createTempDir("kanban-task-worktree-setup-");
+			try {
+				const repoPath = join(sandboxRoot, "repo");
+				initSetupFixtureRepository(repoPath);
+				const command = [
+					"mkdir -p node_modules",
+					`printf '%s|%s|%s|%s' "$KANBAN_TASK_ID" "$KANBAN_WORKTREE_PATH" "$KANBAN_REPO_PATH" "$KANBAN_BASE_REF" > setup-env.txt`,
+					"echo run >> setup-runs.txt",
+				].join(" && ");
+
+				const ensured = await ensureTaskWorktreeIfDoesntExist({
+					cwd: repoPath,
+					taskId: "task-setup",
+					baseRef: "HEAD",
+					worktreeSetup: { command },
+				});
+				expect(ensured.ok, JSON.stringify(ensured)).toBe(true);
+				if (!ensured.ok) {
+					throw new Error("Task worktree was not created");
+				}
+
+				// The command created these itself: no symlink into the checkout.
+				expect(existsSync(join(ensured.path, "node_modules"))).toBe(true);
+				expect(lstatSync(join(ensured.path, "node_modules")).isSymbolicLink()).toBe(false);
+				// Nested dependency directories stay unmapped too.
+				expect(existsSync(join(ensured.path, "web-ui", "node_modules"))).toBe(false);
+				// Everything else is still mirrored.
+				expectMirroredPathBehavior(join(ensured.path, ".env"));
+
+				const [taskIdEnv, worktreeEnv, repoEnv, baseRefEnv] = readFileSync(
+					join(ensured.path, "setup-env.txt"),
+					"utf8",
+				).split("|");
+				expect(taskIdEnv).toBe("task-setup");
+				expect(realpathSync(worktreeEnv ?? "")).toBe(realpathSync(ensured.path));
+				expect(realpathSync(repoEnv ?? "")).toBe(realpathSync(repoPath));
+				expect(baseRefEnv).toBe("HEAD");
+
+				expect(countSetupRuns(ensured.path)).toBe(1);
+				expect(existsSync(join(repoPath, ".git", "kanban-worktree-setup", "task-setup.json"))).toBe(true);
+
+				// Resume/restart/reconciliation must not repeat the install.
+				const resumed = await ensureTaskWorktreeIfDoesntExist({
+					cwd: repoPath,
+					taskId: "task-setup",
+					baseRef: "HEAD",
+					worktreeSetup: { command },
+				});
+				expect(resumed.ok).toBe(true);
+				expect(countSetupRuns(ensured.path)).toBe(1);
+			} finally {
+				cleanup();
+			}
+		});
+	});
+
+	it.skipIf(isWindows)("fails the start with the command, exit code and output tail", async () => {
+		await withTemporaryHome(async () => {
+			const { path: sandboxRoot, cleanup } = createTempDir("kanban-task-worktree-setup-fail-");
+			try {
+				const repoPath = join(sandboxRoot, "repo");
+				initSetupFixtureRepository(repoPath);
+
+				const ensured = await ensureTaskWorktreeIfDoesntExist({
+					cwd: repoPath,
+					taskId: "task-setup-fail",
+					baseRef: "HEAD",
+					worktreeSetup: { command: "echo 'missing secret file' >&2; exit 7" },
+				});
+
+				expect(ensured.ok).toBe(false);
+				expect(ensured.error).toContain("failed with exit code 7");
+				expect(ensured.error).toContain("missing secret file");
+				expect(ensured.error).toContain("echo");
+				// The half-prepared worktree and its stamp are gone, so a retry
+				// starts from scratch instead of resuming a broken tree.
+				expect(existsSync(join(repoPath, ".git", "kanban-worktree-setup", "task-setup-fail.json"))).toBe(false);
+			} finally {
+				cleanup();
+			}
+		});
+	});
+
+	it.skipIf(isWindows)("downgrades a failing command to a warning when continueOnError is set", async () => {
+		await withTemporaryHome(async () => {
+			const { path: sandboxRoot, cleanup } = createTempDir("kanban-task-worktree-setup-continue-");
+			try {
+				const repoPath = join(sandboxRoot, "repo");
+				initSetupFixtureRepository(repoPath);
+
+				const ensured = await ensureTaskWorktreeIfDoesntExist({
+					cwd: repoPath,
+					taskId: "task-setup-continue",
+					baseRef: "HEAD",
+					worktreeSetup: { command: "exit 5", continueOnError: true },
+				});
+				expect(ensured.ok, JSON.stringify(ensured)).toBe(true);
+				if (!ensured.ok) {
+					throw new Error("Task worktree was not created");
+				}
+				expect(ensured.warning).toContain("exited with code 5");
+				expect(ensured.warning).toContain("continue on error");
 			} finally {
 				cleanup();
 			}

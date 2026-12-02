@@ -892,6 +892,70 @@ describe("runtime-config auto agent selection", { concurrent: false }, () => {
 		}
 	});
 
+	it("round-trips the per-project worktree setup command and defaults to null", async () => {
+		const { path: tempHome, cleanup: cleanupHome } = createTempDir("kanban-home-runtime-config-worktree-setup-");
+		const { path: tempProject, cleanup: cleanupProject } = createTempDir(
+			"kanban-project-runtime-config-worktree-setup-",
+		);
+		const projectConfigPath = join(tempProject, ".cline", "kanban", "config.json");
+		const readProjectPayload = () =>
+			JSON.parse(readFileSync(projectConfigPath, "utf8")) as {
+				shortcuts?: unknown;
+				taskDefaults?: unknown;
+				worktreeSetup?: Record<string, unknown>;
+			};
+
+		try {
+			await withTemporaryEnv({ home: tempHome }, async () => {
+				// Absent means "no configured command": today's behaviour plus the
+				// built-in pnpm default, decided by the worktree module at start time.
+				expect((await loadRuntimeConfig(tempProject)).worktreeSetup).toBeNull();
+
+				const updated = await updateRuntimeConfig(tempProject, {
+					worktreeSetup: {
+						command: "  cargo fetch  ",
+						continueOnError: true,
+						skipMirrorPaths: ["target/debug", "node_modules"],
+					},
+				});
+				expect(updated.worktreeSetup).toEqual({
+					command: "cargo fetch",
+					timeoutMs: 10 * 60 * 1000,
+					continueOnError: true,
+					skipMirrorPaths: ["node_modules", "web-ui/node_modules", "target/debug"],
+				});
+				expect(readProjectPayload().worktreeSetup).toEqual(updated.worktreeSetup);
+				// The defaults are not invented as shortcuts.
+				expect(readProjectPayload().shortcuts).toBeUndefined();
+
+				const reloaded = await loadRuntimeConfig(tempProject);
+				expect(reloaded.worktreeSetup).toEqual(updated.worktreeSetup);
+
+				// A save that does not mention the command keeps it on disk.
+				const otherUpdate = await updateRuntimeConfig(tempProject, { agentAutonomousModeEnabled: false });
+				expect(otherUpdate.worktreeSetup).toEqual(updated.worktreeSetup);
+				expect(readProjectPayload().worktreeSetup).toEqual(updated.worktreeSetup);
+
+				// It is project-scoped, exactly like the task defaults.
+				expect(toGlobalRuntimeConfigState(reloaded).worktreeSetup).toBeNull();
+				await expect(
+					updateRuntimeConfig(tempHome, {
+						worktreeSetup: updated.worktreeSetup,
+					}),
+				).rejects.toThrow(/without a selected project/);
+
+				// `null` clears it: the project falls back to the pnpm default.
+				const cleared = await updateRuntimeConfig(tempProject, { worktreeSetup: null });
+				expect(cleared.worktreeSetup).toBeNull();
+				expect(existsSync(projectConfigPath)).toBe(false);
+				expect((await loadRuntimeConfig(tempProject)).worktreeSetup).toBeNull();
+			});
+		} finally {
+			cleanupProject();
+			cleanupHome();
+		}
+	});
+
 	it("preserves concurrent config updates across processes", async () => {
 		const { path: tempHome, cleanup: cleanupHome } = createTempDir("kanban-home-runtime-config-concurrent-");
 		const { path: tempProject, cleanup: cleanupProject } = createTempDir("kanban-project-runtime-config-concurrent-");

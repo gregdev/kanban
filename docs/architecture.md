@@ -220,6 +220,8 @@ The integration layer exists so the rest of Kanban does not need to understand t
 
 `src/config/runtime-config.ts` owns Kanban preferences such as selected agents, shortcuts, and prompt templates. It should not become a second source of truth for Cline secrets, OAuth tokens, or SDK provider state.
 
+Task worktrees are prepared by `src/workspace/task-worktree.ts` (submodules, ignored-path mirroring) and, when a project configures one, by `src/workspace/task-worktree-setup.ts` (a single command run once per worktree creation, plus the built-in `pnpm install --frozen-lockfile --offline` default for pnpm workspaces). The setup command runs inside `withTaskWorktreeSetupLock`, sees `KANBAN_TASK_ID` / `KANBAN_WORKTREE_PATH` / `KANBAN_REPO_PATH` / `KANBAN_BASE_REF`, and is recorded in a per-task stamp under `<repo>/.git/kanban-worktree-setup/` so a restart never repeats a finished install. While a command is configured, dependency directories (`node_modules` at any depth, plus the project's extra skip paths) are deliberately *not* symlinked into the worktree: that mirroring is what made installs corrupt the main checkout.
+
 ### State streaming
 
 `runtime-state-hub.ts` is the central fanout point for live updates. It listens to terminal summaries, Cline summaries, Cline messages, workspace metadata, and workspace state changes, then broadcasts websocket messages that keep the browser in sync.

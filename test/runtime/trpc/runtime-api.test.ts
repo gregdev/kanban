@@ -201,6 +201,7 @@ function createRuntimeConfigState(): RuntimeConfigState {
 		globalConfigPath: "/tmp/global-config.json",
 		projectConfigPath: "/tmp/project-config.json",
 		taskDefaults: null,
+		worktreeSetup: null,
 	};
 }
 

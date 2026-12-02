@@ -27,6 +27,11 @@ async function resolveExistingTaskCwdOrEnsure(options: {
 	cwd: string;
 	taskId: string;
 	baseRef: string;
+	/**
+	 * Only used when a worktree has to be created here. An existing worktree is
+	 * never re-prepared from this path beyond a pending setup retry.
+	 */
+	worktreeSetup: RuntimeConfigState["worktreeSetup"];
 }): Promise<string> {
 	try {
 		return await resolveTaskCwd({
@@ -41,6 +46,9 @@ async function resolveExistingTaskCwdOrEnsure(options: {
 			taskId: options.taskId,
 			baseRef: options.baseRef,
 			ensure: true,
+			// Only carry the key when a command is actually configured, so the
+			// worktree module's default (built-in pnpm detection) still applies.
+			...(options.worktreeSetup ? { worktreeSetup: options.worktreeSetup } : {}),
 		});
 	}
 }
@@ -62,6 +70,7 @@ export async function startWorkspaceTaskSession(
 					cwd: workspaceScope.workspacePath,
 					taskId: body.taskId,
 					baseRef: body.baseRef,
+					worktreeSetup: scopedRuntimeConfig.worktreeSetup,
 				});
 		const shouldCaptureTurnCheckpoint = !body.resumeFromTrash && !isHomeAgentSessionId(body.taskId);
 

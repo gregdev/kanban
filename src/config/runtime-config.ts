@@ -24,6 +24,11 @@ import {
 	type RuntimeTaskDefaults,
 	normalizeRuntimeTaskDefaults,
 } from "../core/task-defaults";
+import {
+	areRuntimeWorktreeSetupsEqual,
+	type RuntimeWorktreeSetup,
+	normalizeRuntimeWorktreeSetup,
+} from "../core/worktree-setup";
 import { type LockRequest, lockedFileSystem } from "../fs/locked-file-system";
 import { detectInstalledCommands } from "../terminal/agent-registry";
 import {
@@ -74,6 +79,11 @@ interface RuntimeProjectConfigFileShape {
 	 * web UI seeds them once from the legacy localStorage values).
 	 */
 	taskDefaults?: RuntimeTaskDefaults;
+	/**
+	 * Command that runs once per task worktree creation. Absent/`null` keeps the
+	 * historical prepare-only behaviour (plus the built-in pnpm default).
+	 */
+	worktreeSetup?: RuntimeWorktreeSetup | null;
 }
 
 export interface RuntimeConfigState {
@@ -102,6 +112,11 @@ export interface RuntimeConfigState {
 	 * any yet. Only the project scope carries them.
 	 */
 	taskDefaults: RuntimeTaskDefaults | null;
+	/**
+	 * Per-project worktree setup command. `null` means "no configured command":
+	 * the built-in pnpm default may still apply. Only the project scope carries it.
+	 */
+	worktreeSetup: RuntimeWorktreeSetup | null;
 }
 
 export interface RuntimeConfigUpdateInput {
@@ -116,6 +131,11 @@ export interface RuntimeConfigUpdateInput {
 	 * the project falls back to the built-in defaults; omit the key to keep them.
 	 */
 	taskDefaults?: RuntimeTaskDefaults | null;
+	/**
+	 * Full replacement of the project's worktree setup command. `null` clears the
+	 * configured command; omit the key to keep whatever is stored.
+	 */
+	worktreeSetup?: RuntimeWorktreeSetup | null;
 	commitPromptTemplate?: string;
 	openPrPromptTemplate?: string;
 	agentEnv?: Record<string, string>;
@@ -377,6 +397,7 @@ function toRuntimeConfigState({
 		// `null` keeps "this project has not stored task defaults yet" visible to
 		// the client, which is what drives the one-time localStorage migration.
 		taskDefaults: projectConfig?.taskDefaults ? normalizeRuntimeTaskDefaults(projectConfig.taskDefaults) : null,
+		worktreeSetup: normalizeRuntimeWorktreeSetup(projectConfig?.worktreeSetup),
 	};
 }
 
@@ -543,10 +564,14 @@ async function writeRuntimeProjectConfigFile(
 		 * can tell "configured" from "never configured".
 		 */
 		taskDefaults?: RuntimeTaskDefaults;
+		/** `undefined` keeps whatever setup command the project already stores. */
+		worktreeSetup?: RuntimeWorktreeSetup | null;
 	},
 ): Promise<void> {
 	const normalizedShortcuts = normalizeShortcuts(config.shortcuts);
 	const taskDefaults = config.taskDefaults === undefined ? null : normalizeRuntimeTaskDefaults(config.taskDefaults);
+	const worktreeSetup =
+		config.worktreeSetup === undefined ? null : normalizeRuntimeWorktreeSetup(config.worktreeSetup);
 	if (!configPath) {
 		if (normalizedShortcuts.length > 0) {
 			throw new Error("Cannot save project shortcuts without a selected project.");
@@ -554,9 +579,12 @@ async function writeRuntimeProjectConfigFile(
 		if (taskDefaults) {
 			throw new Error("Cannot save project task defaults without a selected project.");
 		}
+		if (worktreeSetup) {
+			throw new Error("Cannot save a project worktree setup command without a selected project.");
+		}
 		return;
 	}
-	if (normalizedShortcuts.length === 0 && !taskDefaults) {
+	if (normalizedShortcuts.length === 0 && !taskDefaults && !worktreeSetup) {
 		await rm(configPath, { force: true });
 		try {
 			await rm(dirname(configPath));
@@ -571,6 +599,9 @@ async function writeRuntimeProjectConfigFile(
 	}
 	if (taskDefaults) {
 		payload.taskDefaults = taskDefaults;
+	}
+	if (worktreeSetup) {
+		payload.worktreeSetup = worktreeSetup;
 	}
 	await lockedFileSystem.writeJsonFileAtomic(configPath, payload, {
 		lock: null,
@@ -629,6 +660,7 @@ function createRuntimeConfigStateFromValues(input: {
 	dependencyHandoffContextEnabled?: boolean;
 	clineContextCompaction?: RuntimeClineContextCompactionConfig;
 	taskDefaults?: RuntimeTaskDefaults | null;
+	worktreeSetup?: RuntimeWorktreeSetup | null;
 }): RuntimeConfigState {
 	return {
 		globalConfigPath: input.globalConfigPath,
@@ -661,12 +693,13 @@ function createRuntimeConfigStateFromValues(input: {
 		),
 		clineContextCompaction: normalizeRuntimeClineContextCompactionConfig(input.clineContextCompaction),
 		taskDefaults: input.taskDefaults ? normalizeRuntimeTaskDefaults(input.taskDefaults) : null,
+		worktreeSetup: normalizeRuntimeWorktreeSetup(input.worktreeSetup),
 	};
 }
 
 /**
  * The global config scope has no project config file, so per-project task
- * defaults never survive into it.
+ * defaults and the worktree setup command never survive into it.
  */
 export function toGlobalRuntimeConfigState(current: RuntimeConfigState): RuntimeConfigState {
 	return createRuntimeConfigStateFromValues({
@@ -728,6 +761,8 @@ export async function saveRuntimeConfig(
 		clineContextCompaction?: RuntimeClineContextCompactionConfig;
 		/** `undefined` leaves whatever the project config already stores. */
 		taskDefaults?: RuntimeTaskDefaults | null;
+		/** `undefined` leaves whatever the project config already stores. */
+		worktreeSetup?: RuntimeWorktreeSetup | null;
 	},
 ): Promise<RuntimeConfigState> {
 	const { globalConfigPath, projectConfigPath } = resolveRuntimeConfigPaths(cwd);
@@ -749,6 +784,7 @@ export async function saveRuntimeConfig(
 		await writeRuntimeProjectConfigFile(projectConfigPath, {
 			shortcuts: config.shortcuts,
 			taskDefaults: config.taskDefaults ?? undefined,
+			worktreeSetup: config.worktreeSetup ?? undefined,
 		});
 		return createRuntimeConfigStateFromValues({
 			globalConfigPath,
@@ -766,6 +802,7 @@ export async function saveRuntimeConfig(
 			autoResumeInterruptedTasks: config.autoResumeInterruptedTasks,
 			dependencyHandoffContextEnabled: config.dependencyHandoffContextEnabled,
 			taskDefaults: config.taskDefaults ?? null,
+			worktreeSetup: config.worktreeSetup ?? null,
 		});
 	});
 }
@@ -779,6 +816,9 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 		}
 		if (projectConfigPath === null && updates.taskDefaults !== undefined) {
 			throw new Error("Cannot save project task defaults without a selected project.");
+		}
+		if (projectConfigPath === null && updates.worktreeSetup !== undefined) {
+			throw new Error("Cannot save a project worktree setup command without a selected project.");
 		}
 		const nextConfig = {
 			selectedAgentId: updates.selectedAgentId ?? current.selectedAgentId,
@@ -818,6 +858,11 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 					: updates.taskDefaults === null
 						? null
 						: normalizeRuntimeTaskDefaults(updates.taskDefaults),
+			// Same rule for the setup command: omitted keeps it, `null` clears it.
+			worktreeSetup:
+				updates.worktreeSetup === undefined
+					? current.worktreeSetup
+					: normalizeRuntimeWorktreeSetup(updates.worktreeSetup),
 		};
 
 		const hasChanges =
@@ -837,7 +882,8 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 				current.clineContextCompaction,
 			) ||
 			!areRuntimeProjectShortcutsEqual(nextConfig.shortcuts, current.shortcuts) ||
-			!areRuntimeTaskDefaultsEqual(nextConfig.taskDefaults, current.taskDefaults);
+			!areRuntimeTaskDefaultsEqual(nextConfig.taskDefaults, current.taskDefaults) ||
+			!areRuntimeWorktreeSetupsEqual(nextConfig.worktreeSetup, current.worktreeSetup);
 
 		if (!hasChanges) {
 			return current;
@@ -860,6 +906,7 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 		await writeRuntimeProjectConfigFile(projectConfigPath, {
 			shortcuts: nextConfig.shortcuts,
 			taskDefaults: nextConfig.taskDefaults ?? undefined,
+			worktreeSetup: nextConfig.worktreeSetup ?? undefined,
 		});
 		return createRuntimeConfigStateFromValues({
 			globalConfigPath,
@@ -878,6 +925,7 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			dependencyHandoffContextEnabled: nextConfig.dependencyHandoffContextEnabled,
 			clineContextCompaction: nextConfig.clineContextCompaction,
 			taskDefaults: nextConfig.taskDefaults,
+			worktreeSetup: nextConfig.worktreeSetup,
 		});
 	});
 }
@@ -980,9 +1028,10 @@ export async function updateGlobalRuntimeConfig(
 				autoResumeInterruptedTasks: nextConfig.autoResumeInterruptedTasks,
 				dependencyHandoffContextEnabled: nextConfig.dependencyHandoffContextEnabled,
 				clineContextCompaction: nextConfig.clineContextCompaction,
-				// Global saves never carry project task defaults; keep the ones the
+				// Global saves never carry project-scoped settings; keep the ones the
 				// caller's state already had (normally null).
 				taskDefaults: current.taskDefaults,
+				worktreeSetup: current.worktreeSetup,
 			});
 		},
 	);

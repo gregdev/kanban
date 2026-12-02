@@ -5,6 +5,8 @@ import {
 } from "./context-compaction-config.js";
 import { runtimeTaskDefaultsSchema } from "./task-defaults.js";
 export type { RuntimeTaskDefaults } from "./task-defaults.js";
+import { runtimeWorktreeSetupSchema } from "./worktree-setup.js";
+export type { RuntimeWorktreeSetup } from "./worktree-setup.js";
 import { resolveTaskTitle } from "./task-title.js";
 
 export const runtimeWorkspaceFileStatusSchema = z.enum([
@@ -1036,6 +1038,11 @@ export const runtimeConfigResponseSchema = z.object({
 	 * localStorage migration in the web UI.
 	 */
 	taskDefaults: runtimeTaskDefaultsSchema.nullable().optional(),
+	/**
+	 * Per-project worktree setup command. `null`/absent means no configured
+	 * command, in which case the built-in pnpm default may still apply.
+	 */
+	worktreeSetup: runtimeWorktreeSetupSchema.nullable().optional(),
 	clineProviderSettings: runtimeClineProviderSettingsSchema,
 	commitPromptTemplate: z.string(),
 	openPrPromptTemplate: z.string(),
@@ -1066,6 +1073,11 @@ export const runtimeConfigSaveRequestSchema = z.object({
 	 * keep whatever the project config already stores.
 	 */
 	taskDefaults: runtimeTaskDefaultsSchema.optional(),
+	/**
+	 * Full replacement of the per-project worktree setup command. Omit the key
+	 * to keep what the project config already stores; `null` clears it.
+	 */
+	worktreeSetup: runtimeWorktreeSetupSchema.nullable().optional(),
 	readyForReviewNotificationsEnabled: z.boolean().optional(),
 	autoResumeInterruptedTasks: z.boolean().optional(),
 	dependencyHandoffContextEnabled: z.boolean().optional(),

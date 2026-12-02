@@ -34,6 +34,7 @@ function createRuntimeConfigState(overrides: Partial<RuntimeConfigState> = {}): 
 		autoResumeInterruptedTasks: false,
 		dependencyHandoffContextEnabled: true,
 		taskDefaults: null,
+		worktreeSetup: null,
 		clineContextCompaction: {
 			enabled: true,
 			strategy: "agentic",

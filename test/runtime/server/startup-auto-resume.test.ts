@@ -103,6 +103,7 @@ function createRuntimeConfig(overrides: Partial<RuntimeConfigState> = {}): Runti
 		autoResumeInterruptedTasks: true,
 		dependencyHandoffContextEnabled: true,
 		taskDefaults: null,
+		worktreeSetup: null,
 		clineContextCompaction: {
 			enabled: true,
 			strategy: "agentic",

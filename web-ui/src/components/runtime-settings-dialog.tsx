@@ -65,6 +65,13 @@ import { Dialog, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { NativeSelect } from "@/components/ui/native-select";
 import { SettingsSwitch } from "@/components/ui/settings-switch";
 import { TerminalTypographySettings } from "@/components/terminal-typography-settings";
+import {
+	areWorktreeSetupDraftsEqual,
+	buildWorktreeSetupFromDraft,
+	createWorktreeSetupSettingsDraft,
+	WorktreeSetupSettingsSection,
+	type WorktreeSetupSettingsDraft,
+} from "@/components/worktree-setup-settings-section";
 import { TASK_GIT_BASE_REF_PROMPT_VARIABLE, type TaskGitAction } from "@/git-actions/build-task-git-action-prompt";
 import { useRuntimeSettingsClineController } from "@/hooks/use-runtime-settings-cline-controller";
 import { useRuntimeSettingsClineMcpController } from "@/hooks/use-runtime-settings-cline-mcp-controller";
@@ -425,6 +432,9 @@ export function RuntimeSettingsDialog({
 	const [taskDefaults, setTaskDefaults] = useState<TaskDefaultsSettingsDraft>(() =>
 		createTaskDefaultsSettingsDraft(null),
 	);
+	const [worktreeSetup, setWorktreeSetup] = useState<WorktreeSetupSettingsDraft>(() =>
+		createWorktreeSetupSettingsDraft(null),
+	);
 	const [commitPromptTemplate, setCommitPromptTemplate] = useState("");
 	const [openPrPromptTemplate, setOpenPrPromptTemplate] = useState("");
 	const [selectedPromptVariant, setSelectedPromptVariant] = useState<TaskGitAction>("commit");
@@ -518,6 +528,13 @@ export function RuntimeSettingsDialog({
 	const handleTaskDefaultsChange = useCallback((patch: Partial<TaskDefaultsSettingsDraft>) => {
 		setTaskDefaults((current) => ({ ...current, ...patch }));
 	}, []);
+	const initialWorktreeSetup = useMemo(
+		() => createWorktreeSetupSettingsDraft(config),
+		[config, config?.worktreeSetup],
+	);
+	const handleWorktreeSetupChange = useCallback((patch: Partial<WorktreeSetupSettingsDraft>) => {
+		setWorktreeSetup((current) => ({ ...current, ...patch }));
+	}, []);
 	const hasProjectScope = (config?.projectConfigPath ?? null) !== null;
 	const clineSettings = useRuntimeSettingsClineController({
 		open,
@@ -601,6 +618,9 @@ export function RuntimeSettingsDialog({
 		if (hasProjectScope && !areTaskDefaultsDraftsEqual(taskDefaults, initialTaskDefaults)) {
 			return true;
 		}
+		if (hasProjectScope && !areWorktreeSetupDraftsEqual(worktreeSetup, initialWorktreeSetup)) {
+			return true;
+		}
 		if (
 			normalizeTemplateForComparison(commitPromptTemplate) !==
 			normalizeTemplateForComparison(initialCommitPromptTemplate)
@@ -637,12 +657,14 @@ export function RuntimeSettingsDialog({
 		initialShortcuts,
 		initialTaskDefaults,
 		initialThemeId,
+		initialWorktreeSetup,
 		hasProjectScope,
 		openPrPromptTemplate,
 		readyForReviewNotificationsEnabled,
 		selectedAgentId,
 		shortcuts,
 		taskDefaults,
+		worktreeSetup,
 	]);
 
 	useEffect(() => {
@@ -660,6 +682,7 @@ export function RuntimeSettingsDialog({
 		setOpenPrPromptTemplate(config?.openPrPromptTemplate ?? "");
 		setAdvancedSettings(createAdvancedSettingsDraft(config));
 		setTaskDefaults(createTaskDefaultsSettingsDraft(config));
+		setWorktreeSetup(createWorktreeSetupSettingsDraft(config));
 		setSaveError(null);
 	}, [
 		config?.agentAutonomousModeEnabled,
@@ -677,6 +700,7 @@ export function RuntimeSettingsDialog({
 		config?.selectedAgentId,
 		config?.shortcuts,
 		config?.taskDefaults,
+		config?.worktreeSetup,
 		fallbackAgentId,
 		open,
 	]);
@@ -878,6 +902,9 @@ export function RuntimeSettingsDialog({
 			// Project-scoped: sending it in the global scope would throw, and the
 			// controls are disabled there anyway.
 			...(hasProjectScope ? { taskDefaults: buildTaskDefaultsFromDraft(taskDefaults) } : {}),
+			// Same project scope rule: a blank command is sent as `null` so the
+			// project falls back to the built-in pnpm default.
+			...(hasProjectScope ? { worktreeSetup: buildWorktreeSetupFromDraft(worktreeSetup) } : {}),
 			commitPromptTemplate,
 			openPrPromptTemplate,
 		});
@@ -1325,6 +1352,12 @@ export function RuntimeSettingsDialog({
 					<TaskDefaultsSettingsSection
 						draft={taskDefaults}
 						onChange={handleTaskDefaultsChange}
+						disabled={controlsDisabled}
+						hasProjectScope={hasProjectScope}
+					/>
+					<WorktreeSetupSettingsSection
+						draft={worktreeSetup}
+						onChange={handleWorktreeSetupChange}
 						disabled={controlsDisabled}
 						hasProjectScope={hasProjectScope}
 					/>

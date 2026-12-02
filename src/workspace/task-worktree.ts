@@ -6,9 +6,19 @@ import type {
 	RuntimeWorktreeDeleteResponse,
 	RuntimeWorktreeEnsureResponse,
 } from "../core/api-contract";
+import { isWorktreeSetupDependencyMirrorPath, type RuntimeWorktreeSetup } from "../core/worktree-setup";
 import { type LockRequest, lockedFileSystem } from "../fs/locked-file-system";
 import { getRuntimeHomePath, getTaskWorktreesHomePath, loadWorkspaceContext } from "../state/workspace-state";
 import { getGitCommandErrorMessage, getGitStdout, readGitHeadInfo, runGit } from "./git-utils";
+import {
+	clearWorktreeSetupStamp,
+	readWorktreeSetupStamp,
+	resolveWorktreeSetupPlan,
+	runWorktreeSetupCommand,
+	shouldRunWorktreeSetup,
+	type WorktreeSetupPlan,
+	writeWorktreeSetupStamp,
+} from "./task-worktree-setup";
 import { getWorkspaceFolderLabelForWorktreePath, normalizeTaskIdForWorktreePath } from "./task-worktree-path";
 import { listTurbopackNodeModulesSymlinkSkipPaths } from "./task-worktree-turbopack";
 
@@ -355,12 +365,37 @@ async function syncManagedIgnoredPathExcludes(repoPath: string, relativePaths: s
 	await lockedFileSystem.writeTextFileAtomic(excludePath, normalizedNextContent);
 }
 
-async function syncIgnoredPathsIntoWorktree(repoPath: string, worktreePath: string): Promise<void> {
+async function syncIgnoredPathsIntoWorktree(
+	repoPath: string,
+	worktreePath: string,
+	options: {
+		/**
+		 * Repo-relative dependency paths the setup command creates itself.
+		 *
+		 * Empty means "no setup command": mirror every ignored path, which is the
+		 * pre-existing behaviour. When a command is configured these paths must
+		 * stay unsymlinked, because an install that writes through the
+		 * `node_modules` symlink is exactly the corruption this prevents.
+		 */
+		dependencySkipPaths?: readonly string[];
+	} = {},
+): Promise<void> {
+	const dependencySkipPaths = options.dependencySkipPaths ?? [];
 	const ignoredPaths = getUniquePaths(await listIgnoredPaths(repoPath)).filter(
 		(relativePath) => !shouldSkipSymlink(relativePath),
 	);
 	const turbopackNodeModulesSkipPaths = new Set(await listTurbopackNodeModulesSymlinkSkipPaths(repoPath));
-	const mirroredIgnoredPaths = ignoredPaths.filter((relativePath) => !turbopackNodeModulesSkipPaths.has(relativePath));
+	const mirrorableIgnoredPaths = ignoredPaths.filter(
+		(relativePath) => !turbopackNodeModulesSkipPaths.has(relativePath),
+	);
+	// Dependency directories are only left alone when a setup command will
+	// create them; with no command this stays byte-for-byte the old mirroring.
+	const mirroredIgnoredPaths =
+		dependencySkipPaths.length === 0
+			? mirrorableIgnoredPaths
+			: mirrorableIgnoredPaths.filter(
+					(relativePath) => !isWorktreeSetupDependencyMirrorPath(relativePath, dependencySkipPaths),
+				);
 
 	await syncManagedIgnoredPathExcludes(repoPath, mirroredIgnoredPaths);
 	for (const relativePath of mirroredIgnoredPaths) {
@@ -396,14 +431,155 @@ async function initializeSubmodulesIfNeeded(worktreePath: string): Promise<void>
 	await getGitStdout(["submodule", "update", "--init", "--recursive"], worktreePath);
 }
 
-async function prepareNewTaskWorktree(repoPath: string, worktreePath: string): Promise<void> {
+interface WorktreeSetupRunContext {
+	taskId: string;
+	baseRef: string;
+	plan: WorktreeSetupPlan;
+	log?: (message: string) => void;
+}
+
+async function runPlannedWorktreeSetup(options: {
+	repoPath: string;
+	worktreePath: string;
+	context: WorktreeSetupRunContext;
+}): ReturnType<typeof runWorktreeSetupCommand> {
+	const result = await runWorktreeSetupCommand({
+		plan: options.context.plan,
+		taskId: options.context.taskId,
+		repoPath: options.repoPath,
+		worktreePath: options.worktreePath,
+		baseRef: options.context.baseRef,
+		...(options.context.log ? { log: options.context.log } : {}),
+	});
+	if (result.ok) {
+		// Only a completed run is stamped, so an interrupted or failed setup is
+		// retried on the next start instead of silently shipping a half-installed
+		// worktree.
+		await writeWorktreeSetupStamp({
+			repoPath: options.repoPath,
+			taskId: options.context.taskId,
+			stamp: {
+				status: "completed",
+				command: options.context.plan.command,
+				completedAt: new Date().toISOString(),
+				durationMs: result.durationMs,
+			},
+		});
+	}
+	return result;
+}
+
+/**
+ * The creation path: submodules, then ignored-path mirroring, then the setup
+ * command, all inside the caller's setup lock.
+ *
+ * Mirroring deliberately runs first and deliberately skips dependency
+ * directories, because the command creates those itself.
+ */
+async function prepareNewTaskWorktree(options: {
+	repoPath: string;
+	worktreePath: string;
+	setup: WorktreeSetupRunContext | null;
+}): Promise<{ warning?: string }> {
+	const dependencySkipPaths = options.setup?.plan.skipMirrorPaths ?? [];
 	try {
-		await initializeSubmodulesIfNeeded(worktreePath);
-		await syncIgnoredPathsIntoWorktree(repoPath, worktreePath);
+		await initializeSubmodulesIfNeeded(options.worktreePath);
+		await syncIgnoredPathsIntoWorktree(options.repoPath, options.worktreePath, { dependencySkipPaths });
+		if (!options.setup) {
+			return {};
+		}
+		const result = await runPlannedWorktreeSetup({
+			repoPath: options.repoPath,
+			worktreePath: options.worktreePath,
+			context: options.setup,
+		});
+		if (!result.ok) {
+			throw new Error(result.error ?? "Worktree setup command failed.");
+		}
+		return result.warning ? { warning: result.warning } : {};
 	} catch (error) {
-		await removeTaskWorktreeInternal(repoPath, worktreePath).catch(() => {});
+		// A failed preparation removes the (brand new, work-free) worktree so the
+		// next start retries from scratch instead of resuming a half-prepared tree.
+		await removeTaskWorktreeInternal(options.repoPath, options.worktreePath).catch(() => {});
+		if (options.setup) {
+			await clearWorktreeSetupStamp({ repoPath: options.repoPath, taskId: options.setup.taskId }).catch(() => {});
+		}
 		throw error;
 	}
+}
+
+/**
+ * Existing-worktree path: resumable setup only.
+ *
+ * A `completed` stamp means "do not repeat the install on resume/restart". A
+ * `pending` stamp means creation was interrupted before the command finished,
+ * so it is retried here (inside the same lock, re-checked after acquisition).
+ * No stamp at all means the worktree predates this feature: it still has a
+ * mirrored `node_modules` symlink, and installing through it is the corruption
+ * this feature exists to prevent, so nothing runs.
+ */
+async function runExistingWorktreeSetup(options: {
+	repoPath: string;
+	worktreePath: string;
+	context: WorktreeSetupRunContext | null;
+}): Promise<{ ok: boolean; warning?: string; error?: string }> {
+	const context = options.context;
+	if (!context) {
+		return { ok: true };
+	}
+	const shouldRun = shouldRunWorktreeSetup({
+		plan: context.plan,
+		stamp: await readWorktreeSetupStamp({ repoPath: options.repoPath, taskId: context.taskId }),
+		worktreeCreatedNow: false,
+	});
+	if (!shouldRun) {
+		return { ok: true };
+	}
+	const result = await runPlannedWorktreeSetup({
+		repoPath: options.repoPath,
+		worktreePath: options.worktreePath,
+		context,
+	});
+	if (result.ok) {
+		return result.warning ? { ok: true, warning: result.warning } : { ok: true };
+	}
+	return { ok: false, error: result.error };
+}
+
+/**
+ * Acquires the setup lock only when a retry is actually needed, and re-checks
+ * the stamp after acquiring it so two parallel task starts cannot both run it.
+ *
+ * Callers that already hold the lock must use `runExistingWorktreeSetup`: the
+ * lock is not reentrant.
+ */
+async function ensureExistingWorktreeSetup(options: {
+	repoPath: string;
+	worktreePath: string;
+	context: WorktreeSetupRunContext | null;
+}): Promise<{ ok: boolean; warning?: string; error?: string }> {
+	const context = options.context;
+	if (!context) {
+		return { ok: true };
+	}
+	const isSetupPending = async () =>
+		shouldRunWorktreeSetup({
+			plan: context.plan,
+			stamp: await readWorktreeSetupStamp({ repoPath: options.repoPath, taskId: context.taskId }),
+			worktreeCreatedNow: false,
+		});
+	if (!(await isSetupPending())) {
+		return { ok: true };
+	}
+
+	return await withTaskWorktreeSetupLock(options.repoPath, async () => {
+		// Re-check under the lock: a parallel task start may have finished the
+		// same setup while this call waited for its turn.
+		if (!(await isSetupPending())) {
+			return { ok: true };
+		}
+		return await runExistingWorktreeSetup(options);
+	});
 }
 
 async function removeTaskWorktreeInternal(repoPath: string, worktreePath: string): Promise<boolean> {
@@ -438,35 +614,87 @@ export async function ensureTaskWorktreeIfDoesntExist(options: {
 	cwd: string;
 	taskId: string;
 	baseRef: string;
+	/**
+	 * Project-level worktree setup command. `null`/absent keeps the historical
+	 * behaviour, except for the built-in pnpm default, which needs no config.
+	 */
+	worktreeSetup?: RuntimeWorktreeSetup | null;
+	/** Journal sink for the one setup line; defaults to the runtime log. */
+	log?: (message: string) => void;
 }): Promise<RuntimeWorktreeEnsureResponse> {
 	try {
 		const context = await loadWorkspaceContext(options.cwd);
 		const taskId = normalizeTaskIdForWorktreePath(options.taskId);
 		const worktreePath = getTaskWorktreePath(context.repoPath, taskId);
+		const plan = await resolveWorktreeSetupPlan({
+			repoPath: context.repoPath,
+			worktreeSetup: options.worktreeSetup ?? null,
+		});
+		const setupContext: WorktreeSetupRunContext | null = plan
+			? {
+					taskId,
+					baseRef: options.baseRef.trim(),
+					plan,
+					...(options.log ? { log: options.log } : {}),
+				}
+			: null;
+		// Dependencies are only left un-mirrored when a command will create them.
+		const dependencySkipPaths = plan?.skipMirrorPaths ?? [];
 		// Investigation note: ensure is called on every task start. The previous implementation
 		// compared the worktree HEAD to the latest baseRef commit and recreated the worktree
 		// when the base branch advanced, which could destroy valid task progress. Existing
 		// worktrees are now treated as authoritative and only missing worktrees are created.
 		const existingResult = await runGit(worktreePath, ["rev-parse", "HEAD"]);
 		if (existingResult.ok && existingResult.stdout) {
-			await syncIgnoredPathsIntoWorktree(context.repoPath, worktreePath);
+			await syncIgnoredPathsIntoWorktree(context.repoPath, worktreePath, { dependencySkipPaths });
+			const resumedSetup = await ensureExistingWorktreeSetup({
+				repoPath: context.repoPath,
+				worktreePath,
+				context: setupContext,
+			});
+			if (!resumedSetup.ok) {
+				return {
+					ok: false,
+					path: null,
+					baseRef: options.baseRef.trim(),
+					baseCommit: null,
+					error: resumedSetup.error,
+				};
+			}
 			return {
 				ok: true,
 				path: worktreePath,
 				baseRef: options.baseRef.trim(),
 				baseCommit: existingResult.stdout,
+				...(resumedSetup.warning ? { warning: resumedSetup.warning } : {}),
 			};
 		}
 
 		return await withTaskWorktreeSetupLock(context.repoPath, async () => {
 			const lockedExistingCommit = await tryRunGit(worktreePath, ["rev-parse", "HEAD"]);
 			if (lockedExistingCommit) {
-				await syncIgnoredPathsIntoWorktree(context.repoPath, worktreePath);
+				await syncIgnoredPathsIntoWorktree(context.repoPath, worktreePath, { dependencySkipPaths });
+				// Already inside the lock, so this must not re-acquire it.
+				const resumedSetup = await runExistingWorktreeSetup({
+					repoPath: context.repoPath,
+					worktreePath,
+					context: setupContext,
+				});
+				if (!resumedSetup.ok) {
+					return {
+						ok: false,
+						path: null,
+						baseRef: options.baseRef.trim(),
+						baseCommit: null,
+						error: resumedSetup.error,
+					};
+				}
 				return {
 					ok: true,
 					path: worktreePath,
 					baseRef: options.baseRef.trim(),
 					baseCommit: lockedExistingCommit,
+					...(resumedSetup.warning ? { warning: resumedSetup.warning } : {}),
 				};
 			}
 
@@ -531,7 +759,26 @@ export async function ensureTaskWorktreeIfDoesntExist(options: {
 					"Could not restore the saved task patch onto its original commit. Started from the task base ref instead.";
 				await getGitStdout(["worktree", "add", "--detach", worktreePath, baseCommit], context.repoPath);
 			}
-			await prepareNewTaskWorktree(context.repoPath, worktreePath);
+			if (setupContext) {
+				// Written before preparation so a runtime crash mid-setup is retried
+				// on the next start instead of starting an agent in a half-prepared
+				// worktree.
+				await writeWorktreeSetupStamp({
+					repoPath: context.repoPath,
+					taskId,
+					stamp: {
+						status: "pending",
+						command: setupContext.plan.command,
+						startedAt: new Date().toISOString(),
+					},
+				});
+			}
+			const prepared = await prepareNewTaskWorktree({
+				repoPath: context.repoPath,
+				worktreePath,
+				setup: setupContext,
+			});
+			warning = prepared.warning ?? warning;
 
 			if (storedPatch && baseCommit === storedPatch.commit) {
 				try {
@@ -572,6 +819,9 @@ export async function deleteTaskWorktree(options: {
 		const worktreePath = getTaskWorktreePath(options.repoPath, taskId);
 		if (!(await pathExists(worktreePath))) {
 			await deleteTaskPatchFiles(taskId);
+			// A worktree that cannot come back must not inherit an old "setup
+			// already ran" stamp, or a later re-creation would skip the install.
+			await clearWorktreeSetupStamp({ repoPath: options.repoPath, taskId }).catch(() => {});
 			await pruneEmptyParents(rootPath, dirname(worktreePath));
 			return {
 				ok: true,
@@ -590,6 +840,7 @@ export async function deleteTaskWorktree(options: {
 			// worktree (e.g. plain directory, no git init) should still be removed.
 		}
 		const removed = await removeTaskWorktreeInternal(options.repoPath, worktreePath);
+		await clearWorktreeSetupStamp({ repoPath: options.repoPath, taskId }).catch(() => {});
 		await pruneEmptyParents(rootPath, dirname(worktreePath));
 
 		return {
@@ -611,6 +862,9 @@ export async function resolveTaskCwd(options: {
 	taskId: string;
 	baseRef: string;
 	ensure?: boolean;
+	/** Only consulted when `ensure` creates a worktree. */
+	worktreeSetup?: RuntimeWorktreeSetup | null;
+	log?: (message: string) => void;
 }): Promise<string> {
 	const context = await loadWorkspaceContext(options.cwd);
 
@@ -624,6 +878,8 @@ export async function resolveTaskCwd(options: {
 			cwd: options.cwd,
 			taskId: options.taskId,
 			baseRef: normalizedBaseRef,
+			worktreeSetup: options.worktreeSetup ?? null,
+			...(options.log ? { log: options.log } : {}),
 		});
 		if (!ensured.ok) {
 			throw new Error(ensured.error ?? "Worktree setup failed.");
