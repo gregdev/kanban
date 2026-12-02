@@ -6,6 +6,36 @@ packages:
   - "web-ui"
   - "packages/*"
 
+# Never let `pnpm run <script>` (or `pnpm --filter ... run <script>`) install on
+# our behalf.
+#
+# Kanban task worktrees under .cline/worktrees/<id> get their own node_modules
+# (`pnpm install --frozen-lockfile --offline`, see src/workspace/task-worktree.ts).
+# Without this, a script run in a directory whose dependencies look stale makes
+# pnpm perform a full install first - and an install started inside a worktree
+# rewrites the links of whichever tree it resolves through, which is how the
+# main checkout ended up with links into .cline/worktrees. Measured here: with
+# the default (pnpm 11.20+ sets this to `install`), `pnpm run hi` against a
+# symlinked node_modules ran an install first; with `false` it ran the script
+# immediately.
+#
+# `scripts/guard-worktree-install.mjs` blocks an explicit `install`/`add`, but it
+# cannot see the implicit install a script run triggers. This setting can.
+#
+# This must live here, not in `.npmrc`: pnpm 12 reads pnpm-only settings from
+# this file (or the global config.yaml) and silently ignores them in `.npmrc`.
+#
+# `node-linker` is deliberately left unset (pnpm's isolated layout). A hoisted
+# tree would remove the internal symlinks inside node_modules, but it costs a
+# noticeably larger install, reintroduces phantom dependencies (packages that
+# resolve even though they are not declared), and does not address the actual
+# problem - a shared tree being rewritten by an install anchored elsewhere.
+# Per-worktree installs fix that directly, so the trade-off is not worth paying.
+# Note that `verifyDepsBeforeRun: false` does NOT make `pnpm --filter` work over
+# a symlinked node_modules (that fails earlier with
+# ERR_PNPM_UNSAFE_TASK_RUN_STATE_PATH); only owning the tree does.
+verifyDepsBeforeRun: false
+
 # Security pins applied to the whole workspace. Kept merged from the three
 # former npm installs (root, web-ui, packages/desktop), so a single lockfile
 # enforces them everywhere.

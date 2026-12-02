@@ -1,10 +1,22 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+	chmodSync,
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	readlinkSync,
+	realpathSync,
+	writeFileSync,
+} from "node:fs";
+import { delimiter, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
 import { deleteTaskWorktree, ensureTaskWorktreeIfDoesntExist } from "../../src/workspace/task-worktree";
+import { readWorktreeSetupStamp } from "../../src/workspace/task-worktree-setup";
 import { createGitTestEnv } from "../utilities/git-env";
 import { createTempDir } from "../utilities/temp-dir";
 
@@ -90,6 +102,110 @@ function countSetupRuns(worktreePath: string): number {
 		.map((line) => line.trim())
 		.filter((line) => line.length > 0).length;
 }
+
+/**
+ * A pnpm workspace with a committed lockfile and `packageManager` field, which
+ * is what makes the built-in `pnpm install --frozen-lockfile --offline` default
+ * apply. The lockfile content is irrelevant: every test below replaces the pnpm
+ * binary on PATH, so nothing is ever resolved.
+ */
+function initPnpmSetupFixtureRepository(repoPath: string): void {
+	initSetupFixtureRepository(repoPath);
+	writeFileSync(join(repoPath, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n", "utf8");
+	writeFileSync(
+		join(repoPath, "package.json"),
+		JSON.stringify({ name: "fixture", packageManager: "pnpm@12.21.0" }, null, 2),
+		"utf8",
+	);
+	runGit(repoPath, ["add", "pnpm-lock.yaml", "package.json"]);
+	runGit(repoPath, ["commit", "-m", "pnpm workspace"]);
+}
+
+/**
+ * Runs `run` with a stub `pnpm` first on PATH, so the built-in install command
+ * is exercised end to end (spawn, cwd, env, exit code) without touching a real
+ * store. The stub runs in the worktree, so it can leave evidence there.
+ */
+async function withStubbedPnpm<T>(body: readonly string[], run: () => Promise<T>): Promise<T> {
+	const { path: binDir, cleanup } = createTempDir("kanban-pnpm-stub-");
+	const previousPath = process.env.PATH;
+	const stubPath = join(binDir, "pnpm");
+	mkdirSync(binDir, { recursive: true });
+	writeFileSync(
+		stubPath,
+		[
+			"#!/bin/sh",
+			'printf "%s" "$*" > install-arguments.txt',
+			// Empty when unset: the test asserts the value is exactly "1".
+			'printf "%s" "$KANBAN_ALLOW_WORKTREE_INSTALL" > install-escape-hatch.txt',
+			"echo run >> install-runs.txt",
+			...body,
+			"",
+		].join("\n"),
+		"utf8",
+	);
+	chmodSync(stubPath, 0o755);
+	process.env.PATH = `${binDir}${delimiter}${previousPath ?? ""}`;
+	try {
+		return await run();
+	} finally {
+		if (previousPath === undefined) {
+			delete process.env.PATH;
+		} else {
+			process.env.PATH = previousPath;
+		}
+		cleanup();
+	}
+}
+
+interface SymlinkIntoWorktrees {
+	link: string;
+	target: string;
+}
+
+/**
+ * What `pnpm run check:links` and the `.bin` shim scan look for, in miniature:
+ * any link inside the checkout that points into `.cline/worktrees`. A worktree
+ * that owns its `node_modules` can never create one.
+ */
+function findLinksIntoWorktrees(rootPath: string): SymlinkIntoWorktrees[] {
+	const found: SymlinkIntoWorktrees[] = [];
+	const pending = [rootPath];
+	while (pending.length > 0) {
+		const current = pending.pop() as string;
+		for (const entry of readdirSync(current, { withFileTypes: true })) {
+			if (entry.name === ".git") {
+				continue;
+			}
+			const entryPath = join(current, entry.name);
+			if (entry.isSymbolicLink()) {
+				const target = readlinkSync(entryPath);
+				if (target.replaceAll("\\", "/").includes(".cline/worktrees")) {
+					found.push({ link: entryPath, target });
+				}
+				continue;
+			}
+			if (entry.isDirectory()) {
+				pending.push(entryPath);
+			}
+		}
+	}
+	return found;
+}
+
+function countInstallRuns(worktreePath: string): number {
+	const runsPath = join(worktreePath, "install-runs.txt");
+	if (!existsSync(runsPath)) {
+		return 0;
+	}
+	return readFileSync(runsPath, "utf8")
+		.split("\n")
+		.map((line) => line.trim())
+		.filter((line) => line.length > 0).length;
+}
+
+const GUARD_SCRIPT_PATH = fileURLToPath(new URL("../../scripts/guard-worktree-install.mjs", import.meta.url));
+const CHECK_SYMLINKS_PATH = fileURLToPath(new URL("../../scripts/check-symlinks.mjs", import.meta.url));
 
 describe("task-worktree integration", { concurrent: false }, () => {
 	it("returns a friendly error when the repository has no initial commit", async () => {
@@ -582,6 +698,143 @@ describe("task-worktree integration", { concurrent: false }, () => {
 				// The half-prepared worktree and its stamp are gone, so a retry
 				// starts from scratch instead of resuming a broken tree.
 				expect(existsSync(join(repoPath, ".git", "kanban-worktree-setup", "task-setup-fail.json"))).toBe(false);
+			} finally {
+				cleanup();
+			}
+		});
+	});
+
+	it.skipIf(isWindows)("installs a private dependency tree instead of symlinking the checkout's", async () => {
+		await withTemporaryHome(async () => {
+			const { path: sandboxRoot, cleanup } = createTempDir("kanban-task-worktree-install-");
+			try {
+				const repoPath = join(sandboxRoot, "repo");
+				initPnpmSetupFixtureRepository(repoPath);
+
+				await withStubbedPnpm(
+					["mkdir -p node_modules", 'printf "installed\\n" > node_modules/marker.txt', "exit 0"],
+					async () => {
+						const ensured = await ensureTaskWorktreeIfDoesntExist({
+							cwd: repoPath,
+							taskId: "task-install",
+							baseRef: "HEAD",
+						});
+						expect(ensured.ok, JSON.stringify(ensured)).toBe(true);
+						if (!ensured.ok || !ensured.path) {
+							throw new Error("Task worktree was not created");
+						}
+
+						// The built-in default ran, and it ran as Kanban: with its own
+						// install-guard escape hatch rather than relying on the guard.
+						expect(readFileSync(join(ensured.path, "install-arguments.txt"), "utf8")).toBe(
+							"install --frozen-lockfile --offline",
+						);
+						expect(readFileSync(join(ensured.path, "install-escape-hatch.txt"), "utf8")).toBe("1");
+
+						// The worktree owns its tree: a real directory, not a link.
+						expect(lstatSync(join(ensured.path, "node_modules")).isSymbolicLink()).toBe(false);
+						expect(readFileSync(join(ensured.path, "node_modules", "marker.txt"), "utf8")).toBe("installed\n");
+						// Everything that is not a dependency directory is still mirrored.
+						expectMirroredPathBehavior(join(ensured.path, ".env"));
+
+						// The checkout's own install was never repointed at the worktree.
+						expect(readFileSync(join(repoPath, "node_modules", "marker.txt"), "utf8")).toBe("shared\n");
+						expect(findLinksIntoWorktrees(repoPath)).toEqual([]);
+
+						// A hand-run install inside that worktree is still refused: the
+						// escape hatch is per-invocation, not a state the worktree carries.
+						const guardEnv: NodeJS.ProcessEnv = {
+							...process.env,
+							INIT_CWD: ensured.path,
+							PWD: ensured.path,
+						};
+						delete guardEnv.KANBAN_ALLOW_WORKTREE_INSTALL;
+						const guardResult = spawnSync(process.execPath, [GUARD_SCRIPT_PATH], {
+							cwd: ensured.path,
+							env: guardEnv,
+							encoding: "utf8",
+						});
+						expect(guardResult.status).toBe(1);
+						expect(guardResult.stderr).toContain("refusing to install from inside a Kanban task worktree");
+
+						// Deleting the worktree leaves the checkout untouched (the
+						// `check:links` invariant: nothing points into .cline/worktrees).
+						const deleted = await deleteTaskWorktree({ repoPath, taskId: "task-install" });
+						expect(deleted.ok).toBe(true);
+						expect(deleted.removed).toBe(true);
+						expect(readFileSync(join(repoPath, "node_modules", "marker.txt"), "utf8")).toBe("shared\n");
+						expect(findLinksIntoWorktrees(repoPath)).toEqual([]);
+
+						// The real guard agrees, run against the fixture checkout.
+						const checkLinks = spawnSync(process.execPath, [CHECK_SYMLINKS_PATH, "--root", repoPath], {
+							encoding: "utf8",
+						});
+						expect(checkLinks.status, checkLinks.stdout + checkLinks.stderr).toBe(0);
+						expect(checkLinks.stdout).toContain("no dead symlinks");
+					},
+				);
+			} finally {
+				cleanup();
+			}
+		});
+	});
+
+	it.skipIf(isWindows)("falls back to the checkout's dependency folders when the install fails", async () => {
+		await withTemporaryHome(async () => {
+			const { path: sandboxRoot, cleanup } = createTempDir("kanban-task-worktree-install-fallback-");
+			try {
+				const repoPath = join(sandboxRoot, "repo");
+				initPnpmSetupFixtureRepository(repoPath);
+
+				await withStubbedPnpm(
+					[
+						// A failing install can leave a half-populated tree behind; the
+						// fallback has to discard it instead of handing it to the agent.
+						"mkdir -p node_modules",
+						'printf "partial\\n" > node_modules/partial.txt',
+						'echo "ERR_PNPM_NO_OFFLINE_TARBALL no tarball for fixture@1.0.0 in the store" >&2',
+						"exit 1",
+					],
+					async () => {
+						const ensured = await ensureTaskWorktreeIfDoesntExist({
+							cwd: repoPath,
+							taskId: "task-install-fallback",
+							baseRef: "HEAD",
+						});
+
+						// The task starts; the failure is a warning, not a dead card.
+						expect(ensured.ok, JSON.stringify(ensured)).toBe(true);
+						if (!ensured.ok || !ensured.path) {
+							throw new Error("Task worktree was not created");
+						}
+						expect(ensured.warning).toContain("pnpm install --frozen-lockfile --offline");
+						expect(ensured.warning).toContain("ERR_PNPM_NO_OFFLINE_TARBALL");
+						expect(ensured.warning).toContain("shared dependency folders");
+						expect(ensured.warning).toContain("node_modules");
+
+						// The old behaviour, restored: dependency directories are symlinks
+						// into the checkout and the partial install is gone.
+						expectMirroredPathBehavior(join(ensured.path, "node_modules"));
+						expect(existsSync(join(ensured.path, "node_modules", "partial.txt"))).toBe(false);
+						expect(readFileSync(join(ensured.path, "node_modules", "marker.txt"), "utf8")).toBe("shared\n");
+						expectMirroredPathBehavior(join(ensured.path, ".env"));
+
+						// The fallback is final for this worktree, so a restart does not
+						// pay for the same failing install again.
+						await expect(
+							readWorktreeSetupStamp({ repoPath, taskId: "task-install-fallback" }),
+						).resolves.toMatchObject({ status: "completed", fellBackToMirror: true });
+
+						const resumed = await ensureTaskWorktreeIfDoesntExist({
+							cwd: repoPath,
+							taskId: "task-install-fallback",
+							baseRef: "HEAD",
+						});
+						expect(resumed.ok).toBe(true);
+						expect(countInstallRuns(ensured.path)).toBe(1);
+						expectMirroredPathBehavior(join(ensured.path, "node_modules"));
+					},
+				);
 			} finally {
 				cleanup();
 			}

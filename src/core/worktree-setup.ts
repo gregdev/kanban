@@ -29,6 +29,13 @@ export const DEFAULT_WORKTREE_SETUP_DEPENDENCY_SKIP_PATHS: readonly string[] = [
 /**
  * Built-in default for pnpm workspaces: no configuration needed, and the
  * worktree gets its own `node_modules` instead of sharing the checkout's.
+ *
+ * `--offline` is deliberate: the shared store is already warm from the
+ * checkout's own install, so a worktree install is a link-and-hardlink pass and
+ * never reaches the network. A cold store makes it fail, which is exactly when
+ * Kanban falls back to mirroring the checkout's dependency directories instead
+ * of failing the task start (see `fallbackToDependencyMirror` in
+ * `src/workspace/task-worktree-setup.ts`).
  */
 export const DEFAULT_PNPM_WORKTREE_SETUP_COMMAND = "pnpm install --frozen-lockfile --offline";
 
@@ -36,6 +43,12 @@ export const DEFAULT_PNPM_WORKTREE_SETUP_COMMAND = "pnpm install --frozen-lockfi
  * Kanban's own install guard (`scripts/guard-worktree-install.mjs`) refuses
  * installs from inside a task worktree unless this is set. Only Kanban's
  * built-in pnpm default sets it, so a hand-written command never inherits it.
+ *
+ * Kanban sets this because *it* is the caller and it creates a private tree in
+ * the worktree; it must never rely on the guard to police its own invocation.
+ * The guard exists for the other direction: a human or an agent that runs
+ * `pnpm install` inside a worktree by hand is still blocked (the guard reads
+ * this flag from the environment, so it is not inherited by hand-run shells).
  */
 export const KANBAN_WORKTREE_INSTALL_ENV = "KANBAN_ALLOW_WORKTREE_INSTALL";
 

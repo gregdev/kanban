@@ -725,6 +725,7 @@ async function startTask(input: { cwd: string; taskId: string; projectPath?: str
 		if (!ensured.ok) {
 			throw new Error(ensured.error ?? "Could not ensure task worktree.");
 		}
+		writeWorktreeWarning(ensured.warning);
 
 		const started = await runtimeClient.runtime.startTaskSession.mutate({
 			taskId: task.id,
@@ -779,6 +780,18 @@ async function startTask(input: { cwd: string; taskId: string; projectPath?: str
 			workspacePath: workspaceRepoPath,
 		},
 	};
+}
+
+/**
+ * Worktree warnings (today: a built-in install that fell back to the checkout's
+ * dependency folders, or a `continueOnError` setup command) are a toast in the
+ * board. A CLI start has no toast, so it writes them to stderr.
+ */
+function writeWorktreeWarning(warning: string | undefined): void {
+	if (!warning) {
+		return;
+	}
+	process.stderr.write(`[kanban] ${warning}\n`);
 }
 
 interface TrashTaskExecutionResult {
@@ -887,6 +900,7 @@ async function trashTaskById(input: {
 						error: ensured.error ?? "Could not ensure task worktree.",
 					};
 				}
+				writeWorktreeWarning(ensured.warning);
 				return await input.runtimeClient.runtime.startTaskSession.mutate({
 					taskId: request.taskId,
 					prompt: request.prompt,

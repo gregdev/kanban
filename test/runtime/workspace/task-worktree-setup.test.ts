@@ -13,6 +13,7 @@ import {
 import {
 	clearWorktreeSetupStamp,
 	describeWorktreeSetupFailure,
+	describeWorktreeSetupFallback,
 	executeWorktreeSetupCommand,
 	isPnpmWorkspaceRepository,
 	readWorktreeSetupStamp,
@@ -37,6 +38,7 @@ function createPlan(overrides: Partial<WorktreeSetupPlan> = {}): WorktreeSetupPl
 		skipMirrorPaths: ["node_modules", "web-ui/node_modules"],
 		source: "configured",
 		env: {},
+		fallbackToDependencyMirror: false,
 		...overrides,
 	};
 }
@@ -117,6 +119,9 @@ describe("resolveWorktreeSetupPlan", () => {
 				env: { [KANBAN_WORKTREE_INSTALL_ENV]: "1" },
 			});
 			expect(plan?.skipMirrorPaths).toContain("node_modules");
+			// Kanban owns this invocation, so a failed offline install degrades to
+			// the shared dependency folders instead of failing the task start.
+			expect(plan?.fallbackToDependencyMirror).toBe(true);
 		} finally {
 			cleanup();
 		}
@@ -135,7 +140,7 @@ describe("resolveWorktreeSetupPlan", () => {
 				repoPath,
 				worktreeSetup: { command: "pnpm install --frozen-lockfile" },
 			});
-			expect(plan).toMatchObject({ source: "configured", env: {} });
+			expect(plan).toMatchObject({ source: "configured", env: {}, fallbackToDependencyMirror: false });
 			expect(plan?.env[KANBAN_WORKTREE_INSTALL_ENV]).toBeUndefined();
 		} finally {
 			cleanup();
@@ -298,6 +303,10 @@ describe("worktree setup stamps", () => {
 				command: "pnpm install",
 				durationMs: 30_000,
 			});
+			// A plain completed stamp is not a fallback.
+			await expect(readWorktreeSetupStamp({ repoPath, taskId: "task-1" })).resolves.not.toHaveProperty(
+				"fellBackToMirror",
+			);
 
 			await clearWorktreeSetupStamp({ repoPath, taskId: "task-1" });
 			await expect(readWorktreeSetupStamp({ repoPath, taskId: "task-1" })).resolves.toBeNull();
@@ -343,6 +352,51 @@ describe("worktree setup stamps", () => {
 
 		// No plan means exactly the previous behaviour.
 		expect(shouldRunWorktreeSetup({ plan: null, stamp: null, worktreeCreatedNow: true })).toBe(false);
+	});
+});
+
+describe("describeWorktreeSetupFallback", () => {
+	it("names the command, the reason and what is now shared", () => {
+		const plan = createPlan({
+			command: "pnpm install --frozen-lockfile --offline",
+			source: "pnpm-default",
+			fallbackToDependencyMirror: true,
+		});
+		const described = describeWorktreeSetupFallback({
+			plan,
+			error: "Worktree setup failed with exit code 1: pnpm install\nLast 2 lines of output:\nstill failing",
+			// The last captured output line is the real reason, not the header.
+			outputTail: ["Progress: resolving", "ERR_PNPM_NO_OFFLINE_TARBALL in the store"],
+			mirroredPaths: ["node_modules"],
+		});
+
+		// The warning is what the card/toast shows, so it has to be actionable on
+		// its own: which command failed, why, and what it fell back to.
+		expect(described.warning).toContain("pnpm install --frozen-lockfile --offline");
+		expect(described.warning).toContain("ERR_PNPM_NO_OFFLINE_TARBALL in the store");
+		expect(described.warning).toContain("shared dependency folders");
+		expect(described.warning).toContain("node_modules");
+		expect(described.warning).toContain("by hand");
+		// The header line is not the reason.
+		expect(described.warning).not.toContain("Last 2 lines of output");
+
+		// One journal line, matching the warning, so a failing start is explained
+		// without the user having to see the toast.
+		expect(described.log).toContain("fell back to symlinked dependency folders");
+		expect(described.log).toContain("ERR_PNPM_NO_OFFLINE_TARBALL in the store");
+		expect(described.log).not.toContain("\n");
+	});
+
+	it("falls back to the formatted failure when the command printed nothing", () => {
+		const described = describeWorktreeSetupFallback({
+			plan: createPlan({ source: "pnpm-default", fallbackToDependencyMirror: true }),
+			error: "Worktree setup timed out after 10m (exit code: none, process killed): pnpm install",
+			outputTail: [],
+			mirroredPaths: [],
+		});
+		expect(described.warning).toContain("timed out after 10m");
+		expect(described.warning).toContain("has no installed dependencies to share");
+		expect(described.log).not.toContain("\n");
 	});
 });
 

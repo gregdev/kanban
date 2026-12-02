@@ -12,11 +12,14 @@ import { getRuntimeHomePath, getTaskWorktreesHomePath, loadWorkspaceContext } fr
 import { getGitCommandErrorMessage, getGitStdout, readGitHeadInfo, runGit } from "./git-utils";
 import {
 	clearWorktreeSetupStamp,
+	describeWorktreeSetupFallback,
 	readWorktreeSetupStamp,
 	resolveWorktreeSetupPlan,
 	runWorktreeSetupCommand,
 	shouldRunWorktreeSetup,
 	type WorktreeSetupPlan,
+	type WorktreeSetupRunResult,
+	writeWorktreeSetupLog,
 	writeWorktreeSetupStamp,
 } from "./task-worktree-setup";
 import { getWorkspaceFolderLabelForWorktreePath, normalizeTaskIdForWorktreePath } from "./task-worktree-path";
@@ -365,6 +368,78 @@ async function syncManagedIgnoredPathExcludes(repoPath: string, relativePaths: s
 	await lockedFileSystem.writeTextFileAtomic(excludePath, normalizedNextContent);
 }
 
+/**
+ * Which git-ignored paths one preparation pass symlinks into the worktree.
+ *
+ * Three distinct outcomes, kept in a single predicate so the mirroring step and
+ * the failed-install fallback cannot disagree:
+ * - `all` is the historical behaviour, used when nothing else prepares the tree.
+ * - `except-dependencies` is the setup-command case: the command creates its
+ *   dependency directories for real, and pre-symlinking them is the corruption
+ *   this whole dance exists to prevent.
+ * - `only-dependencies` is the fallback after a failed install: it restores the
+ *   shared dependency folders without re-pointing source trees that are already
+ *   checked out in the worktree.
+ */
+export type IgnoredPathMirrorMode = "all" | "except-dependencies" | "only-dependencies";
+
+export function selectIgnoredPathsToMirror(input: {
+	ignoredPaths: readonly string[];
+	turbopackNodeModulesSkipPaths: ReadonlySet<string>;
+	dependencySkipPaths: readonly string[];
+	mode: IgnoredPathMirrorMode;
+}): string[] {
+	if (input.mode === "only-dependencies") {
+		// The dependency directories the plan named, never a collapsed parent:
+		// `git ls-files --directory` reports a fully untracked `web-ui/` as one
+		// entry, and symlinking that over the worktree would replace files it
+		// checked out with the checkout's copies.
+		return getUniquePaths([...input.dependencySkipPaths]).filter(
+			(relativePath) => !input.turbopackNodeModulesSkipPaths.has(relativePath),
+		);
+	}
+	const mirrorableIgnoredPaths = getUniquePaths([...input.ignoredPaths])
+		.filter((relativePath) => !shouldSkipSymlink(relativePath))
+		.filter((relativePath) => !input.turbopackNodeModulesSkipPaths.has(relativePath));
+	if (input.mode === "all") {
+		return mirrorableIgnoredPaths;
+	}
+	return mirrorableIgnoredPaths.filter(
+		(relativePath) => !isWorktreeSetupDependencyMirrorPath(relativePath, input.dependencySkipPaths),
+	);
+}
+
+async function mirrorIgnoredPathsIntoWorktree(options: {
+	repoPath: string;
+	worktreePath: string;
+	relativePaths: readonly string[];
+}): Promise<{ mirrored: string[]; skipped: string[] }> {
+	const mirrored: string[] = [];
+	const skipped: string[] = [];
+	for (const relativePath of options.relativePaths) {
+		const sourcePath = join(options.repoPath, relativePath);
+		const targetPath = join(options.worktreePath, relativePath);
+		if (!(await pathExists(sourcePath)) || (await pathExists(targetPath))) {
+			skipped.push(relativePath);
+			continue;
+		}
+
+		const sourceStat = await lstat(sourcePath);
+		await mkdir(dirname(targetPath), { recursive: true });
+		const outcome = await mirrorIgnoredPath({
+			sourcePath,
+			targetPath,
+			isDirectory: sourceStat.isDirectory(),
+		});
+		if (outcome === "mirrored") {
+			mirrored.push(relativePath);
+		} else {
+			skipped.push(relativePath);
+		}
+	}
+	return { mirrored, skipped };
+}
+
 async function syncIgnoredPathsIntoWorktree(
 	repoPath: string,
 	worktreePath: string,
@@ -378,49 +453,62 @@ async function syncIgnoredPathsIntoWorktree(
 		 * `node_modules` symlink is exactly the corruption this prevents.
 		 */
 		dependencySkipPaths?: readonly string[];
+		mode?: IgnoredPathMirrorMode;
 	} = {},
-): Promise<void> {
+): Promise<{ mirrored: string[]; skipped: string[] }> {
 	const dependencySkipPaths = options.dependencySkipPaths ?? [];
-	const ignoredPaths = getUniquePaths(await listIgnoredPaths(repoPath)).filter(
-		(relativePath) => !shouldSkipSymlink(relativePath),
+	const mode = options.mode ?? (dependencySkipPaths.length === 0 ? "all" : "except-dependencies");
+	const selection = {
+		ignoredPaths: await listIgnoredPaths(repoPath),
+		turbopackNodeModulesSkipPaths: new Set(await listTurbopackNodeModulesSymlinkSkipPaths(repoPath)),
+		dependencySkipPaths,
+	};
+	const mirroredIgnoredPaths = selectIgnoredPathsToMirror({ ...selection, mode });
+	// The managed block lives in `info/exclude`, which the whole repository
+	// shares, so it has to describe everything this worktree ends up with rather
+	// than only what this pass touched. The fallback pass adds the dependency
+	// directories the setup pass deliberately skipped, so the block has to grow
+	// with them instead of shrinking to just this pass's paths.
+	const excludedIgnoredPaths =
+		mode === "only-dependencies"
+			? getUniquePaths([
+					...selectIgnoredPathsToMirror({ ...selection, mode: "except-dependencies" }),
+					...mirroredIgnoredPaths,
+				])
+			: mirroredIgnoredPaths;
+
+	await syncManagedIgnoredPathExcludes(repoPath, excludedIgnoredPaths);
+	return await mirrorIgnoredPathsIntoWorktree({ repoPath, worktreePath, relativePaths: mirroredIgnoredPaths });
+}
+
+/**
+ * Reverts a worktree to the pre-install preparation when the built-in install
+ * fails: drop whatever the failed command left behind in the dependency
+ * directories, then mirror them from the main checkout as directory symlinks.
+ *
+ * Removing first is the important half. `pnpm install` can bail after creating a
+ * partial `node_modules`, and mirroring skips targets that already exist, so
+ * without the cleanup the agent would inherit a half-populated dependency tree
+ * with no sign that anything went wrong.
+ */
+async function restoreMirroredDependencies(options: {
+	repoPath: string;
+	worktreePath: string;
+	dependencySkipPaths: readonly string[];
+}): Promise<{ mirrored: string[]; skipped: string[] }> {
+	// Only paths that really are dependency folders are removable: a configured
+	// skip path may name a source directory, and deleting that would take tracked
+	// files with it.
+	const removablePaths = getUniquePaths([...options.dependencySkipPaths]).filter((relativePath) =>
+		relativePath.split("/").includes("node_modules"),
 	);
-	const turbopackNodeModulesSkipPaths = new Set(await listTurbopackNodeModulesSymlinkSkipPaths(repoPath));
-	const mirrorableIgnoredPaths = ignoredPaths.filter(
-		(relativePath) => !turbopackNodeModulesSkipPaths.has(relativePath),
-	);
-	// Dependency directories are only left alone when a setup command will
-	// create them; with no command this stays byte-for-byte the old mirroring.
-	const mirroredIgnoredPaths =
-		dependencySkipPaths.length === 0
-			? mirrorableIgnoredPaths
-			: mirrorableIgnoredPaths.filter(
-					(relativePath) => !isWorktreeSetupDependencyMirrorPath(relativePath, dependencySkipPaths),
-				);
-
-	await syncManagedIgnoredPathExcludes(repoPath, mirroredIgnoredPaths);
-	for (const relativePath of mirroredIgnoredPaths) {
-		if (shouldSkipSymlink(relativePath)) {
-			continue;
-		}
-
-		const sourcePath = join(repoPath, relativePath);
-		if (!(await pathExists(sourcePath))) {
-			continue;
-		}
-
-		const targetPath = join(worktreePath, relativePath);
-		if (await pathExists(targetPath)) {
-			continue;
-		}
-
-		const sourceStat = await lstat(sourcePath);
-		await mkdir(dirname(targetPath), { recursive: true });
-		await mirrorIgnoredPath({
-			sourcePath,
-			targetPath,
-			isDirectory: sourceStat.isDirectory(),
-		});
+	for (const relativePath of removablePaths) {
+		await rm(join(options.worktreePath, relativePath), { recursive: true, force: true });
 	}
+	return await syncIgnoredPathsIntoWorktree(options.repoPath, options.worktreePath, {
+		dependencySkipPaths: options.dependencySkipPaths,
+		mode: "only-dependencies",
+	});
 }
 
 async function initializeSubmodulesIfNeeded(worktreePath: string): Promise<void> {
@@ -438,6 +526,58 @@ interface WorktreeSetupRunContext {
 	log?: (message: string) => void;
 }
 
+/**
+ * A failed built-in install is not a failed task start.
+ *
+ * The install is an optimisation over the old behaviour, not a requirement: a
+ * cold pnpm store or a lockfile that `--frozen-lockfile --offline` cannot
+ * satisfy must not stop a task, which is exactly how a worktree that shares the
+ * checkout's dependency folders used to behave. So a failure degrades to that
+ * behaviour, warns, and still starts the task.
+ *
+ * The stamp is written as `completed` (with `fellBackToMirror`) because the
+ * worktree is genuinely usable; leaving it `pending` would re-run the failing
+ * install on every restart and add its latency to every task start. Deleting
+ * the worktree clears the stamp, which is the retry path once the store is
+ * warm.
+ */
+async function fallBackToMirroredDependencies(options: {
+	repoPath: string;
+	worktreePath: string;
+	context: WorktreeSetupRunContext;
+	result: WorktreeSetupRunResult;
+}): Promise<WorktreeSetupRunResult> {
+	const mirrored = await restoreMirroredDependencies({
+		repoPath: options.repoPath,
+		worktreePath: options.worktreePath,
+		dependencySkipPaths: options.context.plan.skipMirrorPaths,
+	});
+	const description = describeWorktreeSetupFallback({
+		plan: options.context.plan,
+		error: options.result.error ?? "",
+		outputTail: options.result.outputTail,
+		mirroredPaths: mirrored.mirrored,
+	});
+	(options.context.log ?? writeWorktreeSetupLog)(description.log);
+	await writeWorktreeSetupStamp({
+		repoPath: options.repoPath,
+		taskId: options.context.taskId,
+		stamp: {
+			status: "completed",
+			command: options.context.plan.command,
+			completedAt: new Date().toISOString(),
+			durationMs: options.result.durationMs,
+			fellBackToMirror: true,
+		},
+	});
+	return {
+		ok: true,
+		durationMs: options.result.durationMs,
+		outputTail: options.result.outputTail,
+		warning: description.warning,
+	};
+}
+
 async function runPlannedWorktreeSetup(options: {
 	repoPath: string;
 	worktreePath: string;
@@ -451,6 +591,9 @@ async function runPlannedWorktreeSetup(options: {
 		baseRef: options.context.baseRef,
 		...(options.context.log ? { log: options.context.log } : {}),
 	});
+	if (!result.ok && options.context.plan.fallbackToDependencyMirror) {
+		return await fallBackToMirroredDependencies({ ...options, result });
+	}
 	if (result.ok) {
 		// Only a completed run is stamped, so an interrupted or failed setup is
 		// retried on the next start instead of silently shipping a half-installed

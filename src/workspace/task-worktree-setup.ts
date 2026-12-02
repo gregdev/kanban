@@ -51,6 +51,17 @@ export interface WorktreeSetupPlan {
 	source: "configured" | "pnpm-default";
 	/** Extra environment variables for this command only. */
 	env: Readonly<Record<string, string>>;
+	/**
+	 * Only the built-in pnpm default sets this: a failed install falls back to
+	 * mirroring the checkout's dependency directories as symlinks (the behaviour
+	 * from before per-worktree installs) and reports a warning, instead of
+	 * failing the task start.
+	 *
+	 * A configured command never falls back. It may install dependencies, run
+	 * codegen, or do something else entirely, so symlinking dependency folders
+	 * over a partial result could be actively wrong.
+	 */
+	fallbackToDependencyMirror: boolean;
 }
 
 async function pathExists(path: string): Promise<boolean> {
@@ -100,8 +111,11 @@ export async function resolveWorktreeSetupPlan(options: {
 			skipMirrorPaths: configuredSetup.skipMirrorPaths ?? DEFAULT_WORKTREE_SETUP_DEPENDENCY_SKIP_PATHS,
 			source: "configured",
 			// A hand-written command must not inherit Kanban's install escape
-			// hatch: that flag exists for exactly one invocation.
+			// hatch (that flag exists for exactly one invocation), and it must not
+			// fall back to symlinked dependencies either: it may be codegen, a
+			// different package manager, or an install Kanban knows nothing about.
 			env: {},
+			fallbackToDependencyMirror: false,
 		};
 	}
 	if (!(await isPnpmWorkspaceRepository(options.repoPath))) {
@@ -113,7 +127,13 @@ export async function resolveWorktreeSetupPlan(options: {
 		continueOnError: false,
 		skipMirrorPaths: DEFAULT_WORKTREE_SETUP_DEPENDENCY_SKIP_PATHS,
 		source: "pnpm-default",
+		// Kanban is the caller here, so it sets its own install guard's escape
+		// hatch. The guard must never be what makes this call legal: Kanban is
+		// deliberately installing into a private tree, and the guard exists to
+		// stop hand-run installs from writing into the checkout this worktree
+		// used to share.
 		env: { [KANBAN_WORKTREE_INSTALL_ENV]: "1" },
+		fallbackToDependencyMirror: true,
 	};
 }
 
@@ -130,10 +150,21 @@ export async function resolveWorktreeSetupPlan(options: {
  * A worktree with *no* stamp predates this feature and is never set up: it
  * still has a mirrored `node_modules` symlink, so running an install there is
  * exactly the corruption this feature prevents.
+ *
+ * `fellBackToMirror` records that the built-in install failed and the worktree
+ * is running on symlinked dependency folders instead. It is a `completed`
+ * stamp on purpose: retrying a failing install on every restart would add its
+ * latency to every task start, and the worktree is fully usable as it is.
  */
 export type WorktreeSetupStamp =
 	| { status: "pending"; command: string; startedAt: string }
-	| { status: "completed"; command: string; completedAt: string; durationMs: number };
+	| {
+			status: "completed";
+			command: string;
+			completedAt: string;
+			durationMs: number;
+			fellBackToMirror?: boolean;
+	  };
 
 /**
  * `<repo>/.git` normally, or the `gitdir:` target when the project itself is a
@@ -172,12 +203,13 @@ export async function readWorktreeSetupStamp(options: {
 			return { status: "pending", command: parsed.command, startedAt: "" };
 		}
 		if (parsed.status === "completed" && typeof parsed.command === "string") {
-			const record = parsed as { completedAt?: unknown; durationMs?: unknown };
+			const record = parsed as { completedAt?: unknown; durationMs?: unknown; fellBackToMirror?: unknown };
 			return {
 				status: "completed",
 				command: parsed.command,
 				completedAt: typeof record.completedAt === "string" ? record.completedAt : "",
 				durationMs: typeof record.durationMs === "number" ? record.durationMs : 0,
+				...(record.fellBackToMirror === true ? { fellBackToMirror: true } : {}),
 			};
 		}
 		return null;
@@ -375,6 +407,50 @@ export function describeWorktreeSetupFailure(input: {
 }
 
 /**
+ * The fallback is not a failure the user has to act on, so it is a warning: the
+ * task starts and the worktree works, it just shares the checkout's dependency
+ * folders instead of owning its own. Both strings name the command and the
+ * reason, because "the install failed but we carried on" is useless without the
+ * one line of pnpm output that explains it (usually a cold store or a lockfile
+ * that is not satisfied offline).
+ *
+ * Returned together so the journal line and the card/toast warning cannot
+ * drift apart.
+ */
+export function describeWorktreeSetupFallback(input: {
+	plan: WorktreeSetupPlan;
+	/** Formatted failure detail (`error`), used when the command printed nothing. */
+	error: string;
+	/** Captured stdout+stderr tail; its last line is the actual reason. */
+	outputTail: readonly string[];
+	mirroredPaths: readonly string[];
+}): { log: string; warning: string } {
+	const reasonLine =
+		[...input.outputTail]
+			.reverse()
+			.map((line) => line.trim())
+			.find((line) => line.length > 0) ??
+		input.error
+			.split("\n")
+			.map((line) => line.trim())
+			.find((line) => line.length > 0) ??
+		"no output";
+	const sharedDescription =
+		input.mirroredPaths.length > 0
+			? `Now shared with the main checkout by symlink: ${input.mirroredPaths.join(", ")}.`
+			: "The main checkout has no installed dependencies to share, so the worktree has none.";
+	return {
+		log: `Worktree install (${input.plan.source === "pnpm-default" ? "built-in pnpm default" : "project setup command"}) could not finish (${reasonLine}); fell back to symlinked dependency folders.`,
+		warning: [
+			`Worktree install did not finish (${input.plan.command}), so this task is running on the main checkout's shared dependency folders.`,
+			reasonLine,
+			sharedDescription,
+			"Run the install in the worktree by hand once the pnpm store has what it needs to give this task a private tree.",
+		].join("\n"),
+	};
+}
+
+/**
  * One line per setup, so a slow task start is explained by the journal instead
  * of looking like a hung runtime.
  */
@@ -402,9 +478,14 @@ export interface WorktreeSetupRunResult {
 /**
  * Default logger: stderr, so the CLI's stdout JSON stays parseable while the
  * line still lands in the journal (that is what explains a slow task start).
+ *
+ * Exported so the failed-install fallback in `task-worktree.ts` reports through
+ * the same sink when the caller passed no logger of its own.
  */
-// oxlint-disable-next-line eslint/no-console -- fallback logger when the caller supplies none
-const writeWorktreeSetupLog: (message: string) => void = console.warn;
+export function writeWorktreeSetupLog(message: string): void {
+	// oxlint-disable-next-line eslint/no-console -- journal fallback when the caller supplies none
+	console.warn(message);
+}
 
 export async function runWorktreeSetupCommand(options: {
 	plan: WorktreeSetupPlan;
