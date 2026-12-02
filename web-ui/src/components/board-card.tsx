@@ -766,7 +766,7 @@ export const BoardCard = memo(function BoardCard({
 								isDependencyTarget && "kb-board-card-dependency-target",
 							)}
 						>
-							<div className="flex items-center gap-2" style={{ minHeight: 24 }}>
+							<div className="flex items-center -mr-2.5" style={{ minHeight: 24 }}>
 								{statusMarker ? <div className="inline-flex items-center">{statusMarker}</div> : null}
 								<div className="flex-1 min-w-0">
 									{isEditingTitle ? (
@@ -785,14 +785,16 @@ export const BoardCard = memo(function BoardCard({
 											className="h-7 w-full rounded-md border border-border-focus bg-surface-2 px-2 text-sm font-medium text-text-primary focus:outline-none"
 										/>
 									) : (
-										<p
-											className={cn(
-												"kb-line-clamp-1 m-0 font-medium text-sm",
-												isTrashCard && "line-through text-text-tertiary",
-											)}
-										>
-											{displayTitle}
-										</p>
+										<Tooltip content={displayTitle} side="top">
+											<p
+												className={cn(
+													"kb-line-clamp-1 m-0 font-medium text-sm",
+													isTrashCard && "line-through text-text-tertiary",
+												)}
+											>
+												{displayTitle}
+											</p>
+										</Tooltip>
 									)}
 								</div>
 								{columnId === "backlog" ? (
