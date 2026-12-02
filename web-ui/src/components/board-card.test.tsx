@@ -232,9 +232,18 @@ describe("BoardCard", () => {
 		}
 	});
 
+	/**
+	 * Every card renders a Radix tooltip for its title, and Radix requires the
+	 * app-level `TooltipProvider` (`main.tsx`), so each render goes through the
+	 * provider here instead of repeating it in every test.
+	 */
+	function renderCard(ui: ReactNode): void {
+		root.render(<TooltipProvider>{ui}</TooltipProvider>);
+	}
+
 	it("shows a mode-specific cancel button and hides it after canceling auto review", async () => {
 		await act(async () => {
-			root.render(<Harness />);
+			renderCard(<Harness />);
 		});
 
 		const cancelButton = Array.from(container.querySelectorAll("button")).find(
@@ -255,7 +264,7 @@ describe("BoardCard", () => {
 
 	it("shows a loading state on the review done button while moving to done", async () => {
 		await act(async () => {
-			root.render(<BoardCard card={createCard()} index={0} columnId="review" isMoveToTrashLoading />);
+			renderCard(<BoardCard card={createCard()} index={0} columnId="review" isMoveToTrashLoading />);
 		});
 
 		const trashButton = container.querySelector('button[aria-label="Move task to done"]');
@@ -266,7 +275,7 @@ describe("BoardCard", () => {
 
 	it("shows the linked tasks that will run next", async () => {
 		await act(async () => {
-			root.render(
+			renderCard(
 				<TooltipProvider>
 					<BoardCard
 						card={createCard()}
@@ -290,7 +299,7 @@ describe("BoardCard", () => {
 
 	it("shows what a queued backlog card is waiting on", async () => {
 		await act(async () => {
-			root.render(
+			renderCard(
 				<TooltipProvider>
 					<BoardCard
 						card={createCard()}
@@ -317,7 +326,7 @@ describe("BoardCard", () => {
 			"Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau final hidden segment";
 
 		await act(async () => {
-			root.render(
+			renderCard(
 				<BoardCard card={createCard({ prompt: `Task title||${description}` })} index={0} columnId="backlog" />,
 			);
 		});
@@ -350,7 +359,7 @@ describe("BoardCard", () => {
 
 	it("reconstructs and shows trashed worktree path when workspace metadata is not tracked", async () => {
 		await act(async () => {
-			root.render(
+			renderCard(
 				<TooltipProvider>
 					<BoardCard
 						card={createCard({ id: "trash-task-1" })}
@@ -378,7 +387,7 @@ describe("BoardCard", () => {
 		};
 
 		await act(async () => {
-			root.render(
+			renderCard(
 				<BoardCard
 					card={createCard({
 						agentId: "cline",
@@ -400,7 +409,7 @@ describe("BoardCard", () => {
 
 	it("shows the task-level indicator for reasoning-only overrides", async () => {
 		await act(async () => {
-			root.render(
+			renderCard(
 				<BoardCard
 					card={createCard({
 						clineSettings: {
@@ -419,7 +428,7 @@ describe("BoardCard", () => {
 
 	it("shows a fallback indicator for reasoning-only overrides without a resolved default model", async () => {
 		await act(async () => {
-			root.render(
+			renderCard(
 				<BoardCard
 					card={createCard({
 						clineSettings: {
@@ -437,7 +446,7 @@ describe("BoardCard", () => {
 
 	it("shows explicit default reasoning metadata for reasoning-only task overrides", async () => {
 		await act(async () => {
-			root.render(
+			renderCard(
 				<BoardCard
 					card={createCard({
 						agentId: "cline",
@@ -456,7 +465,7 @@ describe("BoardCard", () => {
 
 	it("does not mislabel provider-only overrides as the global default model", async () => {
 		await act(async () => {
-			root.render(
+			renderCard(
 				<BoardCard
 					card={createCard({
 						clineSettings: {
@@ -476,7 +485,7 @@ describe("BoardCard", () => {
 
 	it("does not show inherited global reasoning for explicit model overrides using default effort", async () => {
 		await act(async () => {
-			root.render(
+			renderCard(
 				<BoardCard
 					card={createCard({
 						agentId: "cline",
@@ -496,7 +505,7 @@ describe("BoardCard", () => {
 
 	it("shows tool input details in the session preview text", async () => {
 		await act(async () => {
-			root.render(
+			renderCard(
 				<BoardCard
 					card={createCard()}
 					index={0}
@@ -535,7 +544,7 @@ describe("BoardCard", () => {
 
 	it("shows non-cline tool activity in the compact tool label format", async () => {
 		await act(async () => {
-			root.render(
+			renderCard(
 				<BoardCard
 					card={createCard()}
 					index={0}
@@ -562,7 +571,7 @@ describe("BoardCard", () => {
 
 	it("keeps canonical tool names in the session preview label", async () => {
 		await act(async () => {
-			root.render(
+			renderCard(
 				<BoardCard
 					card={createCard()}
 					index={0}
@@ -588,7 +597,7 @@ describe("BoardCard", () => {
 
 	it("parses codex tool activity into the compact tool label format", async () => {
 		await act(async () => {
-			root.render(
+			renderCard(
 				<BoardCard
 					card={createCard()}
 					index={0}
@@ -615,7 +624,7 @@ describe("BoardCard", () => {
 
 	it("does not show a stale bare tool name for non-tool review updates", async () => {
 		await act(async () => {
-			root.render(
+			renderCard(
 				<BoardCard
 					card={createCard()}
 					index={0}
@@ -642,7 +651,7 @@ describe("BoardCard", () => {
 
 	it("keeps showing the last cline tool label during assistant streaming", async () => {
 		await act(async () => {
-			root.render(
+			renderCard(
 				<BoardCard
 					card={createCard()}
 					index={0}
@@ -683,7 +692,7 @@ describe("BoardCard", () => {
 		mockMeasureWidths = [0, 0, 0];
 
 		await act(async () => {
-			root.render(
+			renderCard(
 				<BoardCard
 					card={createCard({ prompt: "Task title||Freshly created task description" })}
 					index={0}
@@ -700,7 +709,7 @@ describe("BoardCard", () => {
 			"Reviewing the archived implementation details and collecting the final notes for the handoff before cleanup hidden tail";
 
 		await act(async () => {
-			root.render(
+			renderCard(
 				<TooltipProvider>
 					<BoardCard
 						card={createCard()}
@@ -737,7 +746,7 @@ describe("BoardCard", () => {
 		const onClick = vi.fn();
 
 		await act(async () => {
-			root.render(
+			renderCard(
 				<TooltipProvider>
 					<BoardCard card={createCard()} index={0} columnId="trash" onClick={onClick} />
 				</TooltipProvider>,
@@ -762,7 +771,7 @@ describe("BoardCard", () => {
 			"Reviewing the archived implementation details and collecting the final notes for the handoff before cleanup hidden tail";
 
 		await act(async () => {
-			root.render(
+			renderCard(
 				<BoardCard
 					card={createCard()}
 					index={0}
@@ -795,7 +804,7 @@ describe("BoardCard", () => {
 
 	it("shows the latest assistant preview on active task cards", async () => {
 		await act(async () => {
-			root.render(
+			renderCard(
 				<BoardCard
 					card={createCard()}
 					index={0}
@@ -821,7 +830,7 @@ describe("BoardCard", () => {
 
 	it("shows normal agent messages without the agent prefix", async () => {
 		await act(async () => {
-			root.render(
+			renderCard(
 				<BoardCard
 					card={createCard()}
 					index={0}
@@ -848,7 +857,7 @@ describe("BoardCard", () => {
 
 	it("shows a needs input badge and the pending question for user_attention review cards", async () => {
 		await act(async () => {
-			root.render(
+			renderCard(
 				<BoardCard
 					card={createCard()}
 					index={0}
@@ -874,7 +883,7 @@ describe("BoardCard", () => {
 
 	it("does not show a needs input badge for a regular review card", async () => {
 		await act(async () => {
-			root.render(
+			renderCard(
 				<BoardCard
 					card={createCard()}
 					index={0}
@@ -903,7 +912,7 @@ describe("BoardCard", () => {
 		const onSaveTitle = vi.fn();
 
 		await act(async () => {
-			root.render(
+			renderCard(
 				<BoardCard
 					card={createCard()}
 					index={0}
@@ -944,7 +953,7 @@ describe("BoardCard", () => {
 		const onBeginDependencyLink = vi.fn();
 
 		await act(async () => {
-			root.render(
+			renderCard(
 				<BoardCard
 					card={createCard()}
 					index={0}
@@ -983,7 +992,7 @@ describe("BoardCard", () => {
 
 	it("hides Link to Task when no other task can be linked", async () => {
 		await act(async () => {
-			root.render(<BoardCard card={createCard()} index={0} columnId="backlog" onBeginDependencyLink={() => {}} />);
+			renderCard(<BoardCard card={createCard()} index={0} columnId="backlog" onBeginDependencyLink={() => {}} />);
 		});
 
 		const card = container.querySelector('[data-task-id="task-1"]');
@@ -1009,7 +1018,7 @@ describe("BoardCard", () => {
 		const onDependencyLinkSelect = vi.fn();
 
 		await act(async () => {
-			root.render(
+			renderCard(
 				<BoardCard
 					card={createCard({ id: "task-2" })}
 					index={0}
@@ -1032,7 +1041,7 @@ describe("BoardCard", () => {
 
 	it("renders the overflow button with an accessible name that advertises its menu", async () => {
 		await act(async () => {
-			root.render(<BoardCard card={createCard()} index={0} columnId="backlog" onClick={() => {}} />);
+			renderCard(<BoardCard card={createCard()} index={0} columnId="backlog" onClick={() => {}} />);
 		});
 
 		const overflowButton = getTaskActionsButton(container);
@@ -1043,7 +1052,7 @@ describe("BoardCard", () => {
 
 	it("opens the same actions from the overflow button as from the context menu", async () => {
 		await act(async () => {
-			root.render(
+			renderCard(
 				<BoardCard
 					card={createCard()}
 					index={0}
@@ -1094,7 +1103,7 @@ describe("BoardCard", () => {
 		const onStart = vi.fn();
 
 		await act(async () => {
-			root.render(<BoardCard card={createCard()} index={0} columnId="backlog" onStart={onStart} />);
+			renderCard(<BoardCard card={createCard()} index={0} columnId="backlog" onStart={onStart} />);
 		});
 
 		await openTaskActionsMenu(container);
@@ -1125,7 +1134,7 @@ describe("BoardCard", () => {
 		const onClick = vi.fn();
 
 		await act(async () => {
-			root.render(
+			renderCard(
 				<BoardCard card={createCard()} index={0} columnId="backlog" onClick={onClick} onStart={() => {}} />,
 			);
 		});
@@ -1147,7 +1156,7 @@ describe("BoardCard", () => {
 
 	it("hides the overflow button until the card is hovered on desktop", async () => {
 		await act(async () => {
-			root.render(<BoardCard card={createCard()} index={0} columnId="backlog" onClick={() => {}} />);
+			renderCard(<BoardCard card={createCard()} index={0} columnId="backlog" onClick={() => {}} />);
 		});
 
 		const overflowButton = getTaskActionsButton(container);
@@ -1160,7 +1169,7 @@ describe("BoardCard", () => {
 		mockIsMobile = true;
 
 		await act(async () => {
-			root.render(<BoardCard card={createCard()} index={0} columnId="backlog" onClick={() => {}} />);
+			renderCard(<BoardCard card={createCard()} index={0} columnId="backlog" onClick={() => {}} />);
 		});
 
 		const overflowButton = getTaskActionsButton(container);
@@ -1172,7 +1181,7 @@ describe("BoardCard", () => {
 
 	it("keeps inline rename in the overflow menu instead of on the card", async () => {
 		await act(async () => {
-			root.render(
+			renderCard(
 				<BoardCard card={createCard()} index={0} columnId="backlog" onClick={() => {}} onSaveTitle={() => {}} />,
 			);
 		});
@@ -1196,7 +1205,7 @@ describe("BoardCard", () => {
 
 	it("gives the open-the-task and rename menu entries distinct icons", async () => {
 		await act(async () => {
-			root.render(
+			renderCard(
 				<BoardCard card={createCard()} index={0} columnId="backlog" onClick={() => {}} onSaveTitle={() => {}} />,
 			);
 		});
@@ -1214,7 +1223,7 @@ describe("BoardCard", () => {
 		mockCanHover = false;
 
 		await act(async () => {
-			root.render(<BoardCard card={createCard()} index={0} columnId="backlog" onClick={() => {}} />);
+			renderCard(<BoardCard card={createCard()} index={0} columnId="backlog" onClick={() => {}} />);
 		});
 
 		const overflowButton = getTaskActionsButton(container);
@@ -1225,7 +1234,7 @@ describe("BoardCard", () => {
 
 	it("reaches the overflow menu from the keyboard while the card is not hovered", async () => {
 		await act(async () => {
-			root.render(<BoardCard card={createCard()} index={0} columnId="backlog" onClick={() => {}} />);
+			renderCard(<BoardCard card={createCard()} index={0} columnId="backlog" onClick={() => {}} />);
 		});
 
 		const overflowButton = getTaskActionsButton(container);
@@ -1244,7 +1253,7 @@ describe("BoardCard", () => {
 
 	it("omits the overflow button when the card has no actions", async () => {
 		await act(async () => {
-			root.render(<BoardCard card={createCard()} index={0} columnId="backlog" />);
+			renderCard(<BoardCard card={createCard()} index={0} columnId="backlog" />);
 		});
 
 		expect(getTaskActionsButton(container)).toBeNull();
@@ -1252,7 +1261,7 @@ describe("BoardCard", () => {
 
 	it("badges an interrupted card with the reason and retention state", async () => {
 		await act(async () => {
-			root.render(
+			renderCard(
 				<TooltipProvider>
 					<BoardCard
 						card={createCard()}
@@ -1286,7 +1295,7 @@ describe("BoardCard", () => {
 		// Task e2877: backlog card, `awaiting_review` session. Rendering the stale
 		// column silently is what hid the disagreement for a whole agent turn.
 		await act(async () => {
-			root.render(
+			renderCard(
 				<TooltipProvider>
 					<BoardCard
 						card={createCard()}
@@ -1310,7 +1319,7 @@ describe("BoardCard", () => {
 
 	it("does not mark a card whose column already matches its session", async () => {
 		await act(async () => {
-			root.render(
+			renderCard(
 				<TooltipProvider>
 					<BoardCard
 						card={createCard()}
@@ -1331,7 +1340,7 @@ describe("BoardCard", () => {
 	it("offers to resume an interrupted card that is not in Done", async () => {
 		const onResumeSession = vi.fn();
 		await act(async () => {
-			root.render(
+			renderCard(
 				<TooltipProvider>
 					<BoardCard
 						card={createCard()}

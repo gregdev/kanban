@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BoardColumn } from "@/components/board-column";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { updateTaskTitle } from "@/state/board-state";
 import type { BoardCard as BoardCardModel, BoardData } from "@/types";
 
@@ -132,7 +133,13 @@ describe("BoardCard memoization", () => {
 
 	it("skips cards that an unrelated card change did not touch", async () => {
 		await act(async () => {
-			root.render(<Harness initialBoard={createBoard()} />);
+			// Each card renders a Radix title tooltip, which needs the app-level
+			// `TooltipProvider` that `main.tsx` supplies in the real app.
+			root.render(
+				<TooltipProvider>
+					<Harness initialBoard={createBoard()} />
+				</TooltipProvider>,
+			);
 		});
 		expect(renderCounter.draggableIds).toHaveLength(CARD_COUNT);
 		renderCounter.draggableIds = [];
