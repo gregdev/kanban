@@ -574,7 +574,7 @@ export default function App(): ReactElement {
 		handleCardSelect,
 		handleMoveToTrash,
 		handleMoveCardToTrash,
-		handleRestoreTaskFromTrash,
+		handleResumeTaskSession,
 		handleCancelAutomaticTaskAction,
 		handleOpenClearTrash,
 		handleConfirmClearTrash,
@@ -991,7 +991,7 @@ export default function App(): ReactElement {
 												openPrTaskLoadingById={openPrTaskLoadingById}
 												moveToTrashLoadingById={moveToTrashLoadingById}
 												onMoveToTrashTask={handleMoveCardToTrash}
-												onRestoreFromTrashTask={handleRestoreTaskFromTrash}
+												onResumeTaskSession={handleResumeTaskSession}
 												dependencies={board.dependencies}
 												onCreateDependency={handleCreateDependency}
 												onDeleteDependency={handleDeleteDependency}
@@ -1079,7 +1079,7 @@ export default function App(): ReactElement {
 									agentOpenPrTaskLoadingById={agentOpenPrTaskLoadingById}
 									moveToTrashLoadingById={moveToTrashLoadingById}
 									onMoveCardToTrash={handleMoveCardToTrash}
-									onRestoreTaskFromTrash={handleRestoreTaskFromTrash}
+									onResumeTaskSession={handleResumeTaskSession}
 									onCancelAutomaticTaskAction={handleCancelAutomaticTaskAction}
 									onAddReviewComments={(taskId: string, text: string) => {
 										void handleAddReviewComments(taskId, text);

@@ -61,7 +61,7 @@ const NOOP_FETCH_WORKSPACE_INFO = async (): Promise<null> => null;
 const NOOP_SEND_TASK_INPUT = async (): Promise<{ ok: boolean }> => ({ ok: true });
 
 interface HookSnapshot {
-	handleRestoreTaskFromTrash: (taskId: string) => void;
+	handleResumeTaskSession: (taskId: string) => void;
 	handleStartTask: (taskId: string) => void;
 	handleCardSelect: (taskId: string) => void;
 	handleConfirmClearTrash: () => void;
@@ -90,6 +90,7 @@ function HookHarness({
 	cleanupTaskWorkspace = NOOP_CLEANUP_WORKSPACE,
 	selectedCard = null,
 	setSelectedTaskIdOverride,
+	initialSessions,
 	onSnapshot,
 }: {
 	board: BoardData;
@@ -100,9 +101,10 @@ function HookHarness({
 	cleanupTaskWorkspace?: (taskId: string) => Promise<unknown>;
 	selectedCard?: { card: BoardCard; column: { id: "backlog" | "in_progress" | "review" | "trash" } } | null;
 	setSelectedTaskIdOverride?: Dispatch<SetStateAction<string | null>>;
+	initialSessions?: Record<string, RuntimeTaskSessionSummary>;
 	onSnapshot?: (snapshot: HookSnapshot) => void;
 }): null {
-	const [sessions, setSessions] = useState<Record<string, RuntimeTaskSessionSummary>>({});
+	const [sessions, setSessions] = useState<Record<string, RuntimeTaskSessionSummary>>(initialSessions ?? {});
 	const [, setSelectedTaskId] = useState<string | null>(null);
 	const [, setIsClearTrashDialogOpen] = useState(false);
 	const [, setIsGitHistoryOpen] = useState(false);
@@ -129,7 +131,7 @@ function HookHarness({
 
 	useEffect(() => {
 		onSnapshot?.({
-			handleRestoreTaskFromTrash: actions.handleRestoreTaskFromTrash,
+			handleResumeTaskSession: actions.handleResumeTaskSession,
 			handleStartTask: actions.handleStartTask,
 			handleCardSelect: actions.handleCardSelect,
 			handleConfirmClearTrash: actions.handleConfirmClearTrash,
@@ -137,7 +139,7 @@ function HookHarness({
 	}, [
 		actions.handleCardSelect,
 		actions.handleConfirmClearTrash,
-		actions.handleRestoreTaskFromTrash,
+		actions.handleResumeTaskSession,
 		actions.handleStartTask,
 		onSnapshot,
 	]);
@@ -495,8 +497,8 @@ describe("useBoardInteractions", () => {
 		}
 
 		await act(async () => {
-			latestSnapshot!.handleRestoreTaskFromTrash("task-trash");
-			// resumeTaskFromTrash is fire-and-forget (void), so flush enough
+			latestSnapshot!.handleResumeTaskSession("task-trash");
+			// resumeTaskSession is fire-and-forget (void), so flush enough
 			// microtasks for ensureTaskWorkspace and startTaskSession to resolve.
 			for (let i = 0; i < 10; i++) {
 				await Promise.resolve();
@@ -604,7 +606,7 @@ describe("useBoardInteractions", () => {
 		}
 
 		await act(async () => {
-			latestSnapshot!.handleRestoreTaskFromTrash("task-trash-model");
+			latestSnapshot!.handleResumeTaskSession("task-trash-model");
 			for (let i = 0; i < 10; i++) {
 				await Promise.resolve();
 			}
@@ -764,5 +766,85 @@ describe("useBoardInteractions", () => {
 			expect(stopTaskSession).toHaveBeenCalledWith(task.id);
 			expect(cleanupTaskWorkspace).toHaveBeenCalledWith(task.id);
 		}
+	});
+
+	it("leaves an interrupted card in its column instead of moving it to Done", async () => {
+		useProgrammaticCardMovesMock.mockReturnValue({
+			handleProgrammaticCardMoveReady: () => {},
+			setRequestMoveTaskToTrashHandler: () => {},
+			tryProgrammaticCardMove: () => "unavailable",
+			consumeProgrammaticCardMove: () => ({}),
+			resolvePendingProgrammaticTrashMove: () => {},
+			waitForProgrammaticCardMoveAvailability: async () => {},
+			resetProgrammaticCardMoves: () => {},
+			requestMoveTaskToTrashWithAnimation: async () => {},
+			programmaticCardMoveCycle: 0,
+		});
+		useLinkedBacklogTaskActionsMock.mockReturnValue({
+			handleCreateDependency: () => {},
+			handleDeleteDependency: () => {},
+			confirmMoveTaskToTrash: async () => {},
+			requestMoveTaskToTrash: async () => {},
+		});
+
+		const reviewTask = createTask("task-interrupted", "Interrupted task", 1);
+		const board: BoardData = {
+			columns: [
+				{ id: "backlog", title: "Backlog", cards: [] },
+				{ id: "in_progress", title: "In Progress", cards: [] },
+				{ id: "review", title: "Review", cards: [reviewTask] },
+				{ id: "trash", title: "Done", cards: [] },
+			],
+			dependencies: [],
+		};
+		const setBoard = vi.fn<Dispatch<SetStateAction<BoardData>>>((_nextBoard) => {});
+		const stopTaskSession = vi.fn(NOOP_STOP_SESSION);
+		const cleanupTaskWorkspace = vi.fn(NOOP_CLEANUP_WORKSPACE);
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					board={board}
+					setBoard={setBoard}
+					ensureTaskWorkspace={vi.fn(async () => ({ ok: true as const }))}
+					startTaskSession={vi.fn(async () => ({ ok: true as const }))}
+					stopTaskSession={stopTaskSession}
+					cleanupTaskWorkspace={cleanupTaskWorkspace}
+					initialSessions={{
+						"task-interrupted": {
+							taskId: "task-interrupted",
+							state: "interrupted",
+							agentId: "cline",
+							workspacePath: "/tmp/task-interrupted",
+							pid: null,
+							startedAt: 1,
+							updatedAt: 2,
+							lastOutputAt: 1,
+							reviewReason: "interrupted",
+							exitCode: null,
+							lastHookAt: null,
+							latestHookActivity: null,
+							interruption: {
+								interruptedAt: 2,
+								cause: "runtime_restart",
+								previousState: "running",
+								worktreeRetained: true,
+							},
+						},
+					}}
+				/>,
+			);
+		});
+
+		// Moving the card to Done is what used to delete the worktree. Apply the
+		// effect's own board update: the interrupted card must still be in review.
+		const lastUpdater = setBoard.mock.calls.at(-1)?.[0];
+		const nextBoard = typeof lastUpdater === "function" ? lastUpdater(board) : lastUpdater;
+		expect(nextBoard?.columns.find((column) => column.id === "review")?.cards.map((card) => card.id)).toEqual([
+			"task-interrupted",
+		]);
+		expect(nextBoard?.columns.find((column) => column.id === "trash")?.cards).toEqual([]);
+		expect(stopTaskSession).not.toHaveBeenCalled();
+		expect(cleanupTaskWorkspace).not.toHaveBeenCalled();
 	});
 });

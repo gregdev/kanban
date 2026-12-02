@@ -1137,7 +1137,7 @@ describe("runtime state stream integration", { concurrent: false }, () => {
 		}
 	}, 90_000);
 
-	it("moves stale completed review cards to trash on shutdown", async () => {
+	it("keeps a review card and its worktree when a restart interrupts the session", async () => {
 		const { path: tempHome, cleanup: cleanupHome } = createTempDir("kanban-home-stale-exit-review-");
 		const { path: projectPath, cleanup: cleanupProject } = createTempDir("kanban-project-stale-exit-review-");
 
@@ -1178,15 +1178,17 @@ describe("runtime state stream integration", { concurrent: false }, () => {
 					sessions: {
 						[taskId]: {
 							taskId,
-							state: "awaiting_review",
+							// A commit turn was still running while the card sat in review - the shape
+							// of the incident that deleted the worktree.
+							state: "running",
 							agentId: "codex",
 							workspacePath: projectPath,
 							pid: null,
 							startedAt: now - 2_000,
 							updatedAt: now,
 							lastOutputAt: now,
-							reviewReason: "exit",
-							exitCode: 0,
+							reviewReason: null,
+							exitCode: null,
 							lastHookAt: null,
 							latestHookActivity: null,
 						},
@@ -1233,10 +1235,13 @@ describe("runtime state stream integration", { concurrent: false }, () => {
 
 			const reviewCards = finalState.payload.board.columns.find((column) => column.id === "review")?.cards ?? [];
 			const trashCards = finalState.payload.board.columns.find((column) => column.id === "trash")?.cards ?? [];
-			expect(reviewCards.some((card) => card.id === taskId)).toBe(false);
-			expect(trashCards.some((card) => card.id === taskId)).toBe(true);
+			// Interruption is not completion: the card stays in review, so nothing
+			// runs the Done cleanup and the worktree survives the restart.
+			expect(reviewCards.some((card) => card.id === taskId)).toBe(true);
+			expect(trashCards.some((card) => card.id === taskId)).toBe(false);
 			expect(finalState.payload.sessions[taskId]?.state).toBe("interrupted");
 			expect(finalState.payload.sessions[taskId]?.reviewReason).toBe("interrupted");
+			expect(finalState.payload.sessions[taskId]?.interruption?.worktreeRetained).toBe(true);
 			const workspaceInfo = await requestJson<RuntimeTaskWorkspaceInfoResponse>({
 				baseUrl: `http://127.0.0.1:${secondPort}`,
 				procedure: "workspace.getTaskContext",
@@ -1248,7 +1253,7 @@ describe("runtime state stream integration", { concurrent: false }, () => {
 				},
 			});
 			expect(workspaceInfo.status).toBe(200);
-			expect(workspaceInfo.payload.exists).toBe(false);
+			expect(workspaceInfo.payload.exists).toBe(true);
 		} finally {
 			await secondServer.stop();
 			cleanupProject();

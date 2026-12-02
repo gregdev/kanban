@@ -1225,4 +1225,64 @@ describe("BoardCard", () => {
 
 		expect(getTaskActionsButton(container)).toBeNull();
 	});
+
+	it("badges an interrupted card with the reason and retention state", async () => {
+		await act(async () => {
+			root.render(
+				<TooltipProvider>
+					<BoardCard
+						card={createCard()}
+						index={0}
+						columnId="review"
+						sessionSummary={createSummary("interrupted", {
+							reviewReason: "interrupted",
+							interruption: {
+								interruptedAt: Date.parse("2026-01-02T03:04:05.000Z"),
+								cause: "runtime_restart",
+								previousState: "running",
+								worktreeRetained: true,
+							},
+						})}
+					/>
+				</TooltipProvider>,
+			);
+		});
+
+		const badge = Array.from(container.querySelectorAll("span")).find((element) =>
+			element.textContent?.trim().startsWith("Interrupted"),
+		);
+		expect(badge).toBeDefined();
+		const tooltip = badge?.getAttribute("title") ?? "";
+		expect(tooltip).toContain("Interrupted");
+		expect(tooltip).toContain("the Kanban runtime stopped while this task was running");
+		expect(tooltip).toContain("worktree was kept");
+	});
+
+	it("offers to resume an interrupted card that is not in Done", async () => {
+		const onResumeSession = vi.fn();
+		await act(async () => {
+			root.render(
+				<TooltipProvider>
+					<BoardCard
+						card={createCard()}
+						index={0}
+						columnId="review"
+						sessionSummary={createSummary("interrupted", { reviewReason: "interrupted" })}
+						onResumeSession={onResumeSession}
+					/>
+				</TooltipProvider>,
+			);
+		});
+
+		const resumeButton = container.querySelector<HTMLButtonElement>('button[aria-label="Resume interrupted task"]');
+		expect(resumeButton).not.toBeNull();
+		await act(async () => {
+			resumeButton?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+			resumeButton?.click();
+		});
+		expect(onResumeSession).toHaveBeenCalledWith("task-1");
+
+		await openTaskActionsMenu(container);
+		expect(getMenuItemLabels()).toContain("Resume interrupted session");
+	});
 });

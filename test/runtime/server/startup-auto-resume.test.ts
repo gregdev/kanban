@@ -51,13 +51,17 @@ function createCard(taskId: string) {
 	};
 }
 
-function createBoard(taskIds: string[]): RuntimeBoardData {
+/**
+ * Interrupted cards stay where they were (`review` by default). `trash` is the
+ * legacy shape written by an older runtime that moved interrupted cards to Done.
+ */
+function createBoard(taskIds: string[], columnId: "review" | "trash" = "review"): RuntimeBoardData {
 	return {
 		columns: [
 			{ id: "backlog", title: "Backlog", cards: [] },
 			{ id: "in_progress", title: "In Progress", cards: [] },
-			{ id: "review", title: "Review", cards: [] },
-			{ id: "trash", title: "Done", cards: taskIds.map(createCard) },
+			{ id: "review", title: "Review", cards: columnId === "review" ? taskIds.map(createCard) : [] },
+			{ id: "trash", title: "Done", cards: columnId === "trash" ? taskIds.map(createCard) : [] },
 		],
 		dependencies: [],
 	};
@@ -125,6 +129,7 @@ async function withWorkspaceState(
 		workspacePath: string;
 		candidates: StartupAutoResumeSession[];
 	}) => Promise<void>,
+	columnId: "review" | "trash" = "review",
 ): Promise<void> {
 	const { path: tempHome, cleanup: cleanupHome } = createTempDir("kanban-home-auto-resume-");
 	const { path: sandboxRoot, cleanup: cleanupSandbox } = createTempDir("kanban-auto-resume-");
@@ -138,7 +143,7 @@ async function withWorkspaceState(
 		initGitRepository(workspacePath);
 		const initial = await loadWorkspaceState(workspacePath);
 		await saveWorkspaceState(workspacePath, {
-			board: createBoard(taskIds),
+			board: createBoard(taskIds, columnId),
 			sessions: {},
 			expectedRevision: initial.revision,
 		});
@@ -188,7 +193,7 @@ describe("runStartupAutoResume", () => {
 			expect(started).toBe(0);
 			expect(startTaskSession).not.toHaveBeenCalled();
 			const state = await loadWorkspaceState(workspacePath);
-			expect(state.board.columns.find((column) => column.id === "trash")?.cards).toHaveLength(1);
+			expect(state.board.columns.find((column) => column.id === "review")?.cards).toHaveLength(1);
 		});
 	});
 
@@ -209,11 +214,11 @@ describe("runStartupAutoResume", () => {
 			expect(startTaskSession).not.toHaveBeenCalled();
 			expect(warn).toHaveBeenCalledWith(expect.stringContaining("not available on PATH"));
 			const state = await loadWorkspaceState(workspacePath);
-			expect(state.board.columns.find((column) => column.id === "trash")?.cards).toHaveLength(1);
+			expect(state.board.columns.find((column) => column.id === "review")?.cards).toHaveLength(1);
 		});
 	});
 
-	it("resumes a bounded number of interrupted tasks and moves them to review", async () => {
+	it("resumes a bounded number of interrupted tasks in the column they stayed in", async () => {
 		const taskIds = Array.from({ length: MAX_AUTO_RESUME_TASKS_PER_STARTUP + 2 }, (_, index) => `task-${index + 1}`);
 		await withWorkspaceState(taskIds, async ({ workspacePath, candidates }) => {
 			const startTaskSession = vi.fn(async (_scope, request: RuntimeTaskSessionStartRequest) => ({
@@ -239,12 +244,42 @@ describe("runStartupAutoResume", () => {
 				expect.objectContaining({ resumeFromTrash: true, prompt: "", agentId: "claude" }),
 			);
 			const state = await loadWorkspaceState(workspacePath);
-			expect(state.board.columns.find((column) => column.id === "review")?.cards).toHaveLength(
-				MAX_AUTO_RESUME_TASKS_PER_STARTUP,
-			);
-			expect(state.board.columns.find((column) => column.id === "trash")?.cards).toHaveLength(2);
+			// Resuming is in place: the cards were already in review and stay there.
+			expect(state.board.columns.find((column) => column.id === "review")?.cards).toHaveLength(taskIds.length);
+			expect(state.board.columns.find((column) => column.id === "trash")?.cards).toHaveLength(0);
 		});
 	});
+	it("moves a legacy interrupted Done card back to review before resuming it", async () => {
+		await withWorkspaceState(
+			["legacy-done"],
+			async ({ workspacePath, candidates }) => {
+				const startTaskSession = vi.fn(async (_scope, request: RuntimeTaskSessionStartRequest) => ({
+					ok: true as const,
+					summary: {
+						...createInterruptedSummary(request.taskId, "claude"),
+						state: "awaiting_review" as const,
+						reviewReason: "attention" as const,
+					},
+				}));
+				const started = await runStartupAutoResume({
+					listReconciledSessions: () => candidates,
+					loadScopedRuntimeConfig: async () => createRuntimeConfig(),
+					getScopedClineTaskSessionService: async () => createClineService(true),
+					startTaskSession,
+					warn: () => {},
+				});
+
+				expect(started).toBe(1);
+				const state = await loadWorkspaceState(workspacePath);
+				expect(state.board.columns.find((column) => column.id === "review")?.cards.map((card) => card.id)).toEqual([
+					"legacy-done",
+				]);
+				expect(state.board.columns.find((column) => column.id === "trash")?.cards).toEqual([]);
+			},
+			"trash",
+		);
+	});
+
 	it("skips home-agent sessions and reports the skip", async () => {
 		await withWorkspaceState(["__home_agent__:workspace:claude"], async ({ candidates }) => {
 			const startTaskSession = vi.fn();

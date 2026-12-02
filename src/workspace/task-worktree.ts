@@ -638,6 +638,25 @@ export async function resolveTaskCwd(options: {
 	throw new Error(`Task worktree not found for task "${options.taskId}".`);
 }
 
+/**
+ * Presence of a task worktree without touching git.
+ *
+ * Startup reconciliation only needs to know whether the interrupted task's
+ * worktree survived, so this stays a single path resolution plus a stat: no
+ * `loadWorkspaceContext`, no `git rev-parse`, no lock. Reconciliation runs on
+ * the runtime's startup path.
+ */
+export async function getTaskWorktreePresence(options: {
+	repoPath: string;
+	taskId: string;
+}): Promise<{ path: string; exists: boolean }> {
+	const worktreePath = getTaskWorktreePath(options.repoPath, normalizeTaskIdForWorktreePath(options.taskId));
+	return {
+		path: worktreePath,
+		exists: await pathExists(worktreePath),
+	};
+}
+
 export async function getTaskWorkspacePathInfo(options: {
 	cwd: string;
 	taskId: string;

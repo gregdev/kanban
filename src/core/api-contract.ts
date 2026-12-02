@@ -275,6 +275,34 @@ export const runtimeTaskSessionReviewReasonSchema = z
 	.nullable();
 export type RuntimeTaskSessionReviewReason = z.infer<typeof runtimeTaskSessionReviewReasonSchema>;
 
+/**
+ * Who ended the session that was active when the runtime stopped owning it.
+ *
+ * `runtime_restart` is startup reconciliation: the previous runtime process is
+ * gone (crash, hard kill, power loss, WSL/VM restart). `runtime_shutdown` is the
+ * graceful shutdown path, which can also fire while an agent turn is mid-flight.
+ */
+export const runtimeTaskSessionInterruptionCauseSchema = z.enum(["runtime_restart", "runtime_shutdown"]);
+export type RuntimeTaskSessionInterruptionCause = z.infer<typeof runtimeTaskSessionInterruptionCauseSchema>;
+
+/**
+ * Provenance for a session that was interrupted by the runtime going away.
+ *
+ * Interruption is not completion: the card stays in the column it was in, and
+ * the worktree is deliberately kept because in-flight work may be its only
+ * copy. This record is what the UI badges and the startup log line reads.
+ */
+export const runtimeTaskSessionInterruptionSchema = z.object({
+	/** Epoch ms when the runtime noticed the session had no live owner. */
+	interruptedAt: z.number(),
+	cause: runtimeTaskSessionInterruptionCauseSchema,
+	/** State the session was persisted in before reconciliation. */
+	previousState: runtimeTaskSessionStateSchema,
+	/** True when the task worktree was left on disk for the user to recover. */
+	worktreeRetained: z.boolean(),
+});
+export type RuntimeTaskSessionInterruption = z.infer<typeof runtimeTaskSessionInterruptionSchema>;
+
 export const runtimeTaskHookActivitySchema = z.object({
 	activityText: z.string().nullable().default(null),
 	toolName: z.string().nullable().default(null),
@@ -311,6 +339,11 @@ export const runtimeTaskSessionSummarySchema = z.object({
 	warningMessage: z.string().nullable().optional(),
 	latestTurnCheckpoint: runtimeTaskTurnCheckpointSchema.nullable().optional(),
 	previousTurnCheckpoint: runtimeTaskTurnCheckpointSchema.nullable().optional(),
+	/**
+	 * Present only when the runtime went away while this session was active.
+	 * Older persisted summaries do not carry it, so it stays optional.
+	 */
+	interruption: runtimeTaskSessionInterruptionSchema.nullable().optional(),
 });
 export type RuntimeTaskSessionSummary = z.infer<typeof runtimeTaskSessionSummarySchema>;
 
@@ -434,6 +467,13 @@ export const runtimeStateStreamTaskReadyForReviewMessageSchema = z.object({
 	workspaceId: z.string(),
 	taskId: z.string(),
 	triggeredAt: z.number(),
+	/**
+	 * Why the card needs attention. `review` is the historical "agent finished a
+	 * turn" notification; `interrupted` reuses the same channel for a session the
+	 * runtime left behind so the user is not left guessing. Defaults to `review`
+	 * so older senders keep their meaning.
+	 */
+	reason: z.enum(["review", "interrupted"]).default("review"),
 });
 export type RuntimeStateStreamTaskReadyForReviewMessage = z.infer<
 	typeof runtimeStateStreamTaskReadyForReviewMessageSchema

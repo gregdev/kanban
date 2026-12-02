@@ -804,7 +804,7 @@ describe("CardDetailView", () => {
 					onCardSelect={() => {}}
 					onTaskDragEnd={() => {}}
 					onMoveToTrash={() => {}}
-					onRestoreTaskFromTrash={() => {}}
+					onResumeTaskSession={() => {}}
 					bottomTerminalOpen={false}
 					bottomTerminalTaskId={null}
 					bottomTerminalSummary={null}

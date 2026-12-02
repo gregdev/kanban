@@ -29,7 +29,7 @@ function ColumnSection({
 	onCommitTask,
 	onOpenPrTask,
 	onMoveToTrashTask,
-	onRestoreFromTrashTask,
+	onResumeTaskSession,
 	commitTaskLoadingById,
 	openPrTaskLoadingById,
 	moveToTrashLoadingById,
@@ -53,7 +53,7 @@ function ColumnSection({
 	onCommitTask?: (taskId: string) => void;
 	onOpenPrTask?: (taskId: string) => void;
 	onMoveToTrashTask?: (taskId: string) => void;
-	onRestoreFromTrashTask?: (taskId: string) => void;
+	onResumeTaskSession?: (taskId: string) => void;
 	commitTaskLoadingById?: Record<string, boolean>;
 	openPrTaskLoadingById?: Record<string, boolean>;
 	moveToTrashLoadingById?: Record<string, boolean>;
@@ -199,7 +199,7 @@ function ColumnSection({
 												selected={card.id === selectedCardId}
 												onStart={onStartTask}
 												onMoveToTrash={onMoveToTrashTask}
-												onRestoreFromTrash={onRestoreFromTrashTask}
+												onResumeSession={onResumeTaskSession}
 												onCommit={onCommitTask}
 												onOpenPr={onOpenPrTask}
 												isCommitLoading={commitTaskLoadingById?.[card.id] ?? false}
@@ -252,7 +252,7 @@ export function ColumnContextPanel({
 	onCommitTask,
 	onOpenPrTask,
 	onMoveToTrashTask,
-	onRestoreFromTrashTask,
+	onResumeTaskSession,
 	commitTaskLoadingById,
 	openPrTaskLoadingById,
 	moveToTrashLoadingById,
@@ -274,7 +274,7 @@ export function ColumnContextPanel({
 	onCommitTask?: (taskId: string) => void;
 	onOpenPrTask?: (taskId: string) => void;
 	onMoveToTrashTask?: (taskId: string) => void;
-	onRestoreFromTrashTask?: (taskId: string) => void;
+	onResumeTaskSession?: (taskId: string) => void;
 	commitTaskLoadingById?: Record<string, boolean>;
 	openPrTaskLoadingById?: Record<string, boolean>;
 	moveToTrashLoadingById?: Record<string, boolean>;
@@ -363,7 +363,7 @@ export function ColumnContextPanel({
 							onCommitTask={column.id === "review" ? onCommitTask : undefined}
 							onOpenPrTask={column.id === "review" ? onOpenPrTask : undefined}
 							onMoveToTrashTask={column.id === "trash" ? undefined : onMoveToTrashTask}
-							onRestoreFromTrashTask={column.id === "trash" ? onRestoreFromTrashTask : undefined}
+							onResumeTaskSession={onResumeTaskSession}
 							commitTaskLoadingById={column.id === "review" ? commitTaskLoadingById : undefined}
 							openPrTaskLoadingById={column.id === "review" ? openPrTaskLoadingById : undefined}
 							moveToTrashLoadingById={column.id === "trash" ? undefined : moveToTrashLoadingById}

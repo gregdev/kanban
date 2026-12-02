@@ -30,6 +30,7 @@ import {
 	formatClineSelectedModelButtonText,
 	resolveClineModelDisplayName,
 } from "@/components/detail-panels/cline-model-picker-options";
+import { InterruptedSessionBadge } from "@/components/interrupted-session-badge";
 import { NeedsInputBadge } from "@/components/needs-input-badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/components/ui/cn";
@@ -241,7 +242,7 @@ export function BoardCard({
 	onClick,
 	onStart,
 	onMoveToTrash,
-	onRestoreFromTrash,
+	onResumeSession,
 	onSaveTitle,
 	onCommit,
 	onOpenPr,
@@ -269,7 +270,7 @@ export function BoardCard({
 	onClick?: () => void;
 	onStart?: (taskId: string) => void;
 	onMoveToTrash?: (taskId: string) => void;
-	onRestoreFromTrash?: (taskId: string) => void;
+	onResumeSession?: (taskId: string) => void;
 	onSaveTitle?: (taskId: string, title: string) => void;
 	onCommit?: (taskId: string) => void;
 	onOpenPr?: (taskId: string) => void;
@@ -318,6 +319,9 @@ export function BoardCard({
 	const sessionActivity = rawSessionActivity ?? lastSessionActivityRef.current;
 	const needsInput = columnId === "review" && isTaskAwaitingUserInput(sessionSummary);
 	const needsInputPrompt = needsInput ? getTaskUserAttentionPrompt(sessionSummary) : null;
+	// Interruption is not completion: the card keeps living where it was, so the
+	// resume affordance belongs on the card instead of only in Done.
+	const isInterruptedSession = !isTrashCard && sessionSummary?.state === "interrupted";
 	const displayTitle = useMemo(() => getTaskDisplayTitle(card), [card]);
 	const displayDescription = useMemo(
 		() => getTaskPromptDescription(card.prompt, displayTitle),
@@ -436,6 +440,11 @@ export function BoardCard({
 			if (sessionSummary?.state === "failed") {
 				return <AlertCircle size={12} className="text-status-red" />;
 			}
+			// An interrupted session is not working on anything; the badge below
+			// carries the state, and a spinner here would claim it is still running.
+			if (sessionSummary?.state === "interrupted") {
+				return null;
+			}
 			return <Spinner size={12} />;
 		}
 		return null;
@@ -503,23 +512,19 @@ export function BoardCard({
 	// Single source of truth for the card's actions: the same sections feed the
 	// right-click menu and the overflow dropdown.
 	const cardActionSections = useMemo<MenuSectionSpec[]>(() => {
+		const resumeSessionItem: MenuItemSpec | null = onResumeSession
+			? {
+					id: "resume",
+					// A Done card's worktree is gone, so restoring it starts a new one.
+					// An interrupted card usually still has its worktree, so resuming
+					// continues in place and the work stays where the agent left it.
+					label: isTrashCard ? "Restore session in new worktree" : "Resume interrupted session",
+					icon: RotateCcw,
+					onSelect: () => onResumeSession(card.id),
+				}
+			: null;
 		if (isTrashCard) {
-			if (!onRestoreFromTrash) {
-				return [];
-			}
-			return [
-				{
-					id: "restore",
-					items: [
-						{
-							id: "restore",
-							label: "Restore session in new worktree",
-							icon: RotateCcw,
-							onSelect: () => onRestoreFromTrash(card.id),
-						},
-					],
-				},
-			];
+			return resumeSessionItem ? [{ id: "restore", items: [resumeSessionItem] }] : [];
 		}
 
 		const sections: MenuSectionSpec[] = [];
@@ -616,6 +621,12 @@ export function BoardCard({
 			});
 		}
 
+		// An interrupted card is not finished, so its resume entry must be
+		// reachable from the card itself - not only from the detail view.
+		if (isInterruptedSession && resumeSessionItem) {
+			sections.push({ id: "recover", items: [resumeSessionItem] });
+		}
+
 		return sections;
 	}, [
 		canBeginDependencyLink,
@@ -624,6 +635,7 @@ export function BoardCard({
 		card.title,
 		columnId,
 		isAnyGitActionLoading,
+		isInterruptedSession,
 		isMoveToTrashLoading,
 		isTrashCard,
 		onBeginDependencyLink,
@@ -632,7 +644,7 @@ export function BoardCard({
 		onCommit,
 		onMoveToTrash,
 		onOpenPr,
-		onRestoreFromTrash,
+		onResumeSession,
 		onSaveTitle,
 		onStart,
 		showReviewGitActions,
@@ -761,6 +773,33 @@ export function BoardCard({
 											onStart?.(card.id);
 										}}
 									/>
+								) : isTrashCard || isInterruptedSession ? (
+									<Tooltip
+										side="bottom"
+										content={
+											isTrashCard ? (
+												<>
+													Restore session
+													<br />
+													in new worktree
+												</>
+											) : (
+												"Resume the interrupted session"
+											)
+										}
+									>
+										<Button
+											icon={<RotateCcw size={12} />}
+											variant="ghost"
+											size="sm"
+											aria-label={isTrashCard ? "Restore task from done" : "Resume interrupted task"}
+											onMouseDown={stopEvent}
+											onClick={(event) => {
+												stopEvent(event);
+												onResumeSession?.(card.id);
+											}}
+										/>
+									</Tooltip>
 								) : columnId === "review" ? (
 									<Button
 										icon={isMoveToTrashLoading ? <Spinner size={13} /> : <Trash2 size={13} />}
@@ -774,35 +813,17 @@ export function BoardCard({
 											onMoveToTrash?.(card.id);
 										}}
 									/>
-								) : columnId === "trash" ? (
-									<Tooltip
-										side="bottom"
-										content={
-											<>
-												Restore session
-												<br />
-												in new worktree
-											</>
-										}
-									>
-										<Button
-											icon={<RotateCcw size={12} />}
-											variant="ghost"
-											size="sm"
-											aria-label="Restore task from done"
-											onMouseDown={stopEvent}
-											onClick={(event) => {
-												stopEvent(event);
-												onRestoreFromTrash?.(card.id);
-											}}
-										/>
-									</Tooltip>
 								) : null}
 								<BoardCardOverflowMenu sections={cardActionSections} />
 							</div>
 							{needsInput ? (
 								<div className="mt-1.5">
 									<NeedsInputBadge hint={needsInputPrompt} />
+								</div>
+							) : null}
+							{isInterruptedSession ? (
+								<div className="mt-1.5">
+									<InterruptedSessionBadge interruption={sessionSummary?.interruption} />
 								</div>
 							) : null}
 							{nextUpTasks && nextUpTasks.length > 0 ? (

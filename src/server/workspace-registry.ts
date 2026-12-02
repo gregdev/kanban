@@ -16,8 +16,12 @@ import {
 	removeWorkspaceIndexEntry,
 	removeWorkspaceStateFiles,
 } from "../state/workspace-state";
+import { describeInterruptedTaskForLog } from "../core/task-interruption";
 import { TerminalSessionManager } from "../terminal/session-manager";
-import { reconcileStartupWorkspaceSessions } from "./startup-session-reconciler";
+import {
+	reconcileStartupWorkspaceSessions,
+	type ReconcileStartupWorkspaceSessionsResult,
+} from "./startup-session-reconciler";
 
 export interface WorkspaceRegistryScope {
 	workspaceId: string;
@@ -31,6 +35,8 @@ export interface CreateWorkspaceRegistryDependencies {
 	hasGitRepository: (path: string) => boolean;
 	pathIsDirectory: (path: string) => Promise<boolean>;
 	onTerminalManagerReady?: (workspaceId: string, manager: TerminalSessionManager) => void;
+	/** Informational line, e.g. one per task interrupted by a runtime restart. */
+	log?: (message: string) => void;
 	warn?: (message: string) => void;
 }
 
@@ -165,14 +171,58 @@ function applyLiveSessionStateToProjectTaskCounts(
 		if (summary.state === "awaiting_review" && columnId === "in_progress") {
 			next.in_progress = Math.max(0, next.in_progress - 1);
 			next.review += 1;
-			continue;
 		}
-		if (summary.state === "interrupted" && columnId !== "trash") {
-			next[columnId] = Math.max(0, next[columnId] - 1);
-			next.trash += 1;
-		}
+		// An interrupted session keeps its card in the column it was in: the
+		// runtime going away is not completion, so it must not inflate Done.
+		// Auto-review completion is the only reconciler that moves cards to Done.
 	}
 	return next;
+}
+
+const BOARD_COLUMN_LABEL: Record<RuntimeBoardColumnId, string> = {
+	backlog: "Backlog",
+	in_progress: "In Progress",
+	review: "Review",
+	trash: "Done",
+};
+
+function resolveBoardColumnLabel(board: RuntimeBoardData, taskId: string): string {
+	for (const column of board.columns) {
+		if (column.cards.some((card) => card.id === taskId)) {
+			return BOARD_COLUMN_LABEL[column.id] ?? column.title;
+		}
+	}
+	return "its column";
+}
+
+/**
+ * One log line per task interrupted by startup reconciliation.
+ *
+ * The board is no longer rewritten, so this line is the only server-side signal
+ * that a restart interrupted work; without it the cards would just look stale.
+ */
+function logReconciledStartupSessions(input: {
+	board: RuntimeBoardData;
+	result: ReconcileStartupWorkspaceSessionsResult;
+	log: (message: string) => void;
+}): void {
+	const worktreeByTaskId = new Map(input.result.reconciledWorktrees.map((entry) => [entry.taskId, entry]));
+	for (const summary of input.result.reconciledSummaries) {
+		const interruption = summary.interruption;
+		if (!interruption) {
+			continue;
+		}
+		const worktree = worktreeByTaskId.get(summary.taskId) ?? null;
+		input.log(
+			describeInterruptedTaskForLog({
+				taskId: summary.taskId,
+				agentId: summary.agentId,
+				interruption,
+				worktree,
+				columnLabel: resolveBoardColumnLabel(input.board, summary.taskId),
+			}),
+		);
+	}
 }
 
 function toProjectSummary(project: {
@@ -262,6 +312,11 @@ export async function createWorkspaceRegistry(deps: CreateWorkspaceRegistryDepen
 				});
 				if (reconciled.reconciledSummaries.length > 0) {
 					startupReconciledSessionsByWorkspaceId.set(workspaceId, reconciled.reconciledSummaries);
+					logReconciledStartupSessions({
+						board: existingWorkspace.board,
+						result: reconciled,
+						log: deps.log ?? deps.warn ?? (() => {}),
+					});
 				}
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);

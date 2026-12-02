@@ -22,6 +22,7 @@ export default defineConfig({
 			"@runtime-task-attention": resolve(__dirname, "../src/core/task-attention.ts"),
 			"@runtime-task-defaults": resolve(__dirname, "../src/core/task-defaults.ts"),
 			"@runtime-task-id": resolve(__dirname, "../src/core/task-id.ts"),
+			"@runtime-task-interruption": resolve(__dirname, "../src/core/task-interruption.ts"),
 			"@runtime-task-title": resolve(__dirname, "../src/core/task-title.ts"),
 			"@runtime-task-worktree-path": resolve(__dirname, "../src/workspace/task-worktree-path.ts"),
 			"@runtime-task-state": resolve(__dirname, "../src/core/task-board-mutations.ts"),

@@ -15,6 +15,7 @@ import {
 	markTabHidden,
 	markTabVisible,
 } from "@/utils/tab-visibility-presence";
+import { describeInterruptedSessionBriefly } from "@/utils/session-interruption";
 import { truncateTaskPromptLabel } from "@/utils/task-prompt";
 
 interface UseReviewReadyNotificationsOptions {
@@ -45,9 +46,29 @@ function resolveReviewReadyNotificationBody(
 	taskId: string,
 	taskTitle: string,
 	taskSessions: Record<string, RuntimeTaskSessionSummary>,
+	reason: RuntimeStateStreamTaskReadyForReviewMessage["reason"],
 ): string {
-	const finalMessage = taskSessions[taskId]?.latestHookActivity?.finalMessage?.trim();
+	const summary = taskSessions[taskId];
+	// An interrupted task has no useful final message; say what happened instead.
+	if (reason === "interrupted") {
+		return summary?.interruption
+			? describeInterruptedSessionBriefly(summary.interruption)
+			: "The agent session was interrupted before it finished.";
+	}
+	const finalMessage = summary?.latestHookActivity?.finalMessage?.trim();
 	return finalMessage || taskTitle;
+}
+
+function resolveNotificationTitle(
+	workspaceTitle: string | null,
+	reason: RuntimeStateStreamTaskReadyForReviewMessage["reason"],
+): string {
+	const subject = reason === "interrupted" ? "task interrupted" : "ready for review";
+	return workspaceTitle
+		? `${workspaceTitle} ${subject}`
+		: reason === "interrupted"
+			? "Task interrupted"
+			: "Ready for review";
 }
 
 function showReadyForReviewNotification(taskId: string, notificationTitle: string, notificationBody: string): void {
@@ -186,9 +207,10 @@ export function useReviewReadyNotifications({
 			latestTaskReadyForReview.taskId,
 			taskTitle,
 			taskSessions,
+			latestTaskReadyForReview.reason,
 		);
 		setPendingReviewReadyNotificationCount((current) => current + 1);
-		const notificationTitle = workspaceTitle ? `${workspaceTitle} ready for review` : "Ready for review";
+		const notificationTitle = resolveNotificationTitle(workspaceTitle, latestTaskReadyForReview.reason);
 		showReadyForReviewNotification(latestTaskReadyForReview.taskId, notificationTitle, notificationBody);
 	}, [
 		activeWorkspaceId,

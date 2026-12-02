@@ -11,6 +11,7 @@ import type { RuntimeTaskSessionSummary } from "@/runtime/types";
 import { useTaskWorkspaceSnapshotValue } from "@/stores/workspace-metadata-store";
 import { usePersistentTerminalSession } from "@/terminal/use-persistent-terminal-session";
 import { isMacPlatform } from "@/utils/platform";
+import { describeInterruptedSession } from "@/utils/session-interruption";
 
 interface AgentTerminalSessionControls {
 	clearTerminal: () => void;
@@ -34,6 +35,8 @@ export interface AgentTerminalPanelProps {
 	taskColumnId?: string;
 	onMoveToTrash?: () => void;
 	isMoveToTrashLoading?: boolean;
+	/** Resumes a session the runtime interrupted, in its retained worktree. */
+	onResumeSession?: () => void;
 	onCancelAutomaticAction?: () => void;
 	cancelAutomaticActionLabel?: string | null;
 	showMoveToTrash?: boolean;
@@ -154,6 +157,7 @@ function AgentTerminalPanelLayout({
 	taskColumnId = "in_progress",
 	onMoveToTrash,
 	isMoveToTrashLoading = false,
+	onResumeSession,
 	onCancelAutomaticAction,
 	cancelAutomaticActionLabel,
 	showMoveToTrash,
@@ -318,6 +322,16 @@ function AgentTerminalPanelLayout({
 			) : lastError ? (
 				<div className="flex gap-2 rounded-none border-t border-status-red/30 bg-status-red/10 p-3 text-[13px] text-status-red">
 					{lastError}
+				</div>
+			) : null}
+			{summary?.state === "interrupted" ? (
+				<div className="m-3 flex flex-col gap-2 rounded-md border border-status-red/30 bg-status-red/10 p-3 text-[13px] text-status-red">
+					<span>{describeInterruptedSession(summary.interruption)}</span>
+					{onResumeSession ? (
+						<Button variant="default" fill onClick={onResumeSession}>
+							Resume interrupted session
+						</Button>
+					) : null}
 				</div>
 			) : null}
 			{showMoveToTrash && onMoveToTrash ? (

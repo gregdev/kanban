@@ -106,12 +106,14 @@ describe("startup session reconciliation integration", () => {
 				expectedRevision: initial.revision,
 			});
 
+			const logLines: string[] = [];
 			const registry = await createWorkspaceRegistry({
 				cwd: projectPath,
 				loadGlobalRuntimeConfig,
 				loadRuntimeConfig,
 				hasGitRepository,
 				pathIsDirectory,
+				log: (message) => logLines.push(message),
 				warn: () => {},
 			});
 
@@ -125,21 +127,32 @@ describe("startup session reconciliation integration", () => {
 			expect(persisted.sessions["terminal-running"]?.state).toBe("interrupted");
 			expect(persisted.sessions["terminal-running"]?.reviewReason).toBe("interrupted");
 			expect(persisted.sessions["terminal-running"]?.pid).toBeNull();
+			expect(persisted.sessions["terminal-running"]?.interruption?.cause).toBe("runtime_restart");
+			expect(persisted.sessions["terminal-running"]?.interruption?.worktreeRetained).toBe(false);
 			expect(persisted.sessions["cline-running"]?.state).toBe("interrupted");
 			expect(persisted.sessions["cline-running"]?.reviewReason).toBe("interrupted");
 			expect(persisted.sessions["cline-running"]?.pid).toBeNull();
+			expect(persisted.sessions["cline-running"]?.interruption?.cause).toBe("runtime_restart");
 
+			// Interruption is not completion: both cards stay where the user left them,
+			// so nothing moves to Done and nothing triggers the Done cleanup.
 			const inProgress = persisted.board.columns.find((column) => column.id === "in_progress")?.cards ?? [];
 			const trash = persisted.board.columns.find((column) => column.id === "trash")?.cards ?? [];
-			expect(inProgress).toEqual([]);
-			expect(trash.map((card) => card.id).sort()).toEqual(["cline-running", "terminal-running"]);
+			expect(inProgress.map((card) => card.id).sort()).toEqual(["cline-running", "terminal-running"]);
+			expect(trash).toEqual([]);
 
 			const counts = await registry.summarizeProjectTaskCounts(workspaceId, projectPath);
-			expect(counts.in_progress).toBe(0);
-			expect(counts.trash).toBe(2);
+			expect(counts.in_progress).toBe(2);
+			expect(counts.trash).toBe(0);
 
 			const reconciled = registry.getStartupReconciledSessions(workspaceId);
 			expect(reconciled.map((summary) => summary.taskId).sort()).toEqual(["cline-running", "terminal-running"]);
+
+			// Interruption must be visible in the runtime log, not only on the board.
+			expect(logLines).toHaveLength(2);
+			expect(logLines.some((line) => line.includes('Interrupted task "terminal-running"'))).toBe(true);
+			expect(logLines.some((line) => line.includes('Interrupted task "cline-running"'))).toBe(true);
+			expect(logLines.every((line) => line.includes("The card stays where it was"))).toBe(true);
 
 			registry.disposeWorkspace(workspaceId, { stopTerminalSessions: false });
 		} finally {

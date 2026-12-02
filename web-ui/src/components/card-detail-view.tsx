@@ -346,7 +346,7 @@ export function CardDetailView({
 	onAgentCommitTask,
 	onAgentOpenPrTask,
 	onMoveCardToTrash,
-	onRestoreTaskFromTrash,
+	onResumeTaskSession,
 	onCancelAutomaticTaskAction,
 	commitTaskLoadingById,
 	openPrTaskLoadingById,
@@ -405,7 +405,7 @@ export function CardDetailView({
 	onAgentCommitTask?: (taskId: string) => void;
 	onAgentOpenPrTask?: (taskId: string) => void;
 	onMoveCardToTrash?: (taskId: string) => void;
-	onRestoreTaskFromTrash?: (taskId: string) => void;
+	onResumeTaskSession?: (taskId: string) => void;
 	onCancelAutomaticTaskAction?: (taskId: string) => void;
 	commitTaskLoadingById?: Record<string, boolean>;
 	openPrTaskLoadingById?: Record<string, boolean>;
@@ -690,7 +690,7 @@ export function CardDetailView({
 	) : isCompletedTask ? (
 		<CompletedTaskSessionPanel
 			summary={sessionSummary}
-			onRestore={onRestoreTaskFromTrash ? () => onRestoreTaskFromTrash(selection.card.id) : undefined}
+			onRestore={onResumeTaskSession ? () => onResumeTaskSession(selection.card.id) : undefined}
 		/>
 	) : (
 		<AgentTerminalPanel
@@ -708,6 +708,7 @@ export function CardDetailView({
 			showMoveToTrash={showMoveToTrashActions}
 			onMoveToTrash={onMoveToTrash}
 			isMoveToTrashLoading={isMoveToTrashLoading}
+			onResumeSession={onResumeTaskSession ? () => onResumeTaskSession(selection.card.id) : undefined}
 			onCancelAutomaticAction={
 				selection.card.autoReviewEnabled === true && onCancelAutomaticTaskAction
 					? () => onCancelAutomaticTaskAction(selection.card.id)
@@ -846,7 +847,7 @@ export function CardDetailView({
 							onCommitTask={onCommitTask}
 							onOpenPrTask={onOpenPrTask}
 							onMoveToTrashTask={onMoveCardToTrash}
-							onRestoreFromTrashTask={onRestoreTaskFromTrash}
+							onResumeTaskSession={onResumeTaskSession}
 							commitTaskLoadingById={commitTaskLoadingById}
 							openPrTaskLoadingById={openPrTaskLoadingById}
 							moveToTrashLoadingById={moveToTrashLoadingById}

@@ -492,6 +492,9 @@ async function startServer(): Promise<{
 			runtimeStateHub?.trackTerminalManager(workspaceId, manager);
 			autoReviewReconciler?.trackWorkspace(workspaceId);
 		},
+		log: (message) => {
+			console.log(`[kanban] ${message}`);
+		},
 		warn: (message) => {
 			console.warn(`[kanban] ${message}`);
 		},
@@ -621,6 +624,9 @@ async function startServer(): Promise<{
 		autoReviewReconciler?.close();
 		await shutdownRuntimeServer({
 			workspaceRegistry,
+			log: (message) => {
+				console.log(`[kanban] ${message}`);
+			},
 			warn: (message) => {
 				console.warn(`[kanban] ${message}`);
 			},

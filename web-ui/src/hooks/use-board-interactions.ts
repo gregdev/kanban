@@ -20,7 +20,6 @@ import { clearTaskWorkspaceInfo, setTaskWorkspaceInfo } from "@/stores/workspace
 import type { SendTerminalInputOptions } from "@/terminal/terminal-input";
 import type { BoardCard, BoardColumnId, BoardData } from "@/types";
 import { resolveTaskAutoReviewMode } from "@/types";
-import { getNextDetailTaskIdAfterTrashMove } from "@/utils/detail-view-task-order";
 import {
 	getBrowserNotificationPermission,
 	hasPromptedForBrowserNotificationPermission,
@@ -82,7 +81,7 @@ export interface UseBoardInteractionsResult {
 	handleCardSelect: (taskId: string) => void;
 	handleMoveToTrash: () => void;
 	handleMoveCardToTrash: (taskId: string) => void;
-	handleRestoreTaskFromTrash: (taskId: string) => void;
+	handleResumeTaskSession: (taskId: string) => void;
 	handleCancelAutomaticTaskAction: (taskId: string) => void;
 	handleOpenClearTrash: () => void;
 	handleConfirmClearTrash: () => void;
@@ -430,7 +429,6 @@ export function useBoardInteractions({
 		setBoard((currentBoard) => {
 			let nextBoard = currentBoard;
 			const previousSessions = previousSessionsRef.current;
-			const blockedInterruptedTaskIds = new Set<string>();
 			for (const summary of Object.values(sessions)) {
 				const previous = previousSessions[summary.taskId];
 				if (previous && previous.updatedAt > summary.updatedAt) {
@@ -461,47 +459,16 @@ export function useBoardInteractions({
 					}
 					continue;
 				}
-				if (
-					summary.state === "interrupted" &&
-					previous?.state !== "interrupted" &&
-					columnId &&
-					columnId !== "trash"
-				) {
-					const nextTaskId = getNextDetailTaskIdAfterTrashMove(nextBoard, summary.taskId);
-					const programmaticMoveAttempt = tryProgrammaticCardMove(summary.taskId, columnId, "trash", {
-						skipTrashWorkflow: true,
-					});
-					if (programmaticMoveAttempt === "started" || programmaticMoveAttempt === "blocked") {
-						if (programmaticMoveAttempt === "blocked") {
-							blockedInterruptedTaskIds.add(summary.taskId);
-						}
-						setSelectedTaskId((currentSelectedTaskId) =>
-							currentSelectedTaskId === summary.taskId ? nextTaskId : currentSelectedTaskId,
-						);
-						continue;
-					}
-					const moved = moveTaskToColumn(nextBoard, summary.taskId, "trash", { insertAtTop: true });
-					if (moved.moved) {
-						setSelectedTaskId((currentSelectedTaskId) =>
-							currentSelectedTaskId === summary.taskId ? nextTaskId : currentSelectedTaskId,
-						);
-						nextBoard = moved.board;
-					}
-				}
+				// Interrupted sessions are deliberately NOT moved anywhere. The runtime
+				// going away is not completion: moving the card to Done used to run the
+				// Done cleanup and delete the worktree, which destroyed work that had
+				// never reached the base ref. The card stays in review/in_progress with
+				// an interruption badge, and the user resumes it from the card.
 			}
-			const nextPreviousSessions = { ...sessions };
-			for (const taskId of blockedInterruptedTaskIds) {
-				const previousSession = previousSessions[taskId];
-				if (previousSession) {
-					nextPreviousSessions[taskId] = previousSession;
-					continue;
-				}
-				delete nextPreviousSessions[taskId];
-			}
-			previousSessionsRef.current = nextPreviousSessions;
+			previousSessionsRef.current = { ...sessions };
 			return nextBoard;
 		});
-	}, [programmaticCardMoveCycle, sessions, setBoard, setSelectedTaskId, tryProgrammaticCardMove]);
+	}, [programmaticCardMoveCycle, sessions, setBoard, tryProgrammaticCardMove]);
 
 	const { confirmMoveTaskToTrash, handleCreateDependency, handleDeleteDependency, requestMoveTaskToTrash } =
 		useLinkedBacklogTaskActions({
@@ -517,12 +484,14 @@ export function useBoardInteractions({
 		setRequestMoveTaskToTrashHandler(requestMoveTaskToTrash);
 	}, [requestMoveTaskToTrash, setRequestMoveTaskToTrashHandler]);
 
-	const resumeTaskFromTrash = useCallback(
-		async (task: BoardCard, taskId: string, options?: { optimisticMoveApplied?: boolean }): Promise<void> => {
-			const ensured = await ensureTaskWorkspace(task);
-			if (!ensured.ok) {
-				notifyError(ensured.message ?? "Could not set up task workspace.");
-				if (!options?.optimisticMoveApplied) {
+	const resumeTaskSession = useCallback(
+		async (task: BoardCard, taskId: string, options?: { restoreFromTrash?: boolean }): Promise<void> => {
+			const restoreFromTrash = options?.restoreFromTrash ?? false;
+			// Only a restore moves the card optimistically (trash -> review), so it is
+			// the only case that needs a revert. An interrupted card is resumed where
+			// it already sits, which is the whole point of not trashing it.
+			const revertOptimisticRestore = () => {
+				if (!restoreFromTrash) {
 					return;
 				}
 				setBoard((currentBoard) => {
@@ -535,6 +504,11 @@ export function useBoardInteractions({
 					});
 					return reverted.moved ? reverted.board : currentBoard;
 				});
+			};
+			const ensured = await ensureTaskWorkspace(task);
+			if (!ensured.ok) {
+				notifyError(ensured.message ?? "Could not set up task workspace.");
+				revertOptimisticRestore();
 				return;
 			}
 			if (ensured.response?.warning) {
@@ -555,19 +529,7 @@ export function useBoardInteractions({
 			}
 
 			notifyError(resumed.message ?? "Could not resume task session.");
-			if (!options?.optimisticMoveApplied) {
-				return;
-			}
-			setBoard((currentBoard) => {
-				const currentColumnId = getTaskColumnId(currentBoard, taskId);
-				if (currentColumnId !== "review") {
-					return currentBoard;
-				}
-				const reverted = moveTaskToColumn(currentBoard, taskId, "trash", {
-					insertAtTop: true,
-				});
-				return reverted.moved ? reverted.board : currentBoard;
-			});
+			revertOptimisticRestore();
 		},
 		[ensureTaskWorkspace, setBoard, startTaskSession],
 	);
@@ -612,7 +574,7 @@ export function useBoardInteractions({
 				if (!movedSelection) {
 					return;
 				}
-				void resumeTaskFromTrash(movedSelection.card, moveEvent.taskId, { optimisticMoveApplied: true });
+				void resumeTaskSession(movedSelection.card, moveEvent.taskId, { restoreFromTrash: true });
 				return;
 			}
 
@@ -646,7 +608,7 @@ export function useBoardInteractions({
 			kickoffTaskInProgress,
 			maybeRequestNotificationPermissionForTaskStart,
 			requestMoveTaskToTrash,
-			resumeTaskFromTrash,
+			resumeTaskSession,
 			resolvePendingProgrammaticStartMove,
 			resolvePendingProgrammaticTrashMove,
 			setBoard,
@@ -761,15 +723,23 @@ export function useBoardInteractions({
 		[board, requestMoveTaskToTrashWithAnimation, setTaskMoveToTrashLoading],
 	);
 
-	const handleRestoreTaskFromTrash = useCallback(
+	const handleResumeTaskSession = useCallback(
 		(taskId: string) => {
-			const programmaticMoveAttempt = tryProgrammaticCardMove(taskId, "trash", "review");
-			if (programmaticMoveAttempt === "started" || programmaticMoveAttempt === "blocked") {
+			const selection = findCardSelection(board, taskId);
+			if (!selection) {
 				return;
 			}
 
-			const selection = findCardSelection(board, taskId);
-			if (!selection || selection.column.id !== "trash") {
+			if (selection.column.id !== "trash") {
+				// Interrupted cards stay in review/in_progress, so the session is
+				// resumed in place: no column move, and the retained worktree is
+				// reused instead of being replaced.
+				void resumeTaskSession(selection.card, taskId);
+				return;
+			}
+
+			const programmaticMoveAttempt = tryProgrammaticCardMove(taskId, "trash", "review");
+			if (programmaticMoveAttempt === "started" || programmaticMoveAttempt === "blocked") {
 				return;
 			}
 
@@ -782,9 +752,9 @@ export function useBoardInteractions({
 			if (!movedSelection) {
 				return;
 			}
-			void resumeTaskFromTrash(movedSelection.card, taskId, { optimisticMoveApplied: true });
+			void resumeTaskSession(movedSelection.card, taskId, { restoreFromTrash: true });
 		},
-		[board, resumeTaskFromTrash, setBoard, tryProgrammaticCardMove],
+		[board, resumeTaskSession, setBoard, tryProgrammaticCardMove],
 	);
 
 	const handleCancelAutomaticTaskAction = useCallback(
@@ -886,7 +856,7 @@ export function useBoardInteractions({
 		handleCardSelect,
 		handleMoveToTrash,
 		handleMoveCardToTrash,
-		handleRestoreTaskFromTrash,
+		handleResumeTaskSession,
 		handleCancelAutomaticTaskAction,
 		handleOpenClearTrash,
 		handleConfirmClearTrash,

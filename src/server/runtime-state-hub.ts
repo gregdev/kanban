@@ -57,7 +57,11 @@ export interface RuntimeStateHub {
 	broadcastRuntimeProjectsUpdated: (preferredCurrentProjectId: string | null) => Promise<void>;
 	broadcastClineMcpAuthStatusesUpdated: (statuses: RuntimeClineMcpServerAuthStatus[]) => void;
 	bumpClineSessionContextVersion: () => void;
-	broadcastTaskReadyForReview: (workspaceId: string, taskId: string) => void;
+	broadcastTaskReadyForReview: (
+		workspaceId: string,
+		taskId: string,
+		reason?: RuntimeStateStreamTaskReadyForReviewMessage["reason"],
+	) => void;
 	close: () => Promise<void>;
 }
 
@@ -401,19 +405,78 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 		}
 	};
 
-	const broadcastTaskReadyForReview = (workspaceId: string, taskId: string) => {
+	/**
+	 * One "this task needs your attention" frame per task.
+	 *
+	 * The same channel carries review-ready events and sessions the runtime
+	 * interrupted, so the browser needs no second notification mechanism.
+	 */
+	const sendTaskNeedsAttention = (
+		clients: Iterable<WebSocket>,
+		input: {
+			workspaceId: string;
+			taskId: string;
+			reason: RuntimeStateStreamTaskReadyForReviewMessage["reason"];
+			triggeredAt: number;
+		},
+	) => {
+		const payload: RuntimeStateStreamTaskReadyForReviewMessage = {
+			type: "task_ready_for_review",
+			workspaceId: input.workspaceId,
+			taskId: input.taskId,
+			triggeredAt: input.triggeredAt,
+			reason: input.reason,
+		};
+		for (const client of clients) {
+			sendRuntimeStateMessage(client, payload);
+		}
+	};
+
+	const broadcastTaskReadyForReview = (
+		workspaceId: string,
+		taskId: string,
+		reason: RuntimeStateStreamTaskReadyForReviewMessage["reason"] = "review",
+	) => {
 		const runtimeClients = runtimeStateClientsByWorkspaceId.get(workspaceId);
 		if (!runtimeClients || runtimeClients.size === 0) {
 			return;
 		}
-		const payload: RuntimeStateStreamTaskReadyForReviewMessage = {
-			type: "task_ready_for_review",
+		sendTaskNeedsAttention(runtimeClients, {
 			workspaceId,
 			taskId,
+			reason,
 			triggeredAt: Date.now(),
-		};
-		for (const client of runtimeClients) {
-			sendRuntimeStateMessage(client, payload);
+		});
+	};
+
+	/**
+	 * Replay interruption notices for a freshly connected client.
+	 *
+	 * Startup reconciliation cannot broadcast anything useful: there are no
+	 * clients yet, and a workspace may be reconciled while this very connection
+	 * is being set up. Sending the notices after registration (the same place the
+	 * Cline summary backfill happens) is what makes an interrupted card visible
+	 * even when the board itself is unchanged.
+	 */
+	const replayInterruptedTaskNotices = (
+		workspaceId: string,
+		client: WebSocket,
+		workspaceState: RuntimeStateStreamSnapshotMessage["workspaceState"],
+	) => {
+		const sessions = workspaceState?.sessions ?? {};
+		for (const summary of Object.values(sessions)) {
+			const interruption = summary.interruption;
+			if (summary.state !== "interrupted" || !interruption) {
+				continue;
+			}
+			sendTaskNeedsAttention([client], {
+				workspaceId,
+				taskId: summary.taskId,
+				reason: "interrupted",
+				// Stable per interruption so a reconnect does not re-notify the same
+				// page load twice.
+				triggeredAt: interruption.interruptedAt,
+			});
 		}
 	};
 
@@ -541,6 +604,7 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 							summaries: clineSummaries,
 						} satisfies RuntimeStateStreamTaskSessionsMessage);
 					}
+					replayInterruptedTaskNotices(monitorWorkspaceId, client, workspaceState);
 				}
 				if (workspace.removedRequestedWorkspacePath) {
 					sendRuntimeStateMessage(client, {

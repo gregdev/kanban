@@ -2,15 +2,35 @@
 //
 // A crash, hard kill, power loss, or WSL/VM restart leaves `running` session
 // summaries on disk even though no process survives. This module turns those
-// phantom sessions into the same `interrupted` shape the shutdown coordinator
-// writes, moves their cards to Done (the existing restore-from-trash affordance
-// resumes them), and persists the result so the board and `kanban task list`
-// agree before any browser connects.
+// phantom sessions into `interrupted` summaries and persists them so the board,
+// the CLI, and `kanban task list` agree before any browser connects.
+//
+// Interruption is NOT completion. The card stays in the column it was in, and
+// the task worktree is deliberately left on disk: a commit turn killed
+// mid-flight may hold the only copy of the work. Moving the card to Done used
+// to be considered safe because Done offers restore-from-trash, but that move
+// also ran the Done cleanup, which deleted the worktree - so a restart could
+// destroy work that never reached the base ref. Done is now reached only by the
+// user, or by the evidence-based completion rule in the auto-review reconciler.
+//
+// Every reconciled summary carries a `RuntimeTaskSessionInterruption` record:
+// when it happened, what ended it, and whether the worktree was retained. That
+// record is what the card badge, the tooltip, and the startup log line read.
 
-import type { RuntimeTaskSessionSummary, RuntimeWorkspaceStateResponse } from "../core/api-contract";
-import { getTaskColumnId, moveTaskToColumn, updateTaskDependencies } from "../core/task-board-mutations";
+import type { RuntimeTaskSessionInterruptionCause, RuntimeTaskSessionSummary } from "../core/api-contract";
+import { createTaskSessionInterruption } from "../core/task-interruption";
 import { mutateWorkspaceState } from "../state/workspace-state";
 import type { TerminalSessionManager } from "../terminal/session-manager";
+import { getTaskWorktreePresence } from "../workspace/task-worktree";
+
+/** Worktree retention for one reconciled task, reported to the caller to log. */
+export interface ReconciledTaskWorktree {
+	taskId: string;
+	/** Absolute path the task worktree would live at. */
+	path: string;
+	/** True when the worktree is still on disk (interrupted work is kept). */
+	retained: boolean;
+}
 
 export interface ReconcileStartupWorkspaceSessionsInput {
 	workspacePath: string;
@@ -21,30 +41,34 @@ export interface ReconcileStartupWorkspaceSessionsInput {
 	 * live owner is the Cline session service, not a PTY.
 	 */
 	persistedSessions: Record<string, RuntimeTaskSessionSummary>;
+	/**
+	 * Resolves the on-disk worktree for a task. Injected so tests can describe
+	 * retention without creating real worktrees.
+	 */
+	resolveTaskWorktree?: (input: { workspacePath: string; taskId: string }) => Promise<{
+		path: string;
+		exists: boolean;
+	}>;
+	now?: () => number;
 }
 
 export interface ReconcileStartupWorkspaceSessionsResult {
-	/** Summaries that were persisted as running/starting and are now interrupted. */
+	/** Summaries that were persisted as active (running) and are now interrupted. */
 	reconciledSummaries: RuntimeTaskSessionSummary[];
-	/** Whether the reconciled board/session state was written back to disk. */
+	/** Worktree retention per reconciled task, so callers can report it. */
+	reconciledWorktrees: ReconciledTaskWorktree[];
+	/** Whether the reconciled session state was written back to disk. */
 	persisted: boolean;
 }
 
-function moveReconciledCardsToTrash(
-	board: RuntimeWorkspaceStateResponse["board"],
-	summaries: RuntimeTaskSessionSummary[],
-): RuntimeWorkspaceStateResponse["board"] {
-	let nextBoard = board;
-	for (const summary of summaries) {
-		if (getTaskColumnId(nextBoard, summary.taskId) === "trash") {
-			continue;
-		}
-		const moved = moveTaskToColumn(nextBoard, summary.taskId, "trash");
-		if (moved.moved) {
-			nextBoard = moved.board;
-		}
-	}
-	return updateTaskDependencies(nextBoard);
+async function defaultResolveTaskWorktree(input: { workspacePath: string; taskId: string }): Promise<{
+	path: string;
+	exists: boolean;
+}> {
+	return await getTaskWorktreePresence({
+		repoPath: input.workspacePath,
+		taskId: input.taskId,
+	});
 }
 
 // Cline resumability is deliberately not decided here. Every persisted active
@@ -60,16 +84,54 @@ function reconcilePersistedClineSessions(
 		if (terminalReconciledTaskIds.has(taskId) || summary.state !== "running" || summary.agentId !== "cline") {
 			continue;
 		}
-		reconciled.push({
+		// Keep the persisted `running` state: the interrupt step needs it to
+		// record what the session was doing before the runtime died.
+		reconciled.push({ ...summary, taskId });
+	}
+	return reconciled;
+}
+
+async function markReconciledSummariesInterrupted(
+	input: ReconcileStartupWorkspaceSessionsInput,
+	candidates: RuntimeTaskSessionSummary[],
+	options: { cause: RuntimeTaskSessionInterruptionCause; now: () => number },
+): Promise<{ summaries: RuntimeTaskSessionSummary[]; worktrees: ReconciledTaskWorktree[] }> {
+	const resolveTaskWorktree = input.resolveTaskWorktree ?? defaultResolveTaskWorktree;
+	const reconciledAt = options.now();
+	const summaries: RuntimeTaskSessionSummary[] = [];
+	const worktrees: ReconciledTaskWorktree[] = [];
+	for (const summary of candidates) {
+		// A probe failure must not block reconciliation; treat it as "unknown
+		// retention" and let the card say the worktree could not be found.
+		const worktree = await resolveTaskWorktree({
+			workspacePath: input.workspacePath,
+			taskId: summary.taskId,
+		}).catch(() => null);
+		if (worktree) {
+			worktrees.push({
+				taskId: summary.taskId,
+				path: worktree.path,
+				retained: worktree.exists,
+			});
+		}
+		summaries.push({
 			...summary,
-			taskId,
 			state: "interrupted",
 			reviewReason: "interrupted",
 			pid: null,
-			updatedAt: Date.now(),
+			updatedAt: reconciledAt,
+			interruption: createTaskSessionInterruption({
+				cause: options.cause,
+				// `reconcileStaleSessions()` already flipped the manager's summary
+				// to `interrupted`, so read what the session was doing from the
+				// persisted snapshot instead.
+				previousState: input.persistedSessions[summary.taskId]?.state === "running" ? "running" : summary.state,
+				worktreeRetained: worktree?.exists ?? false,
+				interruptedAt: reconciledAt,
+			}),
 		});
 	}
-	return reconciled;
+	return { summaries, worktrees };
 }
 
 export async function reconcileStartupWorkspaceSessions(
@@ -80,16 +142,21 @@ export async function reconcileStartupWorkspaceSessions(
 		input.persistedSessions,
 		new Set(terminalReconciled.map((summary) => summary.taskId)),
 	);
-	const reconciledSummaries = [...terminalReconciled, ...clineReconciled];
-	if (reconciledSummaries.length === 0) {
+	const candidates = [...terminalReconciled, ...clineReconciled];
+	if (candidates.length === 0) {
 		return {
-			reconciledSummaries,
+			reconciledSummaries: [],
+			reconciledWorktrees: [],
 			persisted: false,
 		};
 	}
 
+	const { summaries: reconciledSummaries, worktrees } = await markReconciledSummariesInterrupted(input, candidates, {
+		cause: "runtime_restart",
+		now: input.now ?? Date.now,
+	});
+
 	const mutation = await mutateWorkspaceState(input.workspacePath, (state) => {
-		const nextBoard = moveReconciledCardsToTrash(state.board, reconciledSummaries);
 		const nextSessions = {
 			...state.sessions,
 		};
@@ -97,7 +164,9 @@ export async function reconcileStartupWorkspaceSessions(
 			nextSessions[summary.taskId] = summary;
 		}
 		return {
-			board: nextBoard,
+			// The board is intentionally untouched: a card interrupted by a runtime
+			// restart stays in the column the user left it in, never in Done.
+			board: state.board,
 			sessions: nextSessions,
 			value: null,
 		};
@@ -105,6 +174,7 @@ export async function reconcileStartupWorkspaceSessions(
 
 	return {
 		reconciledSummaries,
+		reconciledWorktrees: worktrees,
 		persisted: mutation.saved,
 	};
 }

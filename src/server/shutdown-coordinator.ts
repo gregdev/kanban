@@ -1,122 +1,110 @@
-import type { RuntimeTaskSessionSummary, RuntimeWorkspaceStateResponse } from "../core/api-contract";
-import { updateTaskDependencies } from "../core/task-board-mutations";
+import type {
+	RuntimeBoardColumnId,
+	RuntimeBoardData,
+	RuntimeTaskSessionSummary,
+	RuntimeWorkspaceStateResponse,
+} from "../core/api-contract";
+import { createTaskSessionInterruption, describeInterruptedTaskForLog } from "../core/task-interruption";
 import { listWorkspaceIndexEntries, loadWorkspaceState, saveWorkspaceState } from "../state/workspace-state";
 import type { TerminalSessionManager } from "../terminal/session-manager";
-import { deleteTaskWorktree, removeTaskWorktreeSetupLock } from "../workspace/task-worktree";
+import { getTaskWorktreePresence, removeTaskWorktreeSetupLock } from "../workspace/task-worktree";
 import type { WorkspaceRegistry } from "./workspace-registry";
-import { collectProjectWorktreeTaskIdsForRemoval } from "./workspace-registry";
 
 export interface RuntimeShutdownCoordinatorDependencies {
 	workspaceRegistry: Pick<WorkspaceRegistry, "listManagedWorkspaces">;
+	/** Informational line, one per session interrupted by this shutdown. */
+	log?: (message: string) => void;
 	warn: (message: string) => void;
 	closeRuntimeServer: () => Promise<void>;
 	skipSessionCleanup?: boolean;
 }
 
-function moveTaskToTrash(
-	board: RuntimeWorkspaceStateResponse["board"],
-	taskId: string,
-): RuntimeWorkspaceStateResponse["board"] {
-	const columns = board.columns.map((column) => ({
-		...column,
-		cards: [...column.cards],
-	}));
-	let removedCard: RuntimeWorkspaceStateResponse["board"]["columns"][number]["cards"][number] | undefined;
+const BOARD_COLUMN_LABEL: Record<RuntimeBoardColumnId, string> = {
+	backlog: "Backlog",
+	in_progress: "In Progress",
+	review: "Review",
+	trash: "Done",
+};
 
-	for (const column of columns) {
-		const cardIndex = column.cards.findIndex((candidate) => candidate.id === taskId);
-		if (cardIndex === -1) {
-			continue;
+function resolveBoardColumnLabel(board: RuntimeBoardData, taskId: string): string {
+	for (const column of board.columns) {
+		if (column.cards.some((card) => card.id === taskId)) {
+			return BOARD_COLUMN_LABEL[column.id] ?? column.title;
 		}
-		removedCard = column.cards[cardIndex];
-		column.cards.splice(cardIndex, 1);
-		break;
 	}
-
-	if (!removedCard) {
-		return board;
-	}
-	const trashColumnIndex = columns.findIndex((column) => column.id === "trash");
-	if (trashColumnIndex === -1) {
-		return board;
-	}
-	const trashColumn = columns[trashColumnIndex];
-	if (!trashColumn.cards.some((candidate) => candidate.id === taskId)) {
-		trashColumn.cards.unshift({
-			...removedCard,
-			updatedAt: Date.now(),
-		});
-	}
-	return updateTaskDependencies({
-		...board,
-		columns,
-	});
+	return "its column";
 }
 
+/**
+ * Persist `interrupted` for sessions that were still running when this process
+ * began shutting down.
+ *
+ * Shutdown used to move those cards to Done and delete their worktrees, which
+ * is the same data loss as startup reconciliation: a restart in the middle of a
+ * commit turn destroyed work that had never reached the base ref. The board is
+ * now left alone and the worktree is kept; Done is only reached by the user or
+ * by the evidence-based auto-review completion rule.
+ */
 async function persistInterruptedSessions(
 	workspacePath: string,
 	interruptedTaskIds: string[],
 	options?: {
 		workspaceState?: RuntimeWorkspaceStateResponse;
 		resolveSummary?: (taskId: string) => RuntimeTaskSessionSummary | null;
+		log?: (message: string) => void;
 	},
-): Promise<string[]> {
+): Promise<void> {
 	if (interruptedTaskIds.length === 0) {
-		return [];
+		return;
 	}
 	const workspaceState = options?.workspaceState ?? (await loadWorkspaceState(workspacePath));
-	const worktreeTaskIds = collectProjectWorktreeTaskIdsForRemoval(workspaceState.board);
-	const worktreeTaskIdsToCleanup = interruptedTaskIds.filter((taskId) => worktreeTaskIds.has(taskId));
-	let nextBoard = workspaceState.board;
-	for (const taskId of interruptedTaskIds) {
-		nextBoard = moveTaskToTrash(nextBoard, taskId);
-	}
+	const interruptedAt = Date.now();
 	const nextSessions = {
 		...workspaceState.sessions,
 	};
 	for (const taskId of interruptedTaskIds) {
 		const summary = options?.resolveSummary?.(taskId) ?? workspaceState.sessions[taskId] ?? null;
-		if (summary) {
-			nextSessions[taskId] = {
-				...summary,
-				state: "interrupted",
-				reviewReason: "interrupted",
-				pid: null,
-				updatedAt: Date.now(),
-			};
-		}
-	}
-	await saveWorkspaceState(workspacePath, {
-		board: nextBoard,
-		sessions: nextSessions,
-	});
-	return worktreeTaskIdsToCleanup;
-}
-
-async function cleanupInterruptedTaskWorktrees(
-	repoPath: string,
-	taskIds: string[],
-	warn: (message: string) => void,
-): Promise<void> {
-	if (taskIds.length === 0) {
-		return;
-	}
-	const deletions = await Promise.all(
-		taskIds.map(async (taskId) => ({
-			taskId,
-			deleted: await deleteTaskWorktree({
-				repoPath,
-				taskId,
-			}),
-		})),
-	);
-	for (const { taskId, deleted } of deletions) {
-		if (deleted.ok) {
+		if (!summary) {
 			continue;
 		}
-		const message = deleted.error ?? `Could not delete task workspace for task "${taskId}" during shutdown.`;
-		warn(message);
+		// The live manager summary already flipped to `interrupted` when the PTY
+		// was stopped, so prefer the persisted state for `previousState`.
+		const previousState = workspaceState.sessions[taskId]?.state === "running" ? "running" : summary.state;
+		const presence = await getTaskWorktreePresence({
+			repoPath: workspacePath,
+			taskId,
+		}).catch(() => null);
+		const worktree = presence ? { path: presence.path, retained: presence.exists } : null;
+		const interruption = createTaskSessionInterruption({
+			cause: "runtime_shutdown",
+			previousState,
+			worktreeRetained: worktree?.retained ?? false,
+			interruptedAt,
+		});
+		nextSessions[taskId] = {
+			...summary,
+			state: "interrupted",
+			reviewReason: "interrupted",
+			pid: null,
+			updatedAt: interruptedAt,
+			interruption,
+		};
+		options?.log?.(
+			describeInterruptedTaskForLog({
+				taskId,
+				agentId: summary.agentId,
+				interruption,
+				worktree,
+				columnLabel: resolveBoardColumnLabel(workspaceState.board, taskId),
+			}),
+		);
 	}
+	await saveWorkspaceState(workspacePath, {
+		// Untouched on purpose: the card stays in the column it was in, so the
+		// user finds it where they left it after the restart.
+		board: workspaceState.board,
+		sessions: nextSessions,
+	});
 }
 
 async function cleanupTaskWorktreeSetupLocks(
@@ -135,29 +123,43 @@ async function cleanupTaskWorktreeSetupLocks(
 	);
 }
 
+/**
+ * Only a genuinely running turn is interrupted by shutdown.
+ *
+ * `awaiting_review` is an at-rest state: stopping the process does not
+ * invalidate it, and flipping it to `interrupted` would throw away the review
+ * reason the UI uses (waiting for input, error, exit).
+ */
 function shouldInterruptSessionOnShutdown(summary: RuntimeTaskSessionSummary): boolean {
-	if (summary.state === "running") {
-		return true;
-	}
-	return summary.state === "awaiting_review";
+	return summary.state === "running";
 }
 
-function collectShutdownInterruptedTaskIds(
-	interruptedSummaries: RuntimeTaskSessionSummary[],
-	terminalManager: TerminalSessionManager,
-): string[] {
-	const taskIds = new Set(interruptedSummaries.map((summary) => summary.taskId));
-	for (const summary of terminalManager.listSummaries()) {
-		if (!shouldInterruptSessionOnShutdown(summary)) {
-			continue;
+function collectPersistedRunningTaskIds(workspaceState: RuntimeWorkspaceStateResponse): string[] {
+	return Object.entries(workspaceState.sessions)
+		.filter(([, summary]) => shouldInterruptSessionOnShutdown(summary))
+		.map(([taskId]) => taskId);
+}
+
+function collectShutdownInterruptedTaskIds(input: {
+	liveInterruptedSummaries: RuntimeTaskSessionSummary[];
+	terminalManager: TerminalSessionManager;
+	workspaceState: RuntimeWorkspaceStateResponse;
+}): string[] {
+	const taskIds = new Set(
+		input.liveInterruptedSummaries.filter(shouldInterruptSessionOnShutdown).map((summary) => summary.taskId),
+	);
+	for (const summary of input.terminalManager.listSummaries()) {
+		if (shouldInterruptSessionOnShutdown(summary)) {
+			taskIds.add(summary.taskId);
 		}
-		taskIds.add(summary.taskId);
+	}
+	// Sessions persisted as running have no live owner either; a workspace this
+	// process never loaded has no terminal manager to ask, and nothing else will
+	// reconcile those summaries.
+	for (const taskId of collectPersistedRunningTaskIds(input.workspaceState)) {
+		taskIds.add(taskId);
 	}
 	return Array.from(taskIds);
-}
-
-function collectWorkColumnTaskIds(workspaceState: RuntimeWorkspaceStateResponse): string[] {
-	return Array.from(collectProjectWorktreeTaskIdsForRemoval(workspaceState.board));
 }
 
 export async function shutdownRuntimeServer(deps: RuntimeShutdownCoordinatorDependencies): Promise<void> {
@@ -175,20 +177,20 @@ export async function shutdownRuntimeServer(deps: RuntimeShutdownCoordinatorDepe
 	const managedWorkspacePaths = new Set<string>();
 
 	for (const { workspacePath, terminalManager } of deps.workspaceRegistry.listManagedWorkspaces()) {
-		const interrupted = terminalManager.markInterruptedAndStopAll();
-		const interruptedTaskIds = new Set(collectShutdownInterruptedTaskIds(interrupted, terminalManager));
+		const liveInterruptedSummaries = terminalManager.markInterruptedAndStopAll();
 		if (!workspacePath) {
 			continue;
 		}
 		managedWorkspacePaths.add(workspacePath);
 		try {
 			const workspaceState = await loadWorkspaceState(workspacePath);
-			for (const taskId of collectWorkColumnTaskIds(workspaceState)) {
-				interruptedTaskIds.add(taskId);
-			}
 			interruptedByWorkspace.push({
 				workspacePath,
-				interruptedTaskIds: Array.from(interruptedTaskIds),
+				interruptedTaskIds: collectShutdownInterruptedTaskIds({
+					liveInterruptedSummaries,
+					terminalManager,
+					workspaceState,
+				}),
 				workspaceState,
 				resolveSummary: (taskId) => terminalManager.getSummary(taskId),
 			});
@@ -205,7 +207,7 @@ export async function shutdownRuntimeServer(deps: RuntimeShutdownCoordinatorDepe
 		}
 		try {
 			const workspaceState = await loadWorkspaceState(workspace.repoPath);
-			const interruptedTaskIds = collectWorkColumnTaskIds(workspaceState);
+			const interruptedTaskIds = collectPersistedRunningTaskIds(workspaceState);
 			if (interruptedTaskIds.length === 0) {
 				continue;
 			}
@@ -221,17 +223,15 @@ export async function shutdownRuntimeServer(deps: RuntimeShutdownCoordinatorDepe
 	}
 
 	await Promise.all(
-		interruptedByWorkspace.map(async (workspace) => {
-			const worktreeTaskIds = await persistInterruptedSessions(
-				workspace.workspacePath,
-				workspace.interruptedTaskIds,
-				{
-					workspaceState: workspace.workspaceState,
-					resolveSummary: workspace.resolveSummary,
-				},
-			);
-			await cleanupInterruptedTaskWorktrees(workspace.workspacePath, worktreeTaskIds, deps.warn);
-		}),
+		interruptedByWorkspace.map(async (workspace) =>
+			// No worktree cleanup: interrupted work may be the only copy, and the
+			// user's explicit move to Done keeps its existing patch-capture flow.
+			persistInterruptedSessions(workspace.workspacePath, workspace.interruptedTaskIds, {
+				workspaceState: workspace.workspaceState,
+				resolveSummary: workspace.resolveSummary,
+				log: deps.log,
+			}),
+		),
 	);
 
 	await deps.closeRuntimeServer();

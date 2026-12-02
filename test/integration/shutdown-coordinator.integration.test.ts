@@ -95,7 +95,7 @@ function createSession(taskId: string, state: "running" | "awaiting_review" | "i
 }
 
 describe("shutdown coordinator integration", { concurrent: false }, () => {
-	it("moves all in-progress and review cards to trash for every indexed project on shutdown", async () => {
+	it("interrupts running sessions without moving cards to Done or deleting worktrees", async () => {
 		await withTemporaryHome(async () => {
 			const { path: sandboxRoot, cleanup } = createTempDir("kanban-shutdown-scope-");
 			try {
@@ -164,20 +164,28 @@ describe("shutdown coordinator integration", { concurrent: false }, () => {
 				expect(didCloseRuntimeServer).toBe(true);
 
 				const managedAfter = await loadWorkspaceState(managedProjectPath);
+				// Interruption is not completion, so the board is untouched even for
+				// sessions this process was actively running.
 				const managedTrash = managedAfter.board.columns.find((column) => column.id === "trash")?.cards ?? [];
-				expect(managedTrash.map((card) => card.id).sort()).toEqual(
-					["managed-idle", "managed-missing-session", "managed-running"].sort(),
+				expect(managedTrash).toEqual([]);
+				const managedInProgress =
+					managedAfter.board.columns.find((column) => column.id === "in_progress")?.cards ?? [];
+				expect(managedInProgress.map((card) => card.id).sort()).toEqual(
+					["managed-missing-session", "managed-running"].sort(),
 				);
 				expect(managedAfter.sessions["managed-running"]?.state).toBe("interrupted");
-				expect(managedAfter.sessions["managed-idle"]?.state).toBe("interrupted");
+				expect(managedAfter.sessions["managed-running"]?.interruption?.cause).toBe("runtime_shutdown");
+				// `awaiting_review` is an at-rest state: no live turn to interrupt, and
+				// flipping it would discard the review reason the UI shows.
+				expect(managedAfter.sessions["managed-idle"]?.state).toBe("idle");
 				expect(managedAfter.sessions["managed-missing-session"]).toBeUndefined();
 
 				const indexedAfter = await loadWorkspaceState(indexedProjectPath);
 				const indexedTrash = indexedAfter.board.columns.find((column) => column.id === "trash")?.cards ?? [];
-				expect(indexedTrash.map((card) => card.id).sort()).toEqual(
-					["indexed-awaiting-review", "indexed-missing-session"].sort(),
-				);
-				expect(indexedAfter.sessions["indexed-awaiting-review"]?.state).toBe("interrupted");
+				expect(indexedTrash).toEqual([]);
+				const indexedReview = indexedAfter.board.columns.find((column) => column.id === "review")?.cards ?? [];
+				expect(indexedReview.map((card) => card.id)).toEqual(["indexed-awaiting-review"]);
+				expect(indexedAfter.sessions["indexed-awaiting-review"]?.state).toBe("awaiting_review");
 				expect(indexedAfter.sessions["indexed-missing-session"]).toBeUndefined();
 			} finally {
 				cleanup();

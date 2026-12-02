@@ -117,7 +117,7 @@ export async function runStartupAutoResume(deps: RunStartupAutoResumeDependencie
 		if (startedTasks >= maxTasks) {
 			const remaining = candidates.length - index;
 			deps.warn(
-				`Auto-resume is limited to ${maxTasks} task(s) per startup. ${remaining} interrupted task(s) stay in Done.`,
+				`Auto-resume is limited to ${maxTasks} task(s) per startup. ${remaining} interrupted task(s) stay interrupted.`,
 			);
 			break;
 		}
@@ -188,11 +188,23 @@ export async function runStartupAutoResume(deps: RunStartupAutoResumeDependencie
 			}
 		}
 
+		// Interrupted cards now stay in the column they were in, so resuming is
+		// normally in place. A card still sitting in Done is the legacy shape
+		// written by an older runtime; move it back to review as before, and use
+		// that move as the revert target if the resume fails.
+		const wasInTrash = getTaskColumnId(workspaceState.board, card.id) === "trash";
+		const revertFailedResume = async (): Promise<void> => {
+			if (wasInTrash) {
+				await moveTaskBetweenColumns(candidate.workspacePath, card.id, "review", "trash").catch(() => false);
+			}
+		};
 		try {
-			const moved = await moveTaskBetweenColumns(candidate.workspacePath, card.id, "trash", "review");
-			if (!moved) {
-				reportSkipped(candidate, "The task is no longer in Done.");
-				continue;
+			if (wasInTrash) {
+				const moved = await moveTaskBetweenColumns(candidate.workspacePath, card.id, "trash", "review");
+				if (!moved) {
+					reportSkipped(candidate, "The task is no longer in Done.");
+					continue;
+				}
 			}
 			startedTasks += 1;
 			const response = await deps.startTaskSession(scope, {
@@ -208,14 +220,14 @@ export async function runStartupAutoResume(deps: RunStartupAutoResumeDependencie
 				resumeFromTrash: true,
 			});
 			if (!response.ok || !response.summary) {
-				await moveTaskBetweenColumns(candidate.workspacePath, card.id, "review", "trash").catch(() => false);
+				await revertFailedResume();
 				deps.warn(`Could not auto-resume task "${card.id}" after restart. ${response.error ?? "Unknown error"}`);
 				continue;
 			}
 			await persistResumedSummary(candidate.workspacePath, response.summary).catch(() => undefined);
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
-			await moveTaskBetweenColumns(candidate.workspacePath, card.id, "review", "trash").catch(() => false);
+			await revertFailedResume();
 			deps.warn(`Could not auto-resume task "${card.id}" after restart. ${message}`);
 		}
 	}
