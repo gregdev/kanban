@@ -240,6 +240,26 @@ Parameters:
 Notes:
 - Provide at least one field to change in addition to \`--task-id\`.
 
+## task move
+
+Purpose: move a task between columns as a canonical transition, so the board never contradicts its session. Use this instead of telling the user to drag the card.
+
+Command:
+\`${kanbanCommand} task move --task-id <task_id> --to backlog|in_progress|review|done [--force] [--project-path <path>]\`
+
+Parameters:
+- \`--task-id <task_id>\` required task ID.
+- \`--to <value>\` required target. Allowed values: \`review\`, \`backlog\`, \`in_progress\`, \`done\` (\`trash\` is an alias for \`done\`).
+- \`--force\` optional. Only meaningful with \`--to backlog\`: stop a live session instead of refusing the move.
+- \`--project-path <path>\` optional workspace path. If not already registered in Kanban, it is auto-added for git repos.
+
+Notes:
+- \`--to review\` moves the card to \`review\` and leaves its session untouched. This is how you repair a card that is still in \`backlog\` while its session is \`awaiting_review\`.
+- \`--to backlog\` parks a card and is refused while the task has a \`running\` or \`awaiting_review\` session. Pass \`--force\` to stop the session first; the output then reports \`sessionStopped: true\` and a message saying so.
+- \`--to in_progress\` runs the same path as \`task start\` (worktree plus agent session), so a card is never in progress without a session.
+- \`--to done\` runs the same path as \`task done\`, including session stop, worktree cleanup, and linked-task auto-start (\`autoStartedTasks\`).
+- JSON output includes \`ok\`, \`moved\`, \`taskId\`, \`fromColumn\`, \`toColumn\`, \`sessionState\`, \`forced\`, \`sessionStopped\`, plus the delegated command's own fields where applicable. \`toColumn\` is the board column id, so \`--to done\` reports \`trash\`. A task already in the target column returns \`moved: false\` with \`reason: "already_in_target"\`; an unknown target fails with the allowed set.
+
 ## task done
 
 Purpose: move a task or an entire column to \`done\`, stop active sessions if needed, clean up task worktrees, and auto-start any linked backlog tasks that become ready. \`task trash\` is also accepted as an alias.
@@ -316,6 +336,7 @@ Parameters:
 
 - Prefer \`task list\` first when task IDs or dependency IDs are needed.
 - To create multiple linked tasks, create tasks first, then call \`task link\` for each dependency edge.
+- To put a card in a different column, use \`task move\` (for example \`task move --task-id <task_id> --to review\`). Use \`task start\` for in_progress and \`task done\` for done when the user is explicit about those transitions.
 `;
 }
 

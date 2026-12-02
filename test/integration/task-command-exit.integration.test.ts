@@ -2,12 +2,12 @@ import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { moveTaskToColumn } from "../../src/core/task-board-mutations";
+import type { RuntimeTaskSessionSummary } from "../../src/core/api-contract";
 import { mutateWorkspaceState } from "../../src/state/workspace-state";
 import { createGitTestEnv } from "../utilities/git-env";
 import { createTempDir } from "../utilities/temp-dir";
@@ -247,6 +247,145 @@ function writeProjectConfig(projectPath: string, config: Record<string, unknown>
 function readCreatedBaseRef(stdout: string): string | null {
 	const payload = JSON.parse(stdout) as { ok?: boolean; task?: { baseRef?: string } };
 	return payload.task?.baseRef ?? null;
+}
+
+/**
+ * A fake `claude` on PATH keeps `task move --to in_progress` honest without
+ * needing a real agent: the start path resolves the binary, spawns a PTY, and
+ * records a real session summary.
+ */
+function installFakeAgentBinary(binDir: string, scriptBody: string): string {
+	mkdirSync(binDir, { recursive: true });
+	const scriptPath = join(binDir, "claude");
+	writeFileSync(scriptPath, `#!/bin/sh\n${scriptBody}\n`, "utf8");
+	chmodSync(scriptPath, 0o755);
+	return binDir;
+}
+
+function withPathPrefix(binDir: string): string {
+	return process.env.PATH ? `${binDir}${delimiter}${process.env.PATH}` : binDir;
+}
+
+interface TaskCommandPayload {
+	ok?: boolean;
+	error?: string;
+	moved?: boolean;
+	message?: string;
+	reason?: string;
+	taskId?: string;
+	fromColumn?: string | null;
+	toColumn?: string | null;
+	sessionState?: string | null;
+	forced?: boolean;
+	sessionStopped?: boolean;
+	task?: { id?: string; column?: string };
+	count?: number;
+	tasks?: Array<{ id?: string; column?: string; session?: { state?: string } | null }>;
+	readyTaskIds?: string[];
+	autoStartedTasks?: Array<{ task?: { id?: string } }>;
+	worktreeDeleted?: boolean;
+}
+
+async function runTaskCommandPayload(options: {
+	args: string[];
+	cwd: string;
+	env: NodeJS.ProcessEnv;
+}): Promise<{ payload: TaskCommandPayload; stdout: string; stderr: string; exitCode: number | null }> {
+	const result = await runCliCommandAndCollectOutput(options);
+	expect(
+		result.didExit,
+		`task command did not exit in time.\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
+	).toBe(true);
+	let payload: TaskCommandPayload;
+	try {
+		payload = JSON.parse(result.stdout) as TaskCommandPayload;
+	} catch {
+		throw new Error(`Expected JSON output.\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
+	}
+	return {
+		payload,
+		stdout: result.stdout,
+		stderr: result.stderr,
+		exitCode: result.exitCode,
+	};
+}
+
+async function createTaskViaCli(input: {
+	cwd: string;
+	env: NodeJS.ProcessEnv;
+	projectPath: string;
+	prompt: string;
+	agentId?: string;
+}): Promise<string> {
+	const args = ["task", "create", "--prompt", input.prompt, "--project-path", input.projectPath];
+	if (input.agentId) {
+		args.push("--agent-id", input.agentId);
+	}
+	const created = await runTaskCommandPayload({
+		args,
+		cwd: input.cwd,
+		env: input.env,
+	});
+	expect(created.exitCode).toBe(0);
+	expect(created.payload.ok).toBe(true);
+	const taskId = created.payload.task?.id;
+	if (!taskId) {
+		throw new Error(`task create returned no task id.\nstdout:\n${created.stdout}`);
+	}
+	return taskId;
+}
+
+function createAwaitingReviewSummary(taskId: string): RuntimeTaskSessionSummary {
+	return {
+		taskId,
+		state: "awaiting_review",
+		agentId: "claude",
+		workspacePath: null,
+		pid: null,
+		startedAt: 1,
+		updatedAt: 1,
+		lastOutputAt: 1,
+		reviewReason: "hook",
+		exitCode: null,
+		lastHookAt: null,
+		latestHookActivity: null,
+	};
+}
+
+/**
+ * Seeds a persisted session summary through the same store the runtime reads, so
+ * the CLI and the runtime agree without having to boot a real agent.
+ */
+async function seedTaskSessionSummary(input: {
+	homeDir: string;
+	projectPath: string;
+	summary: RuntimeTaskSessionSummary;
+}): Promise<void> {
+	const previousHome = process.env.HOME;
+	const previousUserProfile = process.env.USERPROFILE;
+	process.env.HOME = input.homeDir;
+	process.env.USERPROFILE = input.homeDir;
+	try {
+		await mutateWorkspaceState(input.projectPath, (state) => ({
+			board: state.board,
+			sessions: {
+				...state.sessions,
+				[input.summary.taskId]: input.summary,
+			},
+			value: null,
+		}));
+	} finally {
+		if (previousHome === undefined) {
+			delete process.env.HOME;
+		} else {
+			process.env.HOME = previousHome;
+		}
+		if (previousUserProfile === undefined) {
+			delete process.env.USERPROFILE;
+		} else {
+			process.env.USERPROFILE = previousUserProfile;
+		}
+	}
 }
 
 describe("source task commands", () => {
@@ -754,33 +893,17 @@ describe("source task commands", () => {
 				).toBe(true);
 				expect(linked.exitCode).toBe(0);
 
-				// There is no CLI command to move a task into review, so seed the
-				// prerequisite there through the same workspace state store the runtime uses.
-				const previousHome = process.env.HOME;
-				const previousUserProfile = process.env.USERPROFILE;
-				process.env.HOME = homeDir;
-				process.env.USERPROFILE = homeDir;
-				try {
-					const mutation = await mutateWorkspaceState(projectPath, (state) => {
-						const moved = moveTaskToColumn(state.board, prerequisiteTaskId, "review");
-						return {
-							board: moved.board,
-							value: moved.moved,
-						};
-					});
-					expect(mutation.value).toBe(true);
-				} finally {
-					if (previousHome === undefined) {
-						delete process.env.HOME;
-					} else {
-						process.env.HOME = previousHome;
-					}
-					if (previousUserProfile === undefined) {
-						delete process.env.USERPROFILE;
-					} else {
-						process.env.USERPROFILE = previousUserProfile;
-					}
-				}
+				const reviewMove = await runCliCommandAndCollectOutput({
+					args: ["task", "move", "--task-id", prerequisiteTaskId, "--to", "review", "--project-path", projectPath],
+					cwd: projectPath,
+					env,
+				});
+				expect(
+					reviewMove.didExit,
+					`task move did not exit in time.\nstdout:\n${reviewMove.stdout}\nstderr:\n${reviewMove.stderr}`,
+				).toBe(true);
+				expect(reviewMove.exitCode).toBe(0);
+				expect(reviewMove.stdout).toContain('"toColumn": "review"');
 
 				const done = await runCliCommandAndCollectOutput({
 					args: ["task", "done", "--task-id", prerequisiteTaskId, "--project-path", projectPath],
@@ -910,4 +1033,312 @@ describe("source task commands", () => {
 			cleanupHome();
 		}
 	});
+});
+
+describe("source task move command", () => {
+	it("moves a backlog card with an awaiting_review session into review", { timeout: 90_000 }, async () => {
+		const { path: homeDir, cleanup: cleanupHome } = createTempDir("kanban-home-task-move-review-");
+		const { path: projectPath, cleanup: cleanupProject } = createTempDir("kanban-project-task-move-review-");
+
+		try {
+			initGitRepository(projectPath);
+			writeFileSync(join(projectPath, "README.md"), "# Task Move Review Test\n", "utf8");
+			commitAll(projectPath, "init");
+
+			const port = String(await getAvailablePort());
+			const env = createGitTestEnv({
+				HOME: homeDir,
+				USERPROFILE: homeDir,
+				KANBAN_RUNTIME_PORT: port,
+			});
+
+			const serverProcess = spawn(
+				process.execPath,
+				[
+					"--require",
+					resolveShutdownIpcHookPath(),
+					"--import",
+					resolveTsxLoaderImportSpecifier(),
+					resolve(process.cwd(), "src/cli.ts"),
+					"--no-open",
+				],
+				{
+					cwd: projectPath,
+					env,
+					stdio: ["ignore", "pipe", "pipe", "ipc"],
+				},
+			);
+
+			try {
+				await waitForServerStart(serverProcess);
+
+				const taskId = await createTaskViaCli({
+					cwd: projectPath,
+					env,
+					projectPath,
+					prompt: "Card that ended up in backlog while its session waited in review",
+				});
+				// The reported board/session disagreement: the card is still in
+				// backlog while its session already finished and parked in review.
+				await seedTaskSessionSummary({
+					homeDir,
+					projectPath,
+					summary: createAwaitingReviewSummary(taskId),
+				});
+
+				const reviewMove = await runTaskCommandPayload({
+					args: ["task", "move", "--task-id", taskId, "--to", "review", "--project-path", projectPath],
+					cwd: projectPath,
+					env,
+				});
+				expect(reviewMove.exitCode).toBe(0);
+				expect(reviewMove.payload.ok).toBe(true);
+				expect(reviewMove.payload.moved).toBe(true);
+				expect(reviewMove.payload.fromColumn).toBe("backlog");
+				expect(reviewMove.payload.toColumn).toBe("review");
+				expect(reviewMove.payload.sessionState).toBe("awaiting_review");
+				expect(reviewMove.payload.sessionStopped).toBe(false);
+
+				const listedReview = await runTaskCommandPayload({
+					args: ["task", "list", "--column", "review", "--project-path", projectPath],
+					cwd: projectPath,
+					env,
+				});
+				const reviewTask = listedReview.payload.tasks?.find((task) => task.id === taskId);
+				expect(reviewTask?.column).toBe("review");
+				// The session was left alone: the card caught up with it.
+				expect(reviewTask?.session?.state).toBe("awaiting_review");
+
+				const refusedBacklog = await runTaskCommandPayload({
+					args: ["task", "move", "--task-id", taskId, "--to", "backlog", "--project-path", projectPath],
+					cwd: projectPath,
+					env,
+				});
+				expect(refusedBacklog.exitCode).toBe(1);
+				expect(refusedBacklog.payload.ok).toBe(false);
+				expect(refusedBacklog.payload.error).toContain("awaiting_review");
+				expect(refusedBacklog.payload.error).toContain("--force");
+
+				const forcedBacklog = await runTaskCommandPayload({
+					args: ["task", "move", "--task-id", taskId, "--to", "backlog", "--force", "--project-path", projectPath],
+					cwd: projectPath,
+					env,
+				});
+				expect(forcedBacklog.exitCode).toBe(0);
+				expect(forcedBacklog.payload.ok).toBe(true);
+				expect(forcedBacklog.payload.moved).toBe(true);
+				expect(forcedBacklog.payload.toColumn).toBe("backlog");
+				expect(forcedBacklog.payload.forced).toBe(true);
+				expect(forcedBacklog.payload.sessionStopped).toBe(true);
+				expect(forcedBacklog.payload.message).toContain("Stopped the awaiting_review session");
+
+				const listedBacklog = await runTaskCommandPayload({
+					args: ["task", "list", "--column", "backlog", "--project-path", projectPath],
+					cwd: projectPath,
+					env,
+				});
+				expect(listedBacklog.payload.tasks?.some((task) => task.id === taskId)).toBe(true);
+
+				const alreadyInBacklog = await runTaskCommandPayload({
+					args: ["task", "move", "--task-id", taskId, "--to", "backlog", "--project-path", projectPath],
+					cwd: projectPath,
+					env,
+				});
+				expect(alreadyInBacklog.exitCode).toBe(0);
+				expect(alreadyInBacklog.payload.ok).toBe(true);
+				expect(alreadyInBacklog.payload.moved).toBe(false);
+				expect(alreadyInBacklog.payload.reason).toBe("already_in_target");
+				expect(alreadyInBacklog.payload.message).toContain("already in backlog");
+
+				const unknownTarget = await runTaskCommandPayload({
+					args: ["task", "move", "--task-id", taskId, "--to", "archived", "--project-path", projectPath],
+					cwd: projectPath,
+					env,
+				});
+				expect(unknownTarget.exitCode).toBe(1);
+				expect(unknownTarget.payload.ok).toBe(false);
+				expect(unknownTarget.payload.error).toContain("backlog, in_progress, review, done");
+			} finally {
+				await requestGracefulShutdown(serverProcess);
+				const stopped = await waitForExit(serverProcess, 5_000);
+				if (!stopped) {
+					serverProcess.kill("SIGKILL");
+					await waitForExit(serverProcess, 5_000);
+				}
+			}
+		} finally {
+			cleanupProject();
+			cleanupHome();
+		}
+	});
+
+	it.skipIf(process.platform === "win32")(
+		"delegates in_progress to the start path and done to the done path",
+		{ timeout: 180_000 },
+		async () => {
+			const { path: homeDir, cleanup: cleanupHome } = createTempDir("kanban-home-task-move-sessions-");
+			const { path: projectPath, cleanup: cleanupProject } = createTempDir("kanban-project-task-move-sessions-");
+
+			try {
+				initGitRepository(projectPath);
+				writeFileSync(join(projectPath, "README.md"), "# Task Move Sessions Test\n", "utf8");
+				commitAll(projectPath, "init");
+
+				// A fake `claude` that stays alive keeps the session running for the whole
+				// test, which is what makes the "session untouched" assertions meaningful.
+				const binDir = installFakeAgentBinary(join(homeDir, "fake-agent-bin"), "echo fake agent ready\nsleep 300");
+				const port = String(await getAvailablePort());
+				const env = createGitTestEnv({
+					HOME: homeDir,
+					USERPROFILE: homeDir,
+					KANBAN_RUNTIME_PORT: port,
+					PATH: withPathPrefix(binDir),
+				});
+
+				const serverProcess = spawn(
+					process.execPath,
+					[
+						"--require",
+						resolveShutdownIpcHookPath(),
+						"--import",
+						resolveTsxLoaderImportSpecifier(),
+						resolve(process.cwd(), "src/cli.ts"),
+						"--no-open",
+					],
+					{
+						cwd: projectPath,
+						env,
+						stdio: ["ignore", "pipe", "pipe", "ipc"],
+					},
+				);
+
+				try {
+					await waitForServerStart(serverProcess);
+
+					const prerequisiteTaskId = await createTaskViaCli({
+						cwd: projectPath,
+						env,
+						projectPath,
+						prompt: "Prerequisite task that starts before it ships",
+						agentId: "claude",
+					});
+					const dependentTaskId = await createTaskViaCli({
+						cwd: projectPath,
+						env,
+						projectPath,
+						prompt: "Dependent task that waits on the prerequisite",
+					});
+					const linked = await runTaskCommandPayload({
+						args: [
+							"task",
+							"link",
+							"--task-id",
+							dependentTaskId,
+							"--linked-task-id",
+							prerequisiteTaskId,
+							"--project-path",
+							projectPath,
+						],
+						cwd: projectPath,
+						env,
+					});
+					expect(linked.exitCode).toBe(0);
+
+					const inProgressMove = await runTaskCommandPayload({
+						args: [
+							"task",
+							"move",
+							"--task-id",
+							prerequisiteTaskId,
+							"--to",
+							"in_progress",
+							"--project-path",
+							projectPath,
+						],
+						cwd: projectPath,
+						env,
+					});
+					expect(inProgressMove.exitCode).toBe(0);
+					expect(inProgressMove.payload.ok).toBe(true);
+					expect(inProgressMove.payload.moved).toBe(true);
+					expect(inProgressMove.payload.fromColumn).toBe("backlog");
+					expect(inProgressMove.payload.toColumn).toBe("in_progress");
+					// The start path created the worktree and the session, so the card is
+					// never an in_progress card without one.
+					expect(inProgressMove.payload.task?.column).toBe("in_progress");
+					expect(inProgressMove.payload.sessionState).toBe("running");
+
+					const worktreePath = join(homeDir, ".cline", "worktrees", prerequisiteTaskId);
+					expect(existsSync(worktreePath)).toBe(true);
+
+					const reviewMove = await runTaskCommandPayload({
+						args: [
+							"task",
+							"move",
+							"--task-id",
+							prerequisiteTaskId,
+							"--to",
+							"review",
+							"--project-path",
+							projectPath,
+						],
+						cwd: projectPath,
+						env,
+					});
+					expect(reviewMove.exitCode).toBe(0);
+					expect(reviewMove.payload.moved).toBe(true);
+					expect(reviewMove.payload.fromColumn).toBe("in_progress");
+					expect(reviewMove.payload.toColumn).toBe("review");
+					// Review must not touch the running session.
+					expect(reviewMove.payload.sessionState).toBe("running");
+					expect(reviewMove.payload.sessionStopped).toBe(false);
+
+					const doneMove = await runTaskCommandPayload({
+						args: [
+							"task",
+							"move",
+							"--task-id",
+							prerequisiteTaskId,
+							"--to",
+							"done",
+							"--project-path",
+							projectPath,
+						],
+						cwd: projectPath,
+						env,
+					});
+					expect(doneMove.exitCode).toBe(0);
+					expect(doneMove.payload.ok).toBe(true);
+					expect(doneMove.payload.moved).toBe(true);
+					expect(doneMove.payload.fromColumn).toBe("review");
+					expect(doneMove.payload.toColumn).toBe("trash");
+					// Session stop, worktree cleanup, and linked-task auto-start all come
+					// from the existing done path.
+					expect(doneMove.payload.sessionStopped).toBe(true);
+					expect(doneMove.payload.worktreeDeleted).toBe(true);
+					expect(existsSync(worktreePath)).toBe(false);
+					expect(doneMove.payload.readyTaskIds).toContain(dependentTaskId);
+					expect(doneMove.payload.autoStartedTasks).toHaveLength(1);
+					expect(doneMove.payload.autoStartedTasks?.[0]?.task?.id).toBe(dependentTaskId);
+
+					const listedDone = await runTaskCommandPayload({
+						args: ["task", "list", "--column", "done", "--project-path", projectPath],
+						cwd: projectPath,
+						env,
+					});
+					expect(listedDone.payload.tasks?.some((task) => task.id === prerequisiteTaskId)).toBe(true);
+				} finally {
+					await requestGracefulShutdown(serverProcess);
+					const stopped = await waitForExit(serverProcess, 5_000);
+					if (!stopped) {
+						serverProcess.kill("SIGKILL");
+						await waitForExit(serverProcess, 5_000);
+					}
+				}
+			} finally {
+				cleanupProject();
+				cleanupHome();
+			}
+		},
+	);
 });

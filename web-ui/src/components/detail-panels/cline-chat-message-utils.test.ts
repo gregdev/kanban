@@ -190,6 +190,15 @@ describe("kanban command display", () => {
 		expect(display.inputSummary).toBe("abc123 \u2192 def987");
 	});
 
+	it("shows Moving task with the target column", () => {
+		const display = getToolDisplay(
+			"run_commands",
+			JSON.stringify({ commands: ["kanban task move --task-id abc12345-6789 --to review"] }),
+		);
+		expect(display.toolName).toBe("Moving task");
+		expect(display.inputSummary).toBe("abc123 \u2192 review");
+	});
+
 	it("shows Moving task to done with short task ID", () => {
 		const display = getToolDisplay(
 			"run_commands",

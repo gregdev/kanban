@@ -9,6 +9,7 @@ import type {
 	RuntimeBoardDependency,
 	RuntimeClineReasoningEffort,
 	RuntimeTaskClineSettings,
+	RuntimeTaskSessionState,
 	RuntimeWorkspaceStateResponse,
 } from "../core/api-contract";
 import { runtimeAgentIdSchema, runtimeClineReasoningEffortSchema } from "../core/api-contract";
@@ -73,6 +74,69 @@ function parseListColumn(value: string | undefined): ListTaskColumn | undefined 
 		return value;
 	}
 	throw new Error(`Invalid column "${value}". Expected one of: ${LIST_TASK_COLUMNS.join(", ")}, done.`);
+}
+
+const MOVE_TASK_TARGETS = ["backlog", "in_progress", "review", "done"] as const;
+type MoveTaskTarget = (typeof MOVE_TASK_TARGETS)[number];
+
+/**
+ * `--to` is parsed here rather than by a commander option parser so an unknown
+ * target comes back as the usual JSON error envelope instead of a raw commander
+ * exit. `trash` stays an alias for `done` because that is the column id and the
+ * older command name.
+ */
+function parseMoveTarget(value: string): MoveTaskTarget {
+	const normalized = value.trim().toLowerCase();
+	if (normalized === "trash") {
+		return "done";
+	}
+	if (normalized === "backlog" || normalized === "in_progress" || normalized === "review" || normalized === "done") {
+		return normalized;
+	}
+	throw new Error(
+		`Invalid --to target "${value}". Expected one of: ${MOVE_TASK_TARGETS.join(", ")} (trash is an alias for done).`,
+	);
+}
+
+function moveTaskTargetColumnId(target: MoveTaskTarget): RuntimeBoardColumnId {
+	return target === "done" ? "trash" : target;
+}
+
+/**
+ * True for the session states that still belong to a live agent. The SDK has no
+ * separate "starting" state - a session that is spinning up already reports
+ * `running` - and `awaiting_review` means the agent process is parked but alive.
+ * Those are exactly the states a `backlog` card must not be in, and the ones a
+ * second `--to in_progress` must not start a duplicate session over.
+ */
+function isLiveTaskSessionState(state: RuntimeTaskSessionState | null): state is "running" | "awaiting_review" {
+	return state === "running" || state === "awaiting_review";
+}
+
+function formatMoveTaskResult(input: {
+	taskId: string;
+	fromColumn: RuntimeBoardColumnId;
+	toColumn: RuntimeBoardColumnId;
+	sessionState: RuntimeTaskSessionState | null;
+	moved: boolean;
+	forced: boolean;
+	sessionStopped?: boolean;
+	reason?: string;
+	message?: string;
+}): JsonRecord {
+	return {
+		ok: true,
+		moved: input.moved,
+		taskId: input.taskId,
+		fromColumn: input.fromColumn,
+		toColumn: input.toColumn,
+		sessionState: input.sessionState,
+		// Echo of the flag; `sessionStopped` reports whether a session was really stopped.
+		forced: input.forced,
+		sessionStopped: input.sessionStopped === true,
+		...(input.reason ? { reason: input.reason } : {}),
+		...(input.message ? { message: input.message } : {}),
+	};
 }
 
 function parseAutoReviewMode(value: string | undefined): "commit" | "pr" | undefined {
@@ -1054,6 +1118,185 @@ async function trashTask(input: {
 	};
 }
 
+const MOVE_TASK_ALREADY_IN_TARGET_REASON = "already_in_target";
+
+/**
+ * Session state after a move that changed it. Sessions are owned by the
+ * runtime, so the CLI reads the result back instead of guessing what a stop or a
+ * start left behind.
+ */
+async function readTaskSessionState(
+	runtimeClient: ReturnType<typeof createRuntimeTrpcClient>,
+	taskId: string,
+): Promise<RuntimeTaskSessionState | null> {
+	const runtimeState = await runtimeClient.workspace.getState.query();
+	return runtimeState.sessions[taskId]?.state ?? null;
+}
+
+/**
+ * Move a card between columns as a canonical transition instead of a bare
+ * column write, so the board can never contradict a session:
+ *
+ * - `review` moves the card and leaves the session alone (`awaiting_review` is
+ *   exactly what a review card should carry).
+ * - `backlog` refuses while the session is live unless `--force`, which stops
+ *   the session first so the result is still coherent.
+ * - `in_progress` and `done` delegate to the existing start/done paths so
+ *   worktrees, session lifecycle, and linked-task auto-start keep working.
+ */
+async function moveTask(input: {
+	cwd: string;
+	taskId: string;
+	to: string;
+	force?: boolean;
+	projectPath?: string;
+}): Promise<JsonRecord> {
+	const target = parseMoveTarget(input.to);
+	const targetColumnId = moveTaskTargetColumnId(target);
+	const forced = input.force === true;
+	const workspaceRepoPath = await resolveWorkspaceRepoPath(input.projectPath, input.cwd);
+	const workspaceId = await ensureRuntimeWorkspace(workspaceRepoPath);
+	const runtimeClient = createRuntimeTrpcClient(workspaceId);
+	const runtimeState = await runtimeClient.workspace.getState.query();
+	const record = findTaskRecord(runtimeState, input.taskId);
+	if (!record) {
+		throw new Error(`Task "${input.taskId}" was not found in workspace ${workspaceRepoPath}.`);
+	}
+	const fromColumnId = record.columnId;
+	const sessionState = runtimeState.sessions[input.taskId]?.state ?? null;
+	const resultBase = {
+		taskId: input.taskId,
+		fromColumn: fromColumnId,
+		toColumn: targetColumnId,
+		sessionState,
+		forced,
+	};
+	// An already-satisfied transition is reported, never silently repeated.
+	const alreadyInTarget = (label: string, message = `Task "${input.taskId}" is already ${label}.`) =>
+		formatMoveTaskResult({
+			...resultBase,
+			moved: false,
+			reason: MOVE_TASK_ALREADY_IN_TARGET_REASON,
+			message,
+		});
+
+	if (target === "done") {
+		if (fromColumnId === "trash") {
+			return alreadyInTarget("done");
+		}
+		// Delegate so session stop, worktree cleanup, and linked-task auto-start
+		// keep working instead of stranding a worktree behind a bare column write.
+		const delegated = await trashTask({
+			cwd: input.cwd,
+			taskId: input.taskId,
+			projectPath: input.projectPath,
+		});
+		const sessionStopped = sessionState !== null && columnCanHaveLiveTaskSession(fromColumnId);
+		return {
+			...delegated,
+			...formatMoveTaskResult({
+				...resultBase,
+				moved: true,
+				sessionState: sessionStopped ? await readTaskSessionState(runtimeClient, input.taskId) : sessionState,
+				sessionStopped,
+			}),
+		};
+	}
+
+	if (target === "in_progress") {
+		if (fromColumnId === "in_progress" && isLiveTaskSessionState(sessionState)) {
+			// Never start a second session over a live one.
+			return alreadyInTarget(
+				"in progress",
+				sessionState === "awaiting_review"
+					? `Task "${input.taskId}" is already in progress with an awaiting_review session. Use --to review to match that session.`
+					: undefined,
+			);
+		}
+		// Delegate so a card in progress always has the session the column implies.
+		const delegated = await startTask({ cwd: input.cwd, taskId: input.taskId, projectPath: input.projectPath });
+		return {
+			...delegated,
+			...formatMoveTaskResult({
+				...resultBase,
+				moved: fromColumnId !== "in_progress",
+				sessionState: await readTaskSessionState(runtimeClient, input.taskId),
+			}),
+		};
+	}
+
+	if (target === "review") {
+		if (fromColumnId === "review") {
+			return alreadyInTarget("in review");
+		}
+		// The session is deliberately untouched: the card catches up with the
+		// session, never the other way around.
+		const movement = await updateRuntimeWorkspaceState(runtimeClient, workspaceRepoPath, (latestState) => {
+			const moved = moveTaskToColumn(latestState.board, input.taskId, "review");
+			if (!moved.task) {
+				throw new Error(`Task "${input.taskId}" could not be resolved.`);
+			}
+			return {
+				board: moved.board,
+				value: moved,
+			};
+		});
+		if (!movement.moved) {
+			return alreadyInTarget("in review");
+		}
+		return formatMoveTaskResult({
+			...resultBase,
+			moved: true,
+		});
+	}
+
+	// target === "backlog": parking a card only makes sense when nothing is
+	// driving it, so a live session has to be stopped first.
+	if (fromColumnId === "backlog") {
+		return alreadyInTarget("in backlog");
+	}
+	const liveSessionState = isLiveTaskSessionState(sessionState) ? sessionState : null;
+	if (liveSessionState && !forced) {
+		throw new Error(
+			`Task "${input.taskId}" has a session in ${liveSessionState} state. Moving it to backlog would leave a backlog card with a live session. Pass --force to stop the session first.`,
+		);
+	}
+	let sessionStopped = false;
+	if (liveSessionState) {
+		const stopped = await runtimeClient.runtime.stopTaskSession.mutate({
+			taskId: input.taskId,
+		});
+		if (!stopped.ok && stopped.error) {
+			throw new Error(`Could not stop the ${liveSessionState} session for task "${input.taskId}": ${stopped.error}`);
+		}
+		sessionStopped = true;
+	}
+	const movement = await updateRuntimeWorkspaceState(runtimeClient, workspaceRepoPath, (latestState) => {
+		const moved = moveTaskToColumn(latestState.board, input.taskId, "backlog");
+		if (!moved.task) {
+			throw new Error(`Task "${input.taskId}" could not be resolved.`);
+		}
+		return {
+			board: moved.board,
+			value: moved,
+		};
+	});
+	if (!movement.moved) {
+		return alreadyInTarget("in backlog");
+	}
+	return formatMoveTaskResult({
+		...resultBase,
+		moved: true,
+		sessionState: sessionStopped ? await readTaskSessionState(runtimeClient, input.taskId) : sessionState,
+		sessionStopped,
+		...(liveSessionState && sessionStopped
+			? {
+					message: `Stopped the ${liveSessionState} session for task "${input.taskId}" before moving it to backlog.`,
+				}
+			: {}),
+	});
+}
+
 async function deleteTaskCommand(input: {
 	cwd: string;
 	taskId?: string;
@@ -1328,6 +1571,49 @@ export function registerTaskCommand(program: Command): void {
 				);
 			},
 		);
+
+	task
+		.command("move")
+		.description("Move a task to another column as a canonical transition.")
+		.requiredOption("--task-id <id>", "Task ID.")
+		.requiredOption("--to <target>", "Target: backlog | in_progress | review | done (trash is an alias for done).")
+		.option("--force", "With --to backlog: stop a live session first instead of refusing the move.")
+		.option("--project-path <path>", "Workspace path. Defaults to current directory workspace.")
+		.addHelpText(
+			"after",
+			[
+				"",
+				"Targets are canonical transitions, not bare column writes:",
+				"  review       move the card to review and leave its session alone (an",
+				"               awaiting_review session is exactly that state).",
+				"  backlog      park the card. Refused while the session is running or",
+				"               awaiting_review, because a backlog card with a live session",
+				"               contradicts the board. --force stops the session first.",
+				"  in_progress  run the task start path (worktree + agent session).",
+				"  done         run the task done path (session stop, worktree cleanup,",
+				"               linked-task auto-start). trash is accepted as an alias.",
+				"",
+				"JSON output: ok, moved, taskId, fromColumn, toColumn, sessionState,",
+				"forced (echo of --force), sessionStopped (a session was really stopped),",
+				"plus the delegated command's own fields (task, readyTaskIds,",
+				"autoStartedTasks, worktreeDeleted, ...). toColumn is the board column id,",
+				"so --to done reports toColumn trash. A card already in the target column",
+				"reports moved: false with reason already_in_target.",
+				"",
+			].join("\n"),
+		)
+		.action(async (options: { taskId: string; to: string; force?: boolean; projectPath?: string }) => {
+			await runTaskCommand(
+				async () =>
+					await moveTask({
+						cwd: process.cwd(),
+						taskId: options.taskId,
+						to: options.to,
+						force: options.force === true,
+						projectPath: options.projectPath,
+					}),
+			);
+		});
 
 	task
 		.command("trash")

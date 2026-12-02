@@ -64,6 +64,9 @@ describe("renderAppendSystemPrompt", () => {
 		expect(rendered).toContain("--column backlog|in_progress|review|done");
 		expect(rendered).toContain("Provide exactly one of");
 		expect(rendered).toContain("task delete --column done");
+		expect(rendered).toContain("kanban task move");
+		expect(rendered).toContain("--to backlog|in_progress|review|done");
+		expect(rendered).toContain("already_in_target");
 		expect(rendered).toContain("kanban task link");
 		expect(rendered).toContain("If a task command fails because the runtime is unavailable");
 		expect(rendered).toContain("If the user asks for GitHub work");

@@ -146,6 +146,7 @@ const KANBAN_SUBCOMMAND_LABELS: Record<string, string> = {
 	create: "Creating task",
 	link: "Linking tasks",
 	unlink: "Unlinking tasks",
+	move: "Moving task",
 	trash: "Moving task to done",
 	done: "Moving task to done",
 	delete: "Deleting task",
@@ -164,7 +165,9 @@ function resolveKanbanCommandDisplay(command: string): ClineToolCallDisplay | nu
 	if (!/kanban/i.test(command)) {
 		return null;
 	}
-	const taskSubcommandMatch = command.match(/\btask\s+(create|link|unlink|trash|done|delete|start|update|list)\b/);
+	const taskSubcommandMatch = command.match(
+		/\btask\s+(create|link|unlink|move|trash|done|delete|start|update|list)\b/,
+	);
 	if (!taskSubcommandMatch?.[1]) {
 		return null;
 	}
@@ -190,6 +193,14 @@ function resolveKanbanCommandDisplay(command: string): ClineToolCallDisplay | nu
 		const linkedId = linkedIdMatch?.[1] ?? linkedIdMatch?.[2] ?? linkedIdMatch?.[3] ?? null;
 		if (taskId && linkedId) {
 			inputSummary = `${shortId(taskId)} → ${shortId(linkedId)}`;
+		}
+	} else if (subcommand === "move") {
+		const taskIdMatch = command.match(/--task-id\s+(?:"([^"]*)"|'([^']*)'|(\S+))/);
+		const targetMatch = command.match(/--to\s+(?:"([^"]*)"|'([^']*)'|(\S+))/);
+		const taskId = taskIdMatch?.[1] ?? taskIdMatch?.[2] ?? taskIdMatch?.[3] ?? null;
+		const target = targetMatch?.[1] ?? targetMatch?.[2] ?? targetMatch?.[3] ?? null;
+		if (taskId) {
+			inputSummary = target ? `${shortId(taskId)} → ${target}` : shortId(taskId);
 		}
 	} else if (subcommand === "unlink") {
 		const depIdMatch = command.match(/--dependency-id\s+(?:"([^"]*)"|'([^']*)'|(\S+))/);
