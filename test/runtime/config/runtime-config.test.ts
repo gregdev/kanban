@@ -981,4 +981,116 @@ describe("runtime-config auto agent selection", { concurrent: false }, () => {
 			cleanupHome();
 		}
 	});
+
+	it("round-trips every advanced setting through one update and validates its entries", async () => {
+		if (process.platform === "win32") {
+			return;
+		}
+		const { path: tempHome, cleanup: cleanupHome } = createTempDir("kanban-home-runtime-config-advanced-");
+		const { path: tempProject, cleanup: cleanupProject } = createTempDir("kanban-project-runtime-config-advanced-");
+		const readPayload = () =>
+			JSON.parse(readFileSync(join(tempHome, ".cline", "kanban", "config.json"), "utf8")) as {
+				agentPathPrepend?: string[];
+				agentEnv?: Record<string, string>;
+				dependencyHandoffContextEnabled?: boolean;
+				clineContextCompaction?: Record<string, unknown>;
+			};
+
+		try {
+			await withTemporaryEnv({ home: tempHome }, async () => {
+				await loadRuntimeConfig(tempProject);
+
+				const updated = await updateRuntimeConfig(tempProject, {
+					// Relative, blank, and duplicate PATH entries are dropped; the rest
+					// are home-expanded and deduped in the user's order.
+					agentPathPrepend: ["~/agent-bin", "relative/agent-bin", "~/agent-bin", "   ", "/opt/tools"],
+					// Blank env keys (including whitespace-only) are dropped.
+					agentEnv: {
+						AGENT_FLAG: "1",
+						AGENT_HOME: "~/agent-home",
+						"   ": "ignored",
+					},
+					dependencyHandoffContextEnabled: false,
+					clineContextCompaction: { reserveTokens: 64_000, preserveRecentTokens: 8_000 },
+				});
+
+				expect(updated.agentPathPrepend).toEqual([join(tempHome, "agent-bin"), "/opt/tools"]);
+				expect(updated.agentEnv).toEqual({ AGENT_FLAG: "1", AGENT_HOME: join(tempHome, "agent-home") });
+				expect(updated.dependencyHandoffContextEnabled).toBe(false);
+				expect(updated.clineContextCompaction).toEqual({
+					enabled: true,
+					strategy: "agentic",
+					reserveTokens: 64_000,
+					preserveRecentTokens: 8_000,
+				});
+
+				const persisted = readPayload();
+				expect(persisted.agentPathPrepend).toEqual([join(tempHome, "agent-bin"), "/opt/tools"]);
+				expect(persisted.agentEnv).toEqual({ AGENT_FLAG: "1", AGENT_HOME: join(tempHome, "agent-home") });
+				expect(persisted.dependencyHandoffContextEnabled).toBe(false);
+				expect(persisted.clineContextCompaction).toEqual({
+					reserveTokens: 64_000,
+					preserveRecentTokens: 8_000,
+				});
+
+				const reloaded = await loadRuntimeConfig(tempProject);
+				expect(reloaded.agentPathPrepend).toEqual([join(tempHome, "agent-bin"), "/opt/tools"]);
+				expect(reloaded.agentEnv).toEqual({ AGENT_FLAG: "1", AGENT_HOME: join(tempHome, "agent-home") });
+				expect(reloaded.dependencyHandoffContextEnabled).toBe(false);
+				expect(reloaded.clineContextCompaction.reserveTokens).toBe(64_000);
+				expect(reloaded.clineContextCompaction.preserveRecentTokens).toBe(8_000);
+
+				// Empty lists clear the keys entirely instead of persisting empty objects.
+				await updateRuntimeConfig(tempProject, { agentPathPrepend: [], agentEnv: {} });
+				const cleared = readPayload();
+				expect(cleared.agentPathPrepend).toBeUndefined();
+				expect(cleared.agentEnv).toBeUndefined();
+			});
+		} finally {
+			cleanupProject();
+			cleanupHome();
+		}
+	});
+
+	it("clamps and clears the context compaction token budgets on save", async () => {
+		const { path: tempHome, cleanup: cleanupHome } = createTempDir("kanban-home-runtime-config-compaction-save-");
+		const { path: tempProject, cleanup: cleanupProject } = createTempDir(
+			"kanban-project-runtime-config-compaction-save-",
+		);
+		const readPayload = () =>
+			JSON.parse(readFileSync(join(tempHome, ".cline", "kanban", "config.json"), "utf8")) as {
+				clineContextCompaction?: Record<string, unknown>;
+			};
+
+		try {
+			await withTemporaryEnv({ home: tempHome }, async () => {
+				await loadRuntimeConfig(tempProject);
+
+				const clamped = await updateRuntimeConfig(tempProject, {
+					clineContextCompaction: { reserveTokens: 10, preserveRecentTokens: 5_000_000 },
+				});
+				expect(clamped.clineContextCompaction).toEqual({
+					enabled: true,
+					strategy: "agentic",
+					reserveTokens: 1_000,
+					preserveRecentTokens: 1_000_000,
+				});
+
+				// Clearing a budget writes `null`, which is "no override" rather than 0.
+				const cleared = await updateRuntimeConfig(tempProject, {
+					clineContextCompaction: { reserveTokens: null, preserveRecentTokens: null },
+				});
+				expect(cleared.clineContextCompaction).toEqual({
+					enabled: true,
+					strategy: "agentic",
+					reserveTokens: null,
+					preserveRecentTokens: null,
+				});
+				expect(readPayload().clineContextCompaction).toBeUndefined();
+			});
+		} finally {
+			cleanupProject();
+			cleanupHome();
+		}
+	});
 });

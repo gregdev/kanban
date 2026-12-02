@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { runtimeBoardCardSchema } from "../../src/core/api-contract";
 import {
 	parseHookIngestRequest,
+	parseRuntimeConfigSaveRequest,
 	parseTaskSessionStartRequest,
 	parseWorkspaceFileSearchRequest,
 } from "../../src/core/api-validation";
@@ -140,5 +141,35 @@ describe("runtimeBoardCardSchema pendingGitAction", () => {
 				},
 			}),
 		).toThrow();
+	});
+});
+
+describe("parseRuntimeConfigSaveRequest", () => {
+	it("accepts the advanced settings fields", () => {
+		const parsed = parseRuntimeConfigSaveRequest({
+			agentPathPrepend: ["/opt/agent-tools/bin"],
+			agentEnv: { HTTPS_PROXY: "http://proxy:8080" },
+			dependencyHandoffContextEnabled: false,
+			clineContextCompaction: { reserveTokens: null, preserveRecentTokens: 8_000 },
+		});
+		expect(parsed.agentPathPrepend).toEqual(["/opt/agent-tools/bin"]);
+		expect(parsed.agentEnv).toEqual({ HTTPS_PROXY: "http://proxy:8080" });
+		expect(parsed.dependencyHandoffContextEnabled).toBe(false);
+		expect(parsed.clineContextCompaction).toEqual({ reserveTokens: null, preserveRecentTokens: 8_000 });
+	});
+
+	it("rejects non-string PATH entries", () => {
+		expect(() => parseRuntimeConfigSaveRequest({ agentPathPrepend: [42] })).toThrow();
+		expect(() => parseRuntimeConfigSaveRequest({ agentPathPrepend: "/opt/bin" })).toThrow();
+	});
+
+	it("rejects env values that are not strings", () => {
+		expect(() => parseRuntimeConfigSaveRequest({ agentEnv: { AGENT_FLAG: 1 } })).toThrow();
+		expect(() => parseRuntimeConfigSaveRequest({ agentEnv: { AGENT_FLAG: null } })).toThrow();
+	});
+
+	it("accepts an empty env key and leaves dropping it to normalization", () => {
+		const parsed = parseRuntimeConfigSaveRequest({ agentEnv: { "   ": "ignored" } });
+		expect(parsed.agentEnv).toEqual({ "   ": "ignored" });
 	});
 });

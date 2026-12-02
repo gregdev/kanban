@@ -1,0 +1,148 @@
+// Draft shape and pure helpers for the settings dialog's Advanced section.
+//
+// The dialog holds these values as form drafts (env rows keep their order and
+// stay editable, token budgets stay strings so an empty field can mean "no
+// override"). Everything that converts a draft into persisted values lives
+// here so it can be unit tested without mounting the dialog.
+import type { RuntimeConfigResponse } from "@/runtime/types";
+
+export interface AgentEnvDraftRow {
+	key: string;
+	value: string;
+}
+
+export interface AdvancedSettingsDraft {
+	agentPathPrepend: string[];
+	agentEnv: AgentEnvDraftRow[];
+	dependencyHandoffContextEnabled: boolean;
+	/** Empty string means "keep the SDK default" and persists as `null`. */
+	compactionReserveTokens: string;
+	/** Empty string means "keep the SDK default" and persists as `null`. */
+	compactionPreserveRecentTokens: string;
+}
+
+export function createEmptyAdvancedSettingsDraft(): AdvancedSettingsDraft {
+	return {
+		agentPathPrepend: [],
+		agentEnv: [],
+		dependencyHandoffContextEnabled: true,
+		compactionReserveTokens: "",
+		compactionPreserveRecentTokens: "",
+	};
+}
+
+function compactionTokensToDraft(value: number | null | undefined): string {
+	return typeof value === "number" && Number.isFinite(value) ? String(value) : "";
+}
+
+function agentEnvRecordToRows(record: Record<string, string> | null | undefined): AgentEnvDraftRow[] {
+	if (!record) {
+		return [];
+	}
+	return Object.entries(record).map(([key, value]) => ({ key, value }));
+}
+
+/** Seed the draft from the persisted runtime config (or the empty state). */
+export function createAdvancedSettingsDraft(config: RuntimeConfigResponse | null): AdvancedSettingsDraft {
+	return {
+		agentPathPrepend: [...(config?.agentPathPrepend ?? [])],
+		agentEnv: agentEnvRecordToRows(config?.agentEnv),
+		dependencyHandoffContextEnabled: config?.dependencyHandoffContextEnabled ?? true,
+		compactionReserveTokens: compactionTokensToDraft(config?.clineContextCompaction?.reserveTokens),
+		compactionPreserveRecentTokens: compactionTokensToDraft(config?.clineContextCompaction?.preserveRecentTokens),
+	};
+}
+
+/**
+ * Parse a token-budget draft. An empty field is a deliberate "no override", so
+ * it becomes `null` rather than `0` (which the runtime would clamp up to its
+ * minimum on the way in).
+ */
+export function parseCompactionTokenDraft(draft: string): number | null {
+	const trimmed = draft.trim();
+	if (!trimmed) {
+		return null;
+	}
+	const parsed = Number(trimmed);
+	if (!Number.isFinite(parsed)) {
+		return null;
+	}
+	return Math.round(parsed);
+}
+
+/** Trim, drop blank rows, and keep the user's ordering. */
+export function normalizeAgentPathPrependDraft(entries: readonly string[]): string[] {
+	return entries.map((entry) => entry.trim()).filter((entry) => entry.length > 0);
+}
+
+/**
+ * Build the `agentEnv` record sent to the runtime. Blank keys are skipped (the
+ * runtime's own `normalizeAgentEnv` drops them too) and a later duplicate wins,
+ * matching the persisted shape.
+ */
+export function buildAgentEnvRecord(rows: readonly AgentEnvDraftRow[]): Record<string, string> {
+	const record: Record<string, string> = {};
+	for (const row of rows) {
+		const key = row.key.trim();
+		if (!key) {
+			continue;
+		}
+		record[key] = row.value;
+	}
+	return record;
+}
+
+/** First key that appears more than once (trimmed), or null when all are unique. */
+export function findDuplicateAgentEnvKey(rows: readonly AgentEnvDraftRow[]): string | null {
+	const seen = new Set<string>();
+	for (const row of rows) {
+		const key = row.key.trim();
+		if (!key) {
+			continue;
+		}
+		if (seen.has(key)) {
+			return key;
+		}
+		seen.add(key);
+	}
+	return null;
+}
+
+export function areStringListsEqual(left: readonly string[], right: readonly string[]): boolean {
+	return left.length === right.length && left.every((entry, index) => entry === right[index]);
+}
+
+export function areAgentEnvRecordsEqual(left: Record<string, string>, right: Record<string, string>): boolean {
+	const leftKeys = Object.keys(left);
+	if (leftKeys.length !== Object.keys(right).length) {
+		return false;
+	}
+	return leftKeys.every((key) => left[key] === right[key]);
+}
+
+const WINDOWS_ABSOLUTE_PATH_PATTERN = /^[A-Za-z]:[\\/]/;
+const UNC_ABSOLUTE_PATH_PATTERN = /^\\\\/;
+const HOME_TOKEN_PATTERN = /^\$(?:\{HOME\}|HOME)(?![A-Za-z0-9_])/;
+
+/**
+ * Display-only sanity check for a PATH row. The runtime is the source of truth
+ * (`normalizeAgentPathPrepend` expands home tokens, drops relative entries and
+ * dedupes with the *runtime's* platform), so this only decides whether to warn
+ * that an entry will be dropped. Blank rows count as fine while being edited.
+ */
+export function looksLikeAbsoluteAgentPath(value: string): boolean {
+	const trimmed = value.trim();
+	if (!trimmed) {
+		return true;
+	}
+	if (trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+		return true;
+	}
+	if (trimmed.startsWith("/")) {
+		return true;
+	}
+	if (HOME_TOKEN_PATTERN.test(trimmed)) {
+		return true;
+	}
+	return WINDOWS_ABSOLUTE_PATH_PATTERN.test(trimmed) || UNC_ABSOLUTE_PATH_PATTERN.test(trimmed);
+}

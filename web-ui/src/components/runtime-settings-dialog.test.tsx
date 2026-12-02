@@ -220,6 +220,28 @@ const savedClineOauthConfig = {
 	},
 } as unknown as RuntimeConfigResponse;
 
+const savedAdvancedConfig = {
+	...savedClineOauthConfig,
+	agentPathPrepend: ["/opt/agent-tools/bin"],
+	agentEnv: { HTTPS_PROXY: "http://proxy.internal:8080" },
+	dependencyHandoffContextEnabled: false,
+	clineContextCompaction: {
+		enabled: true,
+		strategy: "agentic",
+		reserveTokens: null,
+		preserveRecentTokens: null,
+	},
+} as unknown as RuntimeConfigResponse;
+
+function findInputByAriaLabel(container: ParentNode, ariaLabel: string): HTMLInputElement | null {
+	return (container.querySelector(`input[aria-label="${ariaLabel}"]`) ?? null) as HTMLInputElement | null;
+}
+
+function findSwitchByAriaLabel(container: ParentNode, ariaLabel: string): HTMLButtonElement | null {
+	return (container.querySelector(`button[role="switch"][aria-label="${ariaLabel}"]`) ??
+		null) as HTMLButtonElement | null;
+}
+
 describe("RuntimeSettingsDialog", () => {
 	let container: HTMLDivElement;
 	let root: Root;
@@ -475,9 +497,12 @@ describe("RuntimeSettingsDialog", () => {
 			saveButton?.click();
 		});
 
-		// Only `enabled` is patched; strategy and token budgets stay config-file owned.
+		// Token budgets round-trip as their "no override" state, so an untouched
+		// budget never materializes as an explicit value.
 		expect(runtimeConfigSaveMock).toHaveBeenCalledWith(
-			expect.objectContaining({ clineContextCompaction: { enabled: false } }),
+			expect.objectContaining({
+				clineContextCompaction: { enabled: false, reserveTokens: null, preserveRecentTokens: null },
+			}),
 		);
 	});
 
@@ -531,5 +556,182 @@ describe("RuntimeSettingsDialog", () => {
 		});
 
 		expect(handleSaved).toHaveBeenCalledTimes(1);
+	});
+
+	it("renders the advanced section and saves PATH additions, masked env values, and the handoff toggle", async () => {
+		await act(async () => {
+			root.render(
+				<RuntimeSettingsDialog
+					open={true}
+					workspaceId={"workspace-1"}
+					initialConfig={savedAdvancedConfig}
+					onOpenChange={() => {}}
+				/>,
+			);
+		});
+
+		expect(findButtonByText(document.body, "Advanced")).toBeInstanceOf(HTMLButtonElement);
+		expect(findInputByAriaLabel(document.body, "PATH entry 1")?.value).toBe("/opt/agent-tools/bin");
+
+		// Env values may be secrets, so they start masked and only reveal on request.
+		expect(findInputByAriaLabel(document.body, "Environment variable 1 value")?.type).toBe("password");
+		expect(findInputByAriaLabel(document.body, "Environment variable 1 value")?.value).toBe(
+			"http://proxy.internal:8080",
+		);
+		await act(async () => {
+			findButtonByAriaLabel(document.body, "Reveal value for environment variable 1")?.click();
+		});
+		expect(findInputByAriaLabel(document.body, "Environment variable 1 value")?.type).toBe("text");
+
+		const handoffSwitch = findSwitchByAriaLabel(document.body, "Send handoff context to linked tasks");
+		expect(handoffSwitch).toBeInstanceOf(HTMLButtonElement);
+		expect(handoffSwitch?.getAttribute("aria-checked")).toBe("false");
+
+		await act(async () => {
+			findButtonByText(document.body, "Add directory")?.click();
+		});
+		await act(async () => {
+			const addedPathInput = findInputByAriaLabel(document.body, "PATH entry 2");
+			if (addedPathInput) {
+				setInputValue(addedPathInput, "/usr/local/bin");
+			}
+		});
+		// Reordering must change the order that is persisted, not just the display.
+		await act(async () => {
+			findButtonByAriaLabel(document.body, "Move PATH entry 2 up")?.click();
+		});
+		expect(findInputByAriaLabel(document.body, "PATH entry 1")?.value).toBe("/usr/local/bin");
+
+		await act(async () => {
+			findButtonByText(document.body, "Add variable")?.click();
+		});
+		await act(async () => {
+			const addedEnvName = findInputByAriaLabel(document.body, "Environment variable 2 name");
+			if (addedEnvName) {
+				setInputValue(addedEnvName, "NODE_EXTRA_CA_CERTS");
+			}
+		});
+		await act(async () => {
+			const addedEnvValue = findInputByAriaLabel(document.body, "Environment variable 2 value");
+			if (addedEnvValue) {
+				setInputValue(addedEnvValue, "~/ca.pem");
+			}
+		});
+
+		await act(async () => {
+			findSwitchByAriaLabel(document.body, "Send handoff context to linked tasks")?.click();
+		});
+
+		const reserveInput = document.getElementById("runtime-settings-compaction-reserve-tokens");
+		expect(reserveInput).toBeInstanceOf(HTMLInputElement);
+		await act(async () => {
+			if (reserveInput) {
+				setInputValue(reserveInput as HTMLInputElement, "60000");
+			}
+		});
+
+		const saveButton = findButtonByText(document.body, "Save");
+		expect(saveButton?.disabled).toBe(false);
+		await act(async () => {
+			saveButton?.click();
+		});
+
+		expect(runtimeConfigSaveMock).toHaveBeenCalledWith(
+			expect.objectContaining({
+				agentPathPrepend: ["/usr/local/bin", "/opt/agent-tools/bin"],
+				agentEnv: {
+					HTTPS_PROXY: "http://proxy.internal:8080",
+					NODE_EXTRA_CA_CERTS: "~/ca.pem",
+				},
+				dependencyHandoffContextEnabled: true,
+				clineContextCompaction: {
+					enabled: true,
+					reserveTokens: 60000,
+					preserveRecentTokens: null,
+				},
+			}),
+		);
+	});
+
+	it("persists a cleared compaction budget as null rather than zero", async () => {
+		await act(async () => {
+			root.render(
+				<RuntimeSettingsDialog
+					open={true}
+					workspaceId={"workspace-1"}
+					initialConfig={
+						{
+							...savedAdvancedConfig,
+							clineContextCompaction: {
+								enabled: true,
+								strategy: "agentic",
+								reserveTokens: 60_000,
+								preserveRecentTokens: 8_000,
+							},
+						} as RuntimeConfigResponse
+					}
+					onOpenChange={() => {}}
+				/>,
+			);
+		});
+
+		const reserveInput = document.getElementById("runtime-settings-compaction-reserve-tokens") as HTMLInputElement;
+		const preserveInput = document.getElementById(
+			"runtime-settings-compaction-preserve-recent-tokens",
+		) as HTMLInputElement;
+		expect(reserveInput?.value).toBe("60000");
+		expect(preserveInput?.value).toBe("8000");
+		expect(findButtonByText(document.body, "Save")?.disabled).toBe(true);
+
+		await act(async () => {
+			setInputValue(reserveInput, "");
+			setInputValue(preserveInput, "");
+		});
+
+		const saveButton = findButtonByText(document.body, "Save");
+		expect(saveButton?.disabled).toBe(false);
+		await act(async () => {
+			saveButton?.click();
+		});
+
+		expect(runtimeConfigSaveMock).toHaveBeenCalledWith(
+			expect.objectContaining({
+				clineContextCompaction: { enabled: true, reserveTokens: null, preserveRecentTokens: null },
+			}),
+		);
+	});
+
+	it("blocks saving duplicate agent env keys", async () => {
+		await act(async () => {
+			root.render(
+				<RuntimeSettingsDialog
+					open={true}
+					workspaceId={"workspace-1"}
+					initialConfig={savedAdvancedConfig}
+					onOpenChange={() => {}}
+				/>,
+			);
+		});
+
+		await act(async () => {
+			findButtonByText(document.body, "Add variable")?.click();
+		});
+		await act(async () => {
+			const duplicateNameInput = findInputByAriaLabel(document.body, "Environment variable 2 name");
+			if (duplicateNameInput) {
+				setInputValue(duplicateNameInput, "HTTPS_PROXY");
+			}
+		});
+
+		expect(document.body.textContent).toContain("is defined more than once");
+
+		const saveButton = findButtonByText(document.body, "Save");
+		expect(saveButton?.disabled).toBe(false);
+		await act(async () => {
+			saveButton?.click();
+		});
+
+		expect(runtimeConfigSaveMock).not.toHaveBeenCalled();
+		expect(document.body.textContent).toContain('Environment variable "HTTPS_PROXY" is defined more than once');
 	});
 });

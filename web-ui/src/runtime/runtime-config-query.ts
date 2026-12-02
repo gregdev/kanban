@@ -44,11 +44,16 @@ export interface RuntimeConfigSaveInput {
 	selectedShortcutLabel?: string | null;
 	agentAutonomousModeEnabled?: boolean;
 	agentCommandTimeoutSec?: number;
-	/** Patch, not a full object: `strategy`/token budgets on disk are preserved. */
+	/** Patch, not a full object: omitted fields keep their persisted value. */
 	clineContextCompaction?: RuntimeConfigSaveRequest["clineContextCompaction"];
+	/** Full replacement; the runtime normalizes entries before persisting. */
+	agentEnv?: Record<string, string>;
+	/** Full replacement; the runtime normalizes entries before persisting. */
+	agentPathPrepend?: string[];
 	shortcuts?: RuntimeProjectShortcut[];
 	readyForReviewNotificationsEnabled?: boolean;
 	autoResumeInterruptedTasks?: boolean;
+	dependencyHandoffContextEnabled?: boolean;
 	commitPromptTemplate?: string;
 	openPrPromptTemplate?: string;
 }

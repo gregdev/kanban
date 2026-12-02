@@ -969,6 +969,13 @@ export const runtimeConfigResponseSchema = z.object({
 	agentCommandTimeoutSec: z.number().int().min(MIN_AGENT_COMMAND_TIMEOUT_SEC).max(MAX_AGENT_COMMAND_TIMEOUT_SEC),
 	/** Native Cline SDK context compaction settings, absent on older runtimes. */
 	clineContextCompaction: runtimeClineContextCompactionConfigSchema.optional(),
+	/**
+	 * Extra environment variables applied to agent detection and task-agent
+	 * spawns. Values may be credentials, so the UI renders them masked.
+	 */
+	agentEnv: z.record(z.string(), z.string()).optional(),
+	/** Absolute directories prepended to PATH for detection and spawns. */
+	agentPathPrepend: z.array(z.string()).optional(),
 	debugModeEnabled: z.boolean().optional(),
 	effectiveCommand: z.string().nullable(),
 	globalConfigPath: z.string(),
@@ -1001,6 +1008,10 @@ export const runtimeConfigSaveRequestSchema = z.object({
 		.optional(),
 	/** Partial patch; omitted fields keep their current value. */
 	clineContextCompaction: runtimeClineContextCompactionConfigPatchSchema.optional(),
+	/** Full replacement: entries are normalized (home expansion, dedupe) on save. */
+	agentEnv: z.record(z.string(), z.string()).optional(),
+	/** Full replacement: entries are normalized (home expansion, dedupe) on save. */
+	agentPathPrepend: z.array(z.string()).optional(),
 	shortcuts: z.array(runtimeProjectShortcutSchema).optional(),
 	readyForReviewNotificationsEnabled: z.boolean().optional(),
 	autoResumeInterruptedTasks: z.boolean().optional(),

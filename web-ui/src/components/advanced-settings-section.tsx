@@ -1,0 +1,356 @@
+// Advanced (power user) settings: the knobs that used to require hand-editing
+// `~/.cline/kanban/config.json`.
+//
+// The dialog owns the draft state; this module only renders the controls and
+// keeps their local affordances (masked values, reordering) together.
+import {
+	MAX_CLINE_CONTEXT_COMPACTION_PRESERVE_RECENT_TOKENS,
+	MAX_CLINE_CONTEXT_COMPACTION_RESERVE_TOKENS,
+	MIN_CLINE_CONTEXT_COMPACTION_PRESERVE_RECENT_TOKENS,
+	MIN_CLINE_CONTEXT_COMPACTION_RESERVE_TOKENS,
+} from "@runtime-context-compaction";
+import { ArrowDown, ArrowUp, Eye, EyeOff, Plus, X } from "lucide-react";
+import { useState, type ReactElement } from "react";
+
+import {
+	type AdvancedSettingsDraft,
+	type AgentEnvDraftRow,
+	findDuplicateAgentEnvKey,
+	looksLikeAbsoluteAgentPath,
+} from "@/components/advanced-settings-draft";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/components/ui/cn";
+import { SettingsSwitch } from "@/components/ui/settings-switch";
+
+const FIELD_CLASS_NAME =
+	"h-7 w-full rounded-md border border-border bg-surface-2 px-2 text-xs text-text-primary placeholder:text-text-tertiary focus:border-border-focus focus:outline-none disabled:cursor-default disabled:opacity-40";
+const MONOSPACE_FIELD_CLASS_NAME = cn(FIELD_CLASS_NAME, "font-mono");
+const HELP_CLASS_NAME = "text-text-secondary text-[13px] m-0";
+
+function AgentPathPrependEditor({
+	entries,
+	onChange,
+	disabled,
+}: {
+	entries: readonly string[];
+	onChange: (next: string[]) => void;
+	disabled: boolean;
+}): ReactElement {
+	const moveEntry = (index: number, offset: number) => {
+		const target = index + offset;
+		if (target < 0 || target >= entries.length) {
+			return;
+		}
+		const next = [...entries];
+		const [moved] = next.splice(index, 1);
+		next.splice(target, 0, moved ?? "");
+		onChange(next);
+	};
+	const hasIgnoredEntry = entries.some((entry) => !looksLikeAbsoluteAgentPath(entry));
+
+	return (
+		<>
+			{entries.map((entry, index) => {
+				const entryLabel = `PATH entry ${index + 1}`;
+				return (
+					<div key={index} className="flex items-center gap-1.5 mb-1">
+						<input
+							value={entry}
+							aria-label={entryLabel}
+							placeholder="/absolute/directory or ~/bin"
+							onChange={(event) => {
+								const next = [...entries];
+								next[index] = event.target.value;
+								onChange(next);
+							}}
+							disabled={disabled}
+							autoComplete="off"
+							spellCheck={false}
+							className={MONOSPACE_FIELD_CLASS_NAME}
+						/>
+						<Button
+							variant="ghost"
+							size="sm"
+							icon={<ArrowUp size={14} />}
+							aria-label={`Move ${entryLabel} up`}
+							onClick={() => moveEntry(index, -1)}
+							disabled={disabled || index === 0}
+						/>
+						<Button
+							variant="ghost"
+							size="sm"
+							icon={<ArrowDown size={14} />}
+							aria-label={`Move ${entryLabel} down`}
+							onClick={() => moveEntry(index, 1)}
+							disabled={disabled || index === entries.length - 1}
+						/>
+						<Button
+							variant="ghost"
+							size="sm"
+							icon={<X size={14} />}
+							aria-label={`Remove ${entryLabel}`}
+							onClick={() => onChange(entries.filter((_, itemIndex) => itemIndex !== index))}
+							disabled={disabled}
+						/>
+					</div>
+				);
+			})}
+			<Button
+				variant="ghost"
+				size="sm"
+				icon={<Plus size={14} />}
+				onClick={() => onChange([...entries, ""])}
+				disabled={disabled}
+			>
+				Add directory
+			</Button>
+			{hasIgnoredEntry ? (
+				<p className="text-status-orange text-[13px] mt-1 mb-0">
+					Only absolute paths are used. Relative entries are dropped when this is saved.
+				</p>
+			) : null}
+		</>
+	);
+}
+
+function AgentEnvEditor({
+	rows,
+	onChange,
+	disabled,
+}: {
+	rows: readonly AgentEnvDraftRow[];
+	onChange: (next: AgentEnvDraftRow[]) => void;
+	disabled: boolean;
+}): ReactElement {
+	// Values may be credentials, so they render masked until the user asks to
+	// see one. Removing a row resets the reveal state so an index can never point
+	// at a different secret.
+	const [revealedRows, setRevealedRows] = useState<ReadonlySet<number>>(() => new Set<number>());
+	const duplicateKey = findDuplicateAgentEnvKey(rows);
+
+	const toggleReveal = (index: number) => {
+		setRevealedRows((current) => {
+			const next = new Set(current);
+			if (next.has(index)) {
+				next.delete(index);
+			} else {
+				next.add(index);
+			}
+			return next;
+		});
+	};
+
+	return (
+		<>
+			{rows.map((row, index) => {
+				const rowLabel = `environment variable ${index + 1}`;
+				const isRevealed = revealedRows.has(index);
+				return (
+					<div key={index} className="grid grid-cols-[1fr_1fr_auto_auto] gap-1.5 mb-1">
+						<input
+							value={row.key}
+							aria-label={`Environment variable ${index + 1} name`}
+							placeholder="NAME"
+							onChange={(event) => {
+								const next = [...rows];
+								next[index] = { ...row, key: event.target.value };
+								onChange(next);
+							}}
+							disabled={disabled}
+							autoComplete="off"
+							spellCheck={false}
+							className={MONOSPACE_FIELD_CLASS_NAME}
+						/>
+						<input
+							value={row.value}
+							aria-label={`Environment variable ${index + 1} value`}
+							placeholder="value"
+							type={isRevealed ? "text" : "password"}
+							onChange={(event) => {
+								const next = [...rows];
+								next[index] = { ...row, value: event.target.value };
+								onChange(next);
+							}}
+							disabled={disabled}
+							autoComplete="off"
+							spellCheck={false}
+							className={MONOSPACE_FIELD_CLASS_NAME}
+						/>
+						<Button
+							variant="ghost"
+							size="sm"
+							icon={isRevealed ? <EyeOff size={14} /> : <Eye size={14} />}
+							aria-label={`${isRevealed ? "Hide" : "Reveal"} value for ${rowLabel}`}
+							onClick={() => toggleReveal(index)}
+							disabled={disabled}
+						/>
+						<Button
+							variant="ghost"
+							size="sm"
+							icon={<X size={14} />}
+							aria-label={`Remove ${rowLabel}`}
+							onClick={() => {
+								setRevealedRows(new Set<number>());
+								onChange(rows.filter((_, itemIndex) => itemIndex !== index));
+							}}
+							disabled={disabled}
+						/>
+					</div>
+				);
+			})}
+			<Button
+				variant="ghost"
+				size="sm"
+				icon={<Plus size={14} />}
+				onClick={() => onChange([...rows, { key: "", value: "" }])}
+				disabled={disabled}
+			>
+				Add variable
+			</Button>
+			{duplicateKey ? (
+				<p className="text-status-red text-[13px] mt-1 mb-0">
+					{`"${duplicateKey}" is defined more than once. Rename one of them before saving.`}
+				</p>
+			) : null}
+		</>
+	);
+}
+
+function CompactionTokenField({
+	id,
+	label,
+	value,
+	min,
+	max,
+	helperText,
+	onChange,
+	disabled,
+}: {
+	id: string;
+	label: string;
+	value: string;
+	min: number;
+	max: number;
+	helperText: string;
+	onChange: (next: string) => void;
+	disabled: boolean;
+}): ReactElement {
+	return (
+		<div>
+			<label htmlFor={id} className="block text-[13px] text-text-primary mb-1">
+				{label}
+			</label>
+			<input
+				id={id}
+				type="number"
+				min={min}
+				max={max}
+				step={1000}
+				value={value}
+				placeholder="SDK default"
+				onChange={(event) => onChange(event.target.value)}
+				disabled={disabled}
+				className={FIELD_CLASS_NAME}
+			/>
+			<p className={cn(HELP_CLASS_NAME, "mt-1")}>{helperText}</p>
+		</div>
+	);
+}
+
+export function AdvancedSettingsSection({
+	draft,
+	onChange,
+	disabled,
+	showCompactionTuning,
+}: {
+	draft: AdvancedSettingsDraft;
+	onChange: (patch: Partial<AdvancedSettingsDraft>) => void;
+	disabled: boolean;
+	/** Native Cline is the only agent with SDK-side compaction. */
+	showCompactionTuning: boolean;
+}): ReactElement {
+	return (
+		<>
+			<div className="rounded-lg border border-border bg-surface-0 px-4 py-3 mb-4">
+				<h6 className="text-[12px] font-semibold uppercase tracking-wider text-text-secondary m-0 mb-1">
+					Agent PATH additions
+				</h6>
+				<p className={cn(HELP_CLASS_NAME, "mb-2")}>
+					Directories to prepend to <span className="font-mono">PATH</span> on this machine. Entries must be
+					directories, not executables, because the same list feeds agent detection and every task agent launch.
+					Use <span className="font-mono">~</span> or <span className="font-mono">$HOME</span> for your home
+					directory; duplicates are dropped and earlier entries win.
+				</p>
+				<AgentPathPrependEditor
+					entries={draft.agentPathPrepend}
+					onChange={(agentPathPrepend) => onChange({ agentPathPrepend })}
+					disabled={disabled}
+				/>
+			</div>
+
+			<div className="rounded-lg border border-border bg-surface-0 px-4 py-3 mb-4">
+				<h6 className="text-[12px] font-semibold uppercase tracking-wider text-text-secondary m-0 mb-1">
+					Agent environment
+				</h6>
+				<p className={cn(HELP_CLASS_NAME, "mb-2")}>
+					Variables injected into agent detection and every task agent launch, for example proxy settings, a custom
+					CA bundle, or git identity. A configured <span className="font-mono">PATH</span> replaces the inherited
+					one, so use the PATH additions above to extend it instead.
+				</p>
+				<AgentEnvEditor rows={draft.agentEnv} onChange={(agentEnv) => onChange({ agentEnv })} disabled={disabled} />
+				<p className="text-text-secondary text-[13px] mt-2 mb-0">
+					Values are stored in plaintext in <span className="font-mono">~/.cline/kanban/config.json</span>, so
+					anything you paste here is readable by anyone who can read that file.
+				</p>
+			</div>
+
+			<div className="rounded-lg border border-border bg-surface-0 px-4 py-3 mb-4">
+				<SettingsSwitch
+					label="Send handoff context to linked tasks"
+					checked={draft.dependencyHandoffContextEnabled}
+					onCheckedChange={(dependencyHandoffContextEnabled) => onChange({ dependencyHandoffContextEnabled })}
+					disabled={disabled}
+				/>
+				<p className="text-text-secondary text-[13px] ml-11 mt-1 mb-0">
+					When a task in Review or Done unblocks a backlog task that depends on it, the auto-started agent gets a
+					short note naming that prerequisite task and the commit it landed on. The note is added to that first
+					prompt only and is never written back to the card.
+				</p>
+			</div>
+
+			{showCompactionTuning ? (
+				<div className="rounded-lg border border-border bg-surface-0 px-4 py-3 mb-4">
+					<h6 className="text-[12px] font-semibold uppercase tracking-wider text-text-secondary m-0 mb-1">
+						Context compaction budgets
+					</h6>
+					<p className={cn(HELP_CLASS_NAME, "mb-3")}>
+						Optional token budgets for the native Cline agent. Leave a field empty to keep the SDK default; an
+						empty field is saved as no override, not as zero.
+					</p>
+					<div className="grid grid-cols-2 gap-3">
+						<CompactionTokenField
+							id="runtime-settings-compaction-reserve-tokens"
+							label="Reserve tokens"
+							value={draft.compactionReserveTokens}
+							min={MIN_CLINE_CONTEXT_COMPACTION_RESERVE_TOKENS}
+							max={MAX_CLINE_CONTEXT_COMPACTION_RESERVE_TOKENS}
+							helperText="Tokens held back from the model window: compaction starts once a request would exceed the window minus this reserve. Empty keeps the SDK default threshold ratio of 0.95, so the trigger scales with each model's window instead of being pinned to a fixed reserve."
+							onChange={(compactionReserveTokens) => onChange({ compactionReserveTokens })}
+							disabled={disabled}
+						/>
+						<CompactionTokenField
+							id="runtime-settings-compaction-preserve-recent-tokens"
+							label="Preserve recent tokens"
+							value={draft.compactionPreserveRecentTokens}
+							min={MIN_CLINE_CONTEXT_COMPACTION_PRESERVE_RECENT_TOKENS}
+							max={MAX_CLINE_CONTEXT_COMPACTION_PRESERVE_RECENT_TOKENS}
+							helperText="Recent conversation tokens the summariser keeps verbatim so the agent does not lose the work it just did. The SDK default is 20,000 tokens."
+							onChange={(compactionPreserveRecentTokens) => onChange({ compactionPreserveRecentTokens })}
+							disabled={disabled}
+						/>
+					</div>
+				</div>
+			) : null}
+		</>
+	);
+}

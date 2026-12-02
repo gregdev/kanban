@@ -4,13 +4,13 @@
 import * as RadixCheckbox from "@radix-ui/react-checkbox";
 import * as RadixPopover from "@radix-ui/react-popover";
 import * as RadixSelect from "@radix-ui/react-select";
-import * as RadixSwitch from "@radix-ui/react-switch";
 import { getRuntimeAgentCatalogEntry, getRuntimeLaunchSupportedAgentCatalog } from "@runtime-agent-catalog";
 import {
 	DEFAULT_AGENT_COMMAND_TIMEOUT_SEC,
 	MAX_AGENT_COMMAND_TIMEOUT_SEC,
 	MIN_AGENT_COMMAND_TIMEOUT_SEC,
 } from "@runtime-contract";
+import { normalizeRuntimeClineContextCompactionConfig } from "@runtime-context-compaction";
 import { areRuntimeProjectShortcutsEqual } from "@runtime-shortcuts";
 import {
 	Bell,
@@ -27,9 +27,22 @@ import {
 	Settings,
 	SlidersHorizontal,
 	SquareTerminal,
+	Wrench,
 	X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+	type AdvancedSettingsDraft,
+	areAgentEnvRecordsEqual,
+	areStringListsEqual,
+	buildAgentEnvRecord,
+	createAdvancedSettingsDraft,
+	createEmptyAdvancedSettingsDraft,
+	findDuplicateAgentEnvKey,
+	normalizeAgentPathPrependDraft,
+	parseCompactionTokenDraft,
+} from "@/components/advanced-settings-draft";
+import { AdvancedSettingsSection } from "@/components/advanced-settings-section";
 import { AccountOrganizationSection } from "@/components/shared/account-organization-section";
 import { ClineSetupSection } from "@/components/shared/cline-setup-section";
 import {
@@ -43,6 +56,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/components/ui/cn";
 import { Dialog, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { NativeSelect } from "@/components/ui/native-select";
+import { SettingsSwitch } from "@/components/ui/settings-switch";
 import { TerminalTypographySettings } from "@/components/terminal-typography-settings";
 import { TASK_GIT_BASE_REF_PROMPT_VARIABLE, type TaskGitAction } from "@/git-actions/build-task-git-action-prompt";
 import { useRuntimeSettingsClineController } from "@/hooks/use-runtime-settings-cline-controller";
@@ -108,7 +122,15 @@ export type RuntimeSettingsSection = "shortcuts";
 
 const SETTINGS_AGENT_ORDER: readonly RuntimeAgentId[] = ["cline", "claude", "codex", "droid", "kiro"];
 
-type SettingsNavId = "general" | "cline" | "git-prompts" | "notifications" | "appearance" | "terminal" | "project";
+type SettingsNavId =
+	| "general"
+	| "cline"
+	| "git-prompts"
+	| "notifications"
+	| "appearance"
+	| "terminal"
+	| "advanced"
+	| "project";
 
 const SETTINGS_NAV_ITEMS: ReadonlyArray<{
 	id: SettingsNavId;
@@ -122,6 +144,7 @@ const SETTINGS_NAV_ITEMS: ReadonlyArray<{
 	{ id: "notifications", label: "Notifications", icon: <Bell size={16} /> },
 	{ id: "appearance", label: "Appearance", icon: <Palette size={16} /> },
 	{ id: "terminal", label: "Terminal", icon: <SquareTerminal size={16} /> },
+	{ id: "advanced", label: "Advanced", icon: <Wrench size={16} /> },
 	{ id: "project", label: "Project", icon: <FolderOpen size={16} /> },
 ];
 
@@ -387,6 +410,7 @@ export function RuntimeSettingsDialog({
 	const [clineContextCompactionEnabled, setClineContextCompactionEnabled] = useState(true);
 	const [readyForReviewNotificationsEnabled, setReadyForReviewNotificationsEnabled] = useState(true);
 	const [autoResumeInterruptedTasks, setAutoResumeInterruptedTasks] = useState(false);
+	const [advancedSettings, setAdvancedSettings] = useState<AdvancedSettingsDraft>(createEmptyAdvancedSettingsDraft);
 	const [initialThemeId, setInitialThemeId] = useState<ThemeId>(readStoredThemeId);
 	const [draftThemeId, setDraftThemeId] = useState<ThemeId>(readStoredThemeId);
 	const [notificationPermission, setNotificationPermission] = useState<BrowserNotificationPermission>("unsupported");
@@ -467,6 +491,19 @@ export function RuntimeSettingsDialog({
 	const initialShortcuts = config?.shortcuts ?? [];
 	const initialCommitPromptTemplate = config?.commitPromptTemplate ?? "";
 	const initialOpenPrPromptTemplate = config?.openPrPromptTemplate ?? "";
+	const initialAdvancedSettings = useMemo(
+		() => createAdvancedSettingsDraft(config),
+		[
+			config?.agentEnv,
+			config?.agentPathPrepend,
+			config?.dependencyHandoffContextEnabled,
+			config?.clineContextCompaction?.reserveTokens,
+			config?.clineContextCompaction?.preserveRecentTokens,
+		],
+	);
+	const handleAdvancedSettingsChange = useCallback((patch: Partial<AdvancedSettingsDraft>) => {
+		setAdvancedSettings((current) => ({ ...current, ...patch }));
+	}, []);
 	const clineSettings = useRuntimeSettingsClineController({
 		open,
 		workspaceId,
@@ -501,6 +538,39 @@ export function RuntimeSettingsDialog({
 		if (autoResumeInterruptedTasks !== initialAutoResumeInterruptedTasks) {
 			return true;
 		}
+		if (
+			!areStringListsEqual(
+				normalizeAgentPathPrependDraft(advancedSettings.agentPathPrepend),
+				initialAdvancedSettings.agentPathPrepend,
+			)
+		) {
+			return true;
+		}
+		if (
+			!areAgentEnvRecordsEqual(
+				buildAgentEnvRecord(advancedSettings.agentEnv),
+				buildAgentEnvRecord(initialAdvancedSettings.agentEnv),
+			)
+		) {
+			return true;
+		}
+		if (
+			advancedSettings.dependencyHandoffContextEnabled !== initialAdvancedSettings.dependencyHandoffContextEnabled
+		) {
+			return true;
+		}
+		if (
+			parseCompactionTokenDraft(advancedSettings.compactionReserveTokens) !==
+			parseCompactionTokenDraft(initialAdvancedSettings.compactionReserveTokens)
+		) {
+			return true;
+		}
+		if (
+			parseCompactionTokenDraft(advancedSettings.compactionPreserveRecentTokens) !==
+			parseCompactionTokenDraft(initialAdvancedSettings.compactionPreserveRecentTokens)
+		) {
+			return true;
+		}
 		if (clineSettings.hasUnsavedChanges) {
 			return true;
 		}
@@ -524,6 +594,11 @@ export function RuntimeSettingsDialog({
 			normalizeTemplateForComparison(initialOpenPrPromptTemplate)
 		);
 	}, [
+		advancedSettings.agentEnv,
+		advancedSettings.agentPathPrepend,
+		advancedSettings.compactionPreserveRecentTokens,
+		advancedSettings.compactionReserveTokens,
+		advancedSettings.dependencyHandoffContextEnabled,
 		agentAutonomousModeEnabled,
 		agentCommandTimeoutSec,
 		autoResumeInterruptedTasks,
@@ -562,13 +637,19 @@ export function RuntimeSettingsDialog({
 		setShortcuts(config?.shortcuts ?? []);
 		setCommitPromptTemplate(config?.commitPromptTemplate ?? "");
 		setOpenPrPromptTemplate(config?.openPrPromptTemplate ?? "");
+		setAdvancedSettings(createAdvancedSettingsDraft(config));
 		setSaveError(null);
 	}, [
 		config?.agentAutonomousModeEnabled,
 		config?.agentCommandTimeoutSec,
+		config?.agentEnv,
+		config?.agentPathPrepend,
 		config?.autoResumeInterruptedTasks,
 		config?.clineContextCompaction?.enabled,
+		config?.clineContextCompaction?.preserveRecentTokens,
+		config?.clineContextCompaction?.reserveTokens,
 		config?.commitPromptTemplate,
+		config?.dependencyHandoffContextEnabled,
 		config?.openPrPromptTemplate,
 		config?.readyForReviewNotificationsEnabled,
 		config?.selectedAgentId,
@@ -724,6 +805,11 @@ export function RuntimeSettingsDialog({
 			const nextPermission = await requestBrowserNotificationPermission();
 			setNotificationPermission(nextPermission);
 		}
+		const duplicateAgentEnvKey = findDuplicateAgentEnvKey(advancedSettings.agentEnv);
+		if (duplicateAgentEnvKey) {
+			setSaveError(`Environment variable "${duplicateAgentEnvKey}" is defined more than once. Rename one first.`);
+			return;
+		}
 		if (selectedAgentId === "cline" && clineSettings.providerId.trim().length === 0) {
 			setSaveError("Choose a Cline provider before saving.");
 			return;
@@ -740,12 +826,29 @@ export function RuntimeSettingsDialog({
 				return;
 			}
 		}
+		// Normalize the token drafts exactly like the runtime would: an empty
+		// field is `null` (keep the SDK default), and non-empty values are
+		// clamped to the supported budget range.
+		const compactionPatch = normalizeRuntimeClineContextCompactionConfig(
+			{
+				enabled: clineContextCompactionEnabled,
+				reserveTokens: parseCompactionTokenDraft(advancedSettings.compactionReserveTokens),
+				preserveRecentTokens: parseCompactionTokenDraft(advancedSettings.compactionPreserveRecentTokens),
+			},
+			config.clineContextCompaction,
+		);
 		const saved = await save({
 			selectedAgentId,
 			agentAutonomousModeEnabled,
 			agentCommandTimeoutSec: clampAgentCommandTimeoutSec(agentCommandTimeoutSec),
-			// Patch only `enabled`; strategy and token budgets stay config-file owned.
-			clineContextCompaction: { enabled: clineContextCompactionEnabled },
+			clineContextCompaction: {
+				enabled: compactionPatch.enabled,
+				reserveTokens: compactionPatch.reserveTokens,
+				preserveRecentTokens: compactionPatch.preserveRecentTokens,
+			},
+			agentPathPrepend: normalizeAgentPathPrependDraft(advancedSettings.agentPathPrepend),
+			agentEnv: buildAgentEnvRecord(advancedSettings.agentEnv),
+			dependencyHandoffContextEnabled: advancedSettings.dependencyHandoffContextEnabled,
 			readyForReviewNotificationsEnabled,
 			autoResumeInterruptedTasks,
 			shortcuts,
@@ -891,18 +994,12 @@ export function RuntimeSettingsDialog({
 						) : null}
 						{selectedAgentId === "cline" ? (
 							<div className="mt-3">
-								<div className="flex items-center gap-2">
-									<RadixSwitch.Root
-										aria-label="Compact conversation context"
-										checked={clineContextCompactionEnabled}
-										disabled={controlsDisabled}
-										onCheckedChange={setClineContextCompactionEnabled}
-										className="relative h-5 w-9 rounded-full bg-surface-4 data-[state=checked]:bg-accent cursor-pointer disabled:opacity-40"
-									>
-										<RadixSwitch.Thumb className="block h-4 w-4 rounded-full bg-white shadow-sm transition-transform translate-x-0.5 data-[state=checked]:translate-x-[18px]" />
-									</RadixSwitch.Root>
-									<span className="text-[13px] text-text-primary">Compact conversation context</span>
-								</div>
+								<SettingsSwitch
+									label="Compact conversation context"
+									checked={clineContextCompactionEnabled}
+									disabled={controlsDisabled}
+									onCheckedChange={setClineContextCompactionEnabled}
+								/>
 								<p className="text-text-secondary text-[13px] ml-11 mt-1 mb-0">
 									When the conversation approaches the model's context window, summarise older turns and keep
 									working instead of failing the request. Leave this on unless you are debugging context
@@ -911,17 +1008,12 @@ export function RuntimeSettingsDialog({
 							</div>
 						) : null}
 						<div className="mt-4 border-t border-border pt-3">
-							<div className="flex items-center gap-2">
-								<RadixSwitch.Root
-									checked={autoResumeInterruptedTasks}
-									disabled={controlsDisabled}
-									onCheckedChange={setAutoResumeInterruptedTasks}
-									className="relative h-5 w-9 rounded-full bg-surface-4 data-[state=checked]:bg-accent cursor-pointer disabled:opacity-40"
-								>
-									<RadixSwitch.Thumb className="block h-4 w-4 rounded-full bg-white shadow-sm transition-transform translate-x-0.5 data-[state=checked]:translate-x-[18px]" />
-								</RadixSwitch.Root>
-								<span className="text-[13px] text-text-primary">Resume tasks interrupted by a restart</span>
-							</div>
+							<SettingsSwitch
+								label="Resume tasks interrupted by a restart"
+								checked={autoResumeInterruptedTasks}
+								disabled={controlsDisabled}
+								onCheckedChange={setAutoResumeInterruptedTasks}
+							/>
 							<p className="text-text-secondary text-[13px] ml-11 mt-1 mb-0">
 								When the runtime restarts, automatically resume up to 3 tasks that were running. Resumed turns
 								send the previous conversation back to the model provider, so this can consume tokens and incur
@@ -1033,17 +1125,12 @@ export function RuntimeSettingsDialog({
 						</h2>
 					</div>
 					<div className="rounded-lg border border-border bg-surface-0 px-4 py-3 mb-4">
-						<div className="flex items-center gap-2">
-							<RadixSwitch.Root
-								checked={readyForReviewNotificationsEnabled}
-								disabled={controlsDisabled}
-								onCheckedChange={setReadyForReviewNotificationsEnabled}
-								className="relative h-5 w-9 rounded-full bg-surface-4 data-[state=checked]:bg-accent cursor-pointer disabled:opacity-40"
-							>
-								<RadixSwitch.Thumb className="block h-4 w-4 rounded-full bg-white shadow-sm transition-transform translate-x-0.5 data-[state=checked]:translate-x-[18px]" />
-							</RadixSwitch.Root>
-							<span className="text-[13px] text-text-primary">Notify when a task is ready for review</span>
-						</div>
+						<SettingsSwitch
+							label="Notify when a task is ready for review"
+							checked={readyForReviewNotificationsEnabled}
+							disabled={controlsDisabled}
+							onCheckedChange={setReadyForReviewNotificationsEnabled}
+						/>
 						<div className="flex items-center gap-2 mt-2">
 							<p className="text-text-secondary text-[13px] m-0">
 								Browser permission: {formatNotificationPermissionStatus(notificationPermission)}
@@ -1172,6 +1259,22 @@ export function RuntimeSettingsDialog({
 						</h2>
 					</div>
 					<TerminalTypographySettings />
+
+					{/* ---- Advanced ---- */}
+					<div data-settings-section="advanced" />
+					<div className="sticky top-0 -mx-5 px-5 pt-4 pb-2 bg-surface-1 z-10">
+						<h2 className="flex items-center gap-2 text-base font-semibold text-text-primary m-0">
+							<Wrench size={16} className="text-text-secondary" />
+							Advanced
+						</h2>
+					</div>
+					<AdvancedSettingsSection
+						draft={advancedSettings}
+						onChange={handleAdvancedSettingsChange}
+						disabled={controlsDisabled}
+						showCompactionTuning={selectedAgentId === "cline"}
+					/>
+
 					<div data-settings-section="project" />
 					<div className="sticky top-0 -mx-5 px-5 pt-4 pb-2 bg-surface-1 z-10">
 						<h2 className="flex items-center gap-2 text-base font-semibold text-text-primary m-0">

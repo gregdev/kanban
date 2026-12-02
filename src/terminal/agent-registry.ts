@@ -113,6 +113,8 @@ export function buildRuntimeConfigResponse(
 		agentAutonomousModeEnabled: runtimeConfig.agentAutonomousModeEnabled,
 		agentCommandTimeoutSec: runtimeConfig.agentCommandTimeoutSec,
 		clineContextCompaction: runtimeConfig.clineContextCompaction,
+		agentEnv: runtimeConfig.agentEnv,
+		agentPathPrepend: runtimeConfig.agentPathPrepend,
 		debugModeEnabled: isRuntimeDebugModeEnabled(),
 		effectiveCommand,
 		globalConfigPath: runtimeConfig.globalConfigPath,
