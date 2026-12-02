@@ -1,3 +1,4 @@
+import { setConfiguredTaskTitleMaxChars } from "@runtime-task-title";
 import { useCallback, useEffect, useRef } from "react";
 
 import { fetchRuntimeConfig } from "@/runtime/runtime-config-query";
@@ -26,6 +27,16 @@ export function useRuntimeProjectConfig(workspaceId: string | null): UseRuntimeP
 			setConfigData(null);
 		}
 	}, [setConfigData, workspaceId]);
+
+	// Title derivation runs in the browser too (the new-task composer and the
+	// inline create card both prefill from the prompt), so the configured cap is
+	// published to the shared `task-title` module that those paths read.
+	const taskTitleMaxChars = configQuery.data?.taskTitleMaxChars;
+	useEffect(() => {
+		if (taskTitleMaxChars !== undefined) {
+			setConfiguredTaskTitleMaxChars(taskTitleMaxChars);
+		}
+	}, [taskTitleMaxChars]);
 
 	const refresh = useCallback(() => {
 		void configQuery.refetch();

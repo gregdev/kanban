@@ -503,6 +503,9 @@ export function createTerminalWebSocketBridge({
 					snapshot: snapshot?.snapshot ?? "",
 					cols: snapshot?.cols ?? null,
 					rows: snapshot?.rows ?? null,
+					// The viewer adopts the mirror's buffer size so a restore can never be
+					// longer than the terminal it lands in.
+					scrollback: snapshot?.scrollbackLines ?? null,
 				});
 			})
 			.catch(() => {
@@ -511,6 +514,7 @@ export function createTerminalWebSocketBridge({
 					snapshot: "",
 					cols: null,
 					rows: null,
+					scrollback: null,
 				});
 			});
 

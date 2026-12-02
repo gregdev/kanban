@@ -6,11 +6,15 @@
 import {
 	DEFAULT_MAX_CONCURRENT_TASK_SESSIONS,
 	DEFAULT_QUEUED_TASK_START_MAX_AGE_HOURS,
+	DEFAULT_TERMINAL_SCROLLBACK_LINES,
 	MAX_MAX_CONCURRENT_TASK_SESSIONS,
 	MAX_QUEUED_TASK_START_MAX_AGE_HOURS,
+	MAX_TERMINAL_SCROLLBACK_LINES,
 	MIN_MAX_CONCURRENT_TASK_SESSIONS,
 	MIN_QUEUED_TASK_START_MAX_AGE_HOURS,
+	MIN_TERMINAL_SCROLLBACK_LINES,
 } from "@runtime-contract";
+import { DEFAULT_TASK_TITLE_MAX_CHARS, MAX_TASK_TITLE_MAX_CHARS, MIN_TASK_TITLE_MAX_CHARS } from "@runtime-task-title";
 import {
 	MAX_CLINE_CONTEXT_COMPACTION_PRESERVE_RECENT_TOKENS,
 	MAX_CLINE_CONTEXT_COMPACTION_RESERVE_TOKENS,
@@ -360,6 +364,57 @@ export function AdvancedSettingsSection({
 						{`Default ${DEFAULT_QUEUED_TASK_START_MAX_AGE_HOURS}h. A queued start is the user asking for the task now, so an entry that could not run within this window is dropped instead of spawning an agent unattended later. A queued card shows a badge on the board and can be removed from the queue from its menu.`}
 					</p>
 				</div>
+			</div>
+
+			<div className="rounded-lg border border-border bg-surface-0 px-4 py-3 mb-4">
+				<h6 className="text-[12px] font-semibold uppercase tracking-wider text-text-secondary m-0 mb-1">
+					Terminal scrollback
+				</h6>
+				<label
+					htmlFor="runtime-settings-terminal-scrollback-lines"
+					className="block text-[13px] text-text-primary mb-1"
+				>
+					Scrollback lines per session
+				</label>
+				<input
+					id="runtime-settings-terminal-scrollback-lines"
+					type="number"
+					min={MIN_TERMINAL_SCROLLBACK_LINES}
+					max={MAX_TERMINAL_SCROLLBACK_LINES}
+					step={1_000}
+					value={draft.terminalScrollbackLines}
+					placeholder={String(DEFAULT_TERMINAL_SCROLLBACK_LINES)}
+					onChange={(event) => onChange({ terminalScrollbackLines: event.target.value })}
+					disabled={disabled}
+					className={cn(FIELD_CLASS_NAME, "w-28")}
+				/>
+				<p className={cn(HELP_CLASS_NAME, "mt-1")}>
+					{`Default ${DEFAULT_TERMINAL_SCROLLBACK_LINES.toLocaleString("en-US")} lines. This is the buffer the server keeps for every running terminal, so it is also the longest output a reattached viewer can be restored from. It is memory on the machine running Kanban, which is why the ceiling is bounded. A change applies to sessions started afterwards: terminals that are already running keep the buffer they started with.`}
+				</p>
+			</div>
+
+			<div className="rounded-lg border border-border bg-surface-0 px-4 py-3 mb-4">
+				<h6 className="text-[12px] font-semibold uppercase tracking-wider text-text-secondary m-0 mb-1">
+					Task titles
+				</h6>
+				<label htmlFor="runtime-settings-task-title-max-chars" className="block text-[13px] text-text-primary mb-1">
+					Maximum title length (characters)
+				</label>
+				<input
+					id="runtime-settings-task-title-max-chars"
+					type="number"
+					min={MIN_TASK_TITLE_MAX_CHARS}
+					max={MAX_TASK_TITLE_MAX_CHARS}
+					step={1}
+					value={draft.taskTitleMaxChars}
+					placeholder={String(DEFAULT_TASK_TITLE_MAX_CHARS)}
+					onChange={(event) => onChange({ taskTitleMaxChars: event.target.value })}
+					disabled={disabled}
+					className={cn(FIELD_CLASS_NAME, "w-20")}
+				/>
+				<p className={cn(HELP_CLASS_NAME, "mt-1")}>
+					{`Default ${DEFAULT_TASK_TITLE_MAX_CHARS}. A title derived from the prompt, or a title you typed, that is longer than this is cut and marked with an ellipsis. Lowering the cap re-truncates titles the next time the board is read.`}
+				</p>
 			</div>
 
 			<div className="rounded-lg border border-border bg-surface-0 px-4 py-3 mb-4">

@@ -78,6 +78,34 @@ describe("buildDisplayItems", () => {
 		});
 	});
 
+	describe("context radius", () => {
+		const countRowItems = (items: DiffDisplayItem[]): number => items.filter((item) => item.type === "row").length;
+
+		it("falls back to the default radius when the caller does not pass one", () => {
+			const rows = makeRowsWithChange(20, 20);
+			expect(countRowItems(buildDisplayItems(rows, {}))).toBe(CONTEXT_RADIUS * 2 + 1);
+			expect(countRowItems(buildDisplayItems(rows, {}, CONTEXT_RADIUS))).toBe(CONTEXT_RADIUS * 2 + 1);
+		});
+
+		it("keeps more context rows for a larger radius", () => {
+			const rows = makeRowsWithChange(20, 20);
+			// 20 context rows on each side of the change, 10 visible per side.
+			expect(countRowItems(buildDisplayItems(rows, {}, 10))).toBe(21);
+		});
+
+		it("stops collapsing entirely once the radius reaches the surrounding context", () => {
+			const rows = makeRowsWithChange(20, 20);
+			const items = buildDisplayItems(rows, {}, 15);
+			expect(items.every((item) => item.type === "row")).toBe(true);
+			expect(countRowItems(items)).toBe(rows.length);
+		});
+
+		it("keeps fewer context rows for a smaller radius", () => {
+			const rows = makeRowsWithChange(20, 20);
+			expect(countRowItems(buildDisplayItems(rows, {}, 1))).toBe(3);
+		});
+	});
+
 	describe("boolean expand (legacy)", () => {
 		it("marks block as expanded when expandedBlocks has true for the block id", () => {
 			const rows = makeContextRows(20);

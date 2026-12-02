@@ -195,6 +195,8 @@ function createRuntimeConfigState(): RuntimeConfigState {
 		linkedTaskAutostartEnabled: true,
 		maxConcurrentTaskSessions: 0,
 		queuedTaskStartMaxAgeHours: 24,
+		terminalScrollbackLines: 10_000,
+		taskTitleMaxChars: 80,
 		clineContextCompaction: {
 			enabled: true,
 			strategy: "agentic",

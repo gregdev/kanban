@@ -447,9 +447,17 @@ class PersistentTerminal {
 		snapshot: string,
 		cols: number | null | undefined,
 		rows: number | null | undefined,
+		scrollback: number | null | undefined,
 	): Promise<void> {
 		await this.terminalWriteQueue.catch(() => undefined);
 		this.terminal.reset();
+		// The restore frame carries the buffer size the server mirror actually
+		// keeps. Adopting it keeps the viewer's buffer in step with the server, so
+		// a configured scrollback neither hides restored lines (client smaller) nor
+		// claims lines the server can no longer replay (client larger).
+		if (scrollback && scrollback !== this.terminal.options.scrollback) {
+			this.terminal.options.scrollback = scrollback;
+		}
 		if (cols && rows && (this.terminal.cols !== cols || this.terminal.rows !== rows)) {
 			this.terminal.resize(cols, rows);
 		}
@@ -622,7 +630,7 @@ class PersistentTerminal {
 
 			if (payload.type === "restore") {
 				this.restoreCompleted = false;
-				void this.applyRestore(payload.snapshot, payload.cols, payload.rows)
+				void this.applyRestore(payload.snapshot, payload.cols, payload.rows, payload.scrollback)
 					.then(() => {
 						if (this.disposed || this.controlSocket !== controlSocket) {
 							return;

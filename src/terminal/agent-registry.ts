@@ -125,6 +125,8 @@ export function buildRuntimeConfigResponse(
 		linkedTaskAutostartEnabled: runtimeConfig.linkedTaskAutostartEnabled,
 		maxConcurrentTaskSessions: runtimeConfig.maxConcurrentTaskSessions,
 		queuedTaskStartMaxAgeHours: runtimeConfig.queuedTaskStartMaxAgeHours,
+		terminalScrollbackLines: runtimeConfig.terminalScrollbackLines,
+		taskTitleMaxChars: runtimeConfig.taskTitleMaxChars,
 		detectedCommands,
 		agents,
 		shortcuts: runtimeConfig.shortcuts,

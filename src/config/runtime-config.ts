@@ -9,15 +9,23 @@ import {
 	DEFAULT_AGENT_COMMAND_TIMEOUT_SEC,
 	DEFAULT_MAX_CONCURRENT_TASK_SESSIONS,
 	DEFAULT_QUEUED_TASK_START_MAX_AGE_HOURS,
+	DEFAULT_TERMINAL_SCROLLBACK_LINES,
 	MAX_AGENT_COMMAND_TIMEOUT_SEC,
 	MAX_MAX_CONCURRENT_TASK_SESSIONS,
 	MAX_QUEUED_TASK_START_MAX_AGE_HOURS,
+	MAX_TERMINAL_SCROLLBACK_LINES,
 	MIN_AGENT_COMMAND_TIMEOUT_SEC,
 	MIN_MAX_CONCURRENT_TASK_SESSIONS,
 	MIN_QUEUED_TASK_START_MAX_AGE_HOURS,
+	MIN_TERMINAL_SCROLLBACK_LINES,
 	type RuntimeAgentId,
 	type RuntimeProjectShortcut,
 } from "../core/api-contract";
+import {
+	DEFAULT_TASK_TITLE_MAX_CHARS,
+	normalizeTaskTitleMaxChars,
+	setConfiguredTaskTitleMaxChars,
+} from "../core/task-title";
 import {
 	areRuntimeClineContextCompactionConfigsEqual,
 	normalizeRuntimeClineContextCompactionConfig,
@@ -92,6 +100,13 @@ interface RuntimeGlobalConfigFileShape {
 	 */
 	queuedTaskStartMaxAgeHours?: number;
 	/**
+	 * Scrollback lines kept by the server-side terminal mirror. Read when a
+	 * mirror is constructed, so a change applies to sessions started afterwards.
+	 */
+	terminalScrollbackLines?: number;
+	/** Longest title (characters) task-title derivation may produce. */
+	taskTitleMaxChars?: number;
+	/**
 	 * SDK-side context compaction for native Cline sessions. Only overrides are
 	 * persisted; absence means the defaults (enabled, `agentic`).
 	 */
@@ -145,6 +160,13 @@ export interface RuntimeConfigState {
 	maxConcurrentTaskSessions: number;
 	/** Max age (hours) of a queued backlog start before it is dropped. */
 	queuedTaskStartMaxAgeHours: number;
+	/**
+	 * Scrollback lines kept by the server-side terminal mirror. Read when a
+	 * session's mirror is constructed, so a change applies from the next start.
+	 */
+	terminalScrollbackLines: number;
+	/** Longest title (characters) task-title derivation may produce. */
+	taskTitleMaxChars: number;
 	/** SDK-side context compaction for native Cline task sessions. */
 	clineContextCompaction: RuntimeClineContextCompactionConfig;
 	/**
@@ -201,6 +223,13 @@ export interface RuntimeConfigUpdateInput {
 	maxConcurrentTaskSessions?: number;
 	/** Max age (hours) of a queued backlog start before it is dropped. */
 	queuedTaskStartMaxAgeHours?: number;
+	/**
+	 * Scrollback lines kept by the server-side terminal mirror. Applies to
+	 * sessions started after the save; running sessions keep their buffer.
+	 */
+	terminalScrollbackLines?: number;
+	/** Longest title (characters) task-title derivation may produce. */
+	taskTitleMaxChars?: number;
 	/** Partial patch merged onto the current compaction settings. */
 	clineContextCompaction?: RuntimeClineContextCompactionConfigPatch;
 }
@@ -364,6 +393,18 @@ function normalizeQueuedTaskStartMaxAgeHours(value: unknown): number {
 	return Math.min(MAX_QUEUED_TASK_START_MAX_AGE_HOURS, Math.max(MIN_QUEUED_TASK_START_MAX_AGE_HOURS, rounded));
 }
 
+/**
+ * Clamps the terminal mirror's scrollback to the supported range. The ceiling is
+ * bounded because every running session holds this buffer on the runtime host.
+ */
+function normalizeTerminalScrollbackLines(value: unknown): number {
+	if (typeof value !== "number" || !Number.isFinite(value)) {
+		return DEFAULT_TERMINAL_SCROLLBACK_LINES;
+	}
+	const rounded = Math.round(value);
+	return Math.min(MAX_TERMINAL_SCROLLBACK_LINES, Math.max(MIN_TERMINAL_SCROLLBACK_LINES, rounded));
+}
+
 function normalizeShortcutLabel(value: unknown): string | null {
 	if (typeof value !== "string") {
 		return null;
@@ -441,6 +482,12 @@ function toRuntimeConfigState({
 	globalConfig: RuntimeGlobalConfigFileShape | null;
 	projectConfig: RuntimeProjectConfigFileShape | null;
 }): RuntimeConfigState {
+	// Title derivation also runs in synchronous, browser-safe code (the board
+	// schema transform), so the effective cap is published to `task-title` here.
+	// Every config read therefore refreshes it, including the startup read that
+	// happens before the first board parse.
+	const taskTitleMaxChars = normalizeTaskTitleMaxChars(globalConfig?.taskTitleMaxChars);
+	setConfiguredTaskTitleMaxChars(taskTitleMaxChars);
 	return {
 		globalConfigPath,
 		projectConfigPath,
@@ -479,6 +526,8 @@ function toRuntimeConfigState({
 		),
 		maxConcurrentTaskSessions: normalizeMaxConcurrentTaskSessions(globalConfig?.maxConcurrentTaskSessions),
 		queuedTaskStartMaxAgeHours: normalizeQueuedTaskStartMaxAgeHours(globalConfig?.queuedTaskStartMaxAgeHours),
+		terminalScrollbackLines: normalizeTerminalScrollbackLines(globalConfig?.terminalScrollbackLines),
+		taskTitleMaxChars: normalizeTaskTitleMaxChars(globalConfig?.taskTitleMaxChars),
 		clineContextCompaction: normalizeRuntimeClineContextCompactionConfig(globalConfig?.clineContextCompaction),
 		// `null` keeps "this project has not stored task defaults yet" visible to
 		// the client, which is what drives the one-time localStorage migration.
@@ -514,6 +563,8 @@ async function writeRuntimeGlobalConfigFile(
 		linkedTaskAutostartEnabled?: boolean;
 		maxConcurrentTaskSessions?: number;
 		queuedTaskStartMaxAgeHours?: number;
+		terminalScrollbackLines?: number;
+		taskTitleMaxChars?: number;
 		clineContextCompaction?: RuntimeClineContextCompactionConfig;
 	},
 ): Promise<void> {
@@ -568,6 +619,20 @@ async function writeRuntimeGlobalConfigFile(
 		config.queuedTaskStartMaxAgeHours === undefined
 			? existingQueuedTaskStartMaxAgeHours
 			: normalizeQueuedTaskStartMaxAgeHours(config.queuedTaskStartMaxAgeHours);
+	const existingTerminalScrollbackLines = hasOwnKey(existing, "terminalScrollbackLines")
+		? normalizeTerminalScrollbackLines(existing?.terminalScrollbackLines)
+		: DEFAULT_TERMINAL_SCROLLBACK_LINES;
+	const terminalScrollbackLines =
+		config.terminalScrollbackLines === undefined
+			? existingTerminalScrollbackLines
+			: normalizeTerminalScrollbackLines(config.terminalScrollbackLines);
+	const existingTaskTitleMaxChars = hasOwnKey(existing, "taskTitleMaxChars")
+		? normalizeTaskTitleMaxChars(existing?.taskTitleMaxChars)
+		: DEFAULT_TASK_TITLE_MAX_CHARS;
+	const taskTitleMaxChars =
+		config.taskTitleMaxChars === undefined
+			? existingTaskTitleMaxChars
+			: normalizeTaskTitleMaxChars(config.taskTitleMaxChars);
 	const commitPromptTemplate =
 		config.commitPromptTemplate === undefined
 			? DEFAULT_COMMIT_PROMPT_TEMPLATE
@@ -639,6 +704,14 @@ async function writeRuntimeGlobalConfigFile(
 	}
 	if (queuedTaskStartMaxAgeHours !== DEFAULT_QUEUED_TASK_START_MAX_AGE_HOURS) {
 		payload.queuedTaskStartMaxAgeHours = queuedTaskStartMaxAgeHours;
+	}
+	// Same rule for both tuning knobs: only a non-default value is written, so an
+	// untouched config keeps meaning "use the documented default".
+	if (terminalScrollbackLines !== DEFAULT_TERMINAL_SCROLLBACK_LINES) {
+		payload.terminalScrollbackLines = terminalScrollbackLines;
+	}
+	if (taskTitleMaxChars !== DEFAULT_TASK_TITLE_MAX_CHARS) {
+		payload.taskTitleMaxChars = taskTitleMaxChars;
 	}
 	if (hasOwnKey(existing, "commitPromptTemplate") || commitPromptTemplate !== DEFAULT_COMMIT_PROMPT_TEMPLATE) {
 		payload.commitPromptTemplate = commitPromptTemplate;
@@ -792,11 +865,17 @@ function createRuntimeConfigStateFromValues(input: {
 	linkedTaskAutostartEnabled?: boolean;
 	maxConcurrentTaskSessions?: number;
 	queuedTaskStartMaxAgeHours?: number;
+	terminalScrollbackLines?: number;
+	taskTitleMaxChars?: number;
 	clineContextCompaction?: RuntimeClineContextCompactionConfig;
 	taskDefaults?: RuntimeTaskDefaults | null;
 	worktreeSetup?: RuntimeWorktreeSetup | null;
 	webhooks?: RuntimeWebhookEndpoint[];
 }): RuntimeConfigState {
+	// Mirror `toRuntimeConfigState`: the save paths also produce the state the
+	// runtime keeps in memory, so they have to publish the title cap too.
+	const taskTitleMaxChars = normalizeTaskTitleMaxChars(input.taskTitleMaxChars);
+	setConfiguredTaskTitleMaxChars(taskTitleMaxChars);
 	return {
 		globalConfigPath: input.globalConfigPath,
 		projectConfigPath: input.projectConfigPath,
@@ -832,6 +911,8 @@ function createRuntimeConfigStateFromValues(input: {
 		),
 		maxConcurrentTaskSessions: normalizeMaxConcurrentTaskSessions(input.maxConcurrentTaskSessions),
 		queuedTaskStartMaxAgeHours: normalizeQueuedTaskStartMaxAgeHours(input.queuedTaskStartMaxAgeHours),
+		terminalScrollbackLines: normalizeTerminalScrollbackLines(input.terminalScrollbackLines),
+		taskTitleMaxChars,
 		clineContextCompaction: normalizeRuntimeClineContextCompactionConfig(input.clineContextCompaction),
 		taskDefaults: input.taskDefaults ? normalizeRuntimeTaskDefaults(input.taskDefaults) : null,
 		worktreeSetup: normalizeRuntimeWorktreeSetup(input.worktreeSetup),
@@ -862,6 +943,8 @@ export function toGlobalRuntimeConfigState(current: RuntimeConfigState): Runtime
 		linkedTaskAutostartEnabled: current.linkedTaskAutostartEnabled,
 		maxConcurrentTaskSessions: current.maxConcurrentTaskSessions,
 		queuedTaskStartMaxAgeHours: current.queuedTaskStartMaxAgeHours,
+		terminalScrollbackLines: current.terminalScrollbackLines,
+		taskTitleMaxChars: current.taskTitleMaxChars,
 		clineContextCompaction: current.clineContextCompaction,
 	});
 }
@@ -906,6 +989,8 @@ export async function saveRuntimeConfig(
 		linkedTaskAutostartEnabled?: boolean;
 		maxConcurrentTaskSessions?: number;
 		queuedTaskStartMaxAgeHours?: number;
+		terminalScrollbackLines?: number;
+		taskTitleMaxChars?: number;
 		clineContextCompaction?: RuntimeClineContextCompactionConfig;
 		/** `undefined` leaves whatever the project config already stores. */
 		taskDefaults?: RuntimeTaskDefaults | null;
@@ -932,6 +1017,8 @@ export async function saveRuntimeConfig(
 			linkedTaskAutostartEnabled: config.linkedTaskAutostartEnabled,
 			maxConcurrentTaskSessions: config.maxConcurrentTaskSessions,
 			queuedTaskStartMaxAgeHours: config.queuedTaskStartMaxAgeHours,
+			terminalScrollbackLines: config.terminalScrollbackLines,
+			taskTitleMaxChars: config.taskTitleMaxChars,
 			clineContextCompaction: config.clineContextCompaction,
 		});
 		await writeRuntimeProjectConfigFile(projectConfigPath, {
@@ -958,6 +1045,8 @@ export async function saveRuntimeConfig(
 			linkedTaskAutostartEnabled: config.linkedTaskAutostartEnabled,
 			maxConcurrentTaskSessions: config.maxConcurrentTaskSessions,
 			queuedTaskStartMaxAgeHours: config.queuedTaskStartMaxAgeHours,
+			terminalScrollbackLines: config.terminalScrollbackLines,
+			taskTitleMaxChars: config.taskTitleMaxChars,
 			taskDefaults: config.taskDefaults ?? null,
 			worktreeSetup: config.worktreeSetup ?? null,
 			webhooks: config.webhooks,
@@ -1016,6 +1105,14 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 				updates.queuedTaskStartMaxAgeHours === undefined
 					? current.queuedTaskStartMaxAgeHours
 					: normalizeQueuedTaskStartMaxAgeHours(updates.queuedTaskStartMaxAgeHours),
+			terminalScrollbackLines:
+				updates.terminalScrollbackLines === undefined
+					? current.terminalScrollbackLines
+					: normalizeTerminalScrollbackLines(updates.terminalScrollbackLines),
+			taskTitleMaxChars:
+				updates.taskTitleMaxChars === undefined
+					? current.taskTitleMaxChars
+					: normalizeTaskTitleMaxChars(updates.taskTitleMaxChars),
 			clineContextCompaction:
 				updates.clineContextCompaction === undefined
 					? current.clineContextCompaction
@@ -1060,6 +1157,8 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			nextConfig.linkedTaskAutostartEnabled !== current.linkedTaskAutostartEnabled ||
 			nextConfig.maxConcurrentTaskSessions !== current.maxConcurrentTaskSessions ||
 			nextConfig.queuedTaskStartMaxAgeHours !== current.queuedTaskStartMaxAgeHours ||
+			nextConfig.terminalScrollbackLines !== current.terminalScrollbackLines ||
+			nextConfig.taskTitleMaxChars !== current.taskTitleMaxChars ||
 			!areRuntimeClineContextCompactionConfigsEqual(
 				nextConfig.clineContextCompaction,
 				current.clineContextCompaction,
@@ -1088,6 +1187,8 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			linkedTaskAutostartEnabled: nextConfig.linkedTaskAutostartEnabled,
 			maxConcurrentTaskSessions: nextConfig.maxConcurrentTaskSessions,
 			queuedTaskStartMaxAgeHours: nextConfig.queuedTaskStartMaxAgeHours,
+			terminalScrollbackLines: nextConfig.terminalScrollbackLines,
+			taskTitleMaxChars: nextConfig.taskTitleMaxChars,
 			clineContextCompaction: nextConfig.clineContextCompaction,
 		});
 		await writeRuntimeProjectConfigFile(projectConfigPath, {
@@ -1114,6 +1215,8 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			linkedTaskAutostartEnabled: nextConfig.linkedTaskAutostartEnabled,
 			maxConcurrentTaskSessions: nextConfig.maxConcurrentTaskSessions,
 			queuedTaskStartMaxAgeHours: nextConfig.queuedTaskStartMaxAgeHours,
+			terminalScrollbackLines: nextConfig.terminalScrollbackLines,
+			taskTitleMaxChars: nextConfig.taskTitleMaxChars,
 			clineContextCompaction: nextConfig.clineContextCompaction,
 			taskDefaults: nextConfig.taskDefaults,
 			worktreeSetup: nextConfig.worktreeSetup,
@@ -1168,6 +1271,14 @@ export async function updateGlobalRuntimeConfig(
 					updates.queuedTaskStartMaxAgeHours === undefined
 						? current.queuedTaskStartMaxAgeHours
 						: normalizeQueuedTaskStartMaxAgeHours(updates.queuedTaskStartMaxAgeHours),
+				terminalScrollbackLines:
+					updates.terminalScrollbackLines === undefined
+						? current.terminalScrollbackLines
+						: normalizeTerminalScrollbackLines(updates.terminalScrollbackLines),
+				taskTitleMaxChars:
+					updates.taskTitleMaxChars === undefined
+						? current.taskTitleMaxChars
+						: normalizeTaskTitleMaxChars(updates.taskTitleMaxChars),
 				clineContextCompaction:
 					updates.clineContextCompaction === undefined
 						? current.clineContextCompaction
@@ -1192,6 +1303,8 @@ export async function updateGlobalRuntimeConfig(
 				nextConfig.linkedTaskAutostartEnabled !== current.linkedTaskAutostartEnabled ||
 				nextConfig.maxConcurrentTaskSessions !== current.maxConcurrentTaskSessions ||
 				nextConfig.queuedTaskStartMaxAgeHours !== current.queuedTaskStartMaxAgeHours ||
+				nextConfig.terminalScrollbackLines !== current.terminalScrollbackLines ||
+				nextConfig.taskTitleMaxChars !== current.taskTitleMaxChars ||
 				!areRuntimeClineContextCompactionConfigsEqual(
 					nextConfig.clineContextCompaction,
 					current.clineContextCompaction,
@@ -1216,6 +1329,8 @@ export async function updateGlobalRuntimeConfig(
 				linkedTaskAutostartEnabled: nextConfig.linkedTaskAutostartEnabled,
 				maxConcurrentTaskSessions: nextConfig.maxConcurrentTaskSessions,
 				queuedTaskStartMaxAgeHours: nextConfig.queuedTaskStartMaxAgeHours,
+				terminalScrollbackLines: nextConfig.terminalScrollbackLines,
+				taskTitleMaxChars: nextConfig.taskTitleMaxChars,
 				clineContextCompaction: nextConfig.clineContextCompaction,
 			});
 
@@ -1237,6 +1352,8 @@ export async function updateGlobalRuntimeConfig(
 				linkedTaskAutostartEnabled: nextConfig.linkedTaskAutostartEnabled,
 				maxConcurrentTaskSessions: nextConfig.maxConcurrentTaskSessions,
 				queuedTaskStartMaxAgeHours: nextConfig.queuedTaskStartMaxAgeHours,
+				terminalScrollbackLines: nextConfig.terminalScrollbackLines,
+				taskTitleMaxChars: nextConfig.taskTitleMaxChars,
 				clineContextCompaction: nextConfig.clineContextCompaction,
 				// Global saves never carry project-scoped settings; keep whatever the
 				// caller's state already had (normally null / empty).

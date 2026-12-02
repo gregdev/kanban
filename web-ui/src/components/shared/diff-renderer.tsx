@@ -3,6 +3,7 @@ import { ChevronDown, ChevronsUpDown, ChevronUp } from "lucide-react";
 import Prism from "prismjs";
 import { useCallback, useMemo, useState } from "react";
 
+import { DEFAULT_DIFF_VIEW_PREFERENCES } from "@/components/shared/diff-view-preferences";
 import "@/components/shared/prism-languages";
 import {
 	getHighlightedLineHtml,
@@ -11,9 +12,11 @@ import {
 	resolveSfcLineGrammars,
 } from "@/components/shared/prism-line-highlight";
 import { isSfcPath } from "@/components/shared/sfc-language";
+import { useDiffViewPreferences } from "@/components/shared/use-diff-view-preferences";
 import { Button } from "@/components/ui/button";
 
-export const CONTEXT_RADIUS = 3;
+/** Default context radius; the live value is a per-browser preference. */
+export const CONTEXT_RADIUS = DEFAULT_DIFF_VIEW_PREFERENCES.contextRadius;
 export const MIN_COLLAPSE_LINES = 8;
 export const INCREMENTAL_EXPAND_STEP = 20;
 export const INCREMENTAL_EXPAND_THRESHOLD = 40;
@@ -361,7 +364,11 @@ function enrichRowsWithInlineSegments(rows: UnifiedDiffRow[]): UnifiedDiffRow[] 
 	return result;
 }
 
-export function buildDisplayItems(rows: UnifiedDiffRow[], expandedBlocks: ExpandedBlockState): DiffDisplayItem[] {
+export function buildDisplayItems(
+	rows: UnifiedDiffRow[],
+	expandedBlocks: ExpandedBlockState,
+	contextRadius: number = CONTEXT_RADIUS,
+): DiffDisplayItem[] {
 	const changedIndices: number[] = [];
 	for (let index = 0; index < rows.length; index += 1) {
 		if (rows[index]?.variant !== "context") {
@@ -371,8 +378,8 @@ export function buildDisplayItems(rows: UnifiedDiffRow[], expandedBlocks: Expand
 
 	const nearbyContext = new Set<number>();
 	for (const changedIndex of changedIndices) {
-		const start = Math.max(0, changedIndex - CONTEXT_RADIUS);
-		const end = Math.min(rows.length - 1, changedIndex + CONTEXT_RADIUS);
+		const start = Math.max(0, changedIndex - contextRadius);
+		const end = Math.min(rows.length - 1, changedIndex + contextRadius);
 		for (let index = start; index <= end; index += 1) {
 			nearbyContext.add(index);
 		}
@@ -649,9 +656,13 @@ export function useIncrementalExpand(): {
 
 export function ReadOnlyUnifiedDiff({ rows, path }: { rows: UnifiedDiffRow[]; path: string }): React.ReactElement {
 	const { expandedBlocks, expandTop, expandBottom, expandAll } = useIncrementalExpand();
+	const { contextRadius } = useDiffViewPreferences();
 	const prismLanguage = useMemo(() => resolvePrismLanguage(path), [path]);
 	const prismGrammar = useMemo(() => resolvePrismGrammar(prismLanguage), [prismLanguage]);
-	const displayItems = useMemo(() => buildDisplayItems(rows, expandedBlocks), [expandedBlocks, rows]);
+	const displayItems = useMemo(
+		() => buildDisplayItems(rows, expandedBlocks, contextRadius),
+		[contextRadius, expandedBlocks, rows],
+	);
 
 	const renderRow = (row: UnifiedDiffRow): React.ReactElement => {
 		const baseClass =

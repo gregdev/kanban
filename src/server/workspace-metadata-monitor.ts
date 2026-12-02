@@ -7,6 +7,9 @@ import type {
 import { getGitSyncSummary, probeGitWorkspaceState } from "../workspace/git-sync";
 import { getTaskWorkspacePathInfo } from "../workspace/task-worktree";
 
+// Deliberately not a user setting: this is the lifetime of the monitor loop
+// itself (armed once per workspace), not a per-tick value, so exposing it
+// would mean re-arming a running loop rather than reading new config.
 const WORKSPACE_METADATA_POLL_INTERVAL_MS = 1_000;
 
 interface TrackedTaskWorkspace {

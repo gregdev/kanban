@@ -304,7 +304,11 @@ export async function createWorkspaceRegistry(deps: CreateWorkspaceRegistryDepen
 			return loaded;
 		}
 		const loading = (async () => {
-			const manager = new TerminalSessionManager();
+			// Terminal scrollback is a machine-wide setting, and the mirror reads it
+			// when a session starts, so a later save never resizes a live buffer.
+			const manager = new TerminalSessionManager({
+				getScrollbackLines: () => globalRuntimeConfig.terminalScrollbackLines,
+			});
 			try {
 				const existingWorkspace = await loadWorkspaceState(repoPath);
 				// Native Cline summaries are owned by the Cline session service. Hydrating

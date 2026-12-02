@@ -105,6 +105,8 @@ function createRuntimeConfig(overrides: Partial<RuntimeConfigState> = {}): Runti
 		linkedTaskAutostartEnabled: true,
 		maxConcurrentTaskSessions: 0,
 		queuedTaskStartMaxAgeHours: 24,
+		terminalScrollbackLines: 10_000,
+		taskTitleMaxChars: 80,
 		taskDefaults: null,
 		worktreeSetup: null,
 		webhooks: [],

@@ -34,6 +34,11 @@ import { getTaskWorkspacePathInfo } from "../workspace/task-worktree";
 /**
  * Evaluation cadence. Nothing here is latency critical: a slower interval
  * bounds the git-probe cost while still advancing cards promptly.
+ *
+ * Deliberately not a user setting. Unlike the terminal scrollback or the
+ * title cap, this is a server loop lifetime captured once when the loop is
+ * armed, not a value read per tick, so making it configurable would need a
+ * restart-and-rearm path for no user benefit.
  */
 const AUTO_REVIEW_EVALUATION_INTERVAL_MS = 5_000;
 

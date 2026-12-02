@@ -1,13 +1,14 @@
 // PTY-backed runtime for non-Cline task sessions and the workspace shell terminal.
 // It owns process lifecycle, terminal protocol filtering, and summary updates
 // for command-driven agents such as Claude Code, Codex, Gemini, and shell sessions.
-import type {
-	RuntimeTaskHookActivity,
-	RuntimeTaskImage,
-	RuntimeTaskSessionReviewReason,
-	RuntimeTaskSessionState,
-	RuntimeTaskSessionSummary,
-	RuntimeTaskTurnCheckpoint,
+import {
+	DEFAULT_TERMINAL_SCROLLBACK_LINES,
+	type RuntimeTaskHookActivity,
+	type RuntimeTaskImage,
+	type RuntimeTaskSessionReviewReason,
+	type RuntimeTaskSessionState,
+	type RuntimeTaskSessionSummary,
+	type RuntimeTaskTurnCheckpoint,
 } from "../core/api-contract";
 import {
 	type AgentAdapterLaunchInput,
@@ -209,9 +210,23 @@ function hasCodexStartupUiRendered(text: string): boolean {
 	return stripped.includes("openai codex (v");
 }
 
+export interface TerminalSessionManagerOptions {
+	/**
+	 * Scrollback lines for a newly created terminal mirror. Read per session
+	 * start, so a config change applies to sessions started afterwards and never
+	 * resizes a buffer that a live viewer is already restored from.
+	 */
+	getScrollbackLines?: () => number;
+}
+
 export class TerminalSessionManager implements TerminalSessionService {
 	private readonly entries = new Map<string, SessionEntry>();
 	private readonly summaryListeners = new Set<(summary: RuntimeTaskSessionSummary) => void>();
+	private readonly getScrollbackLines: () => number;
+
+	constructor(options: TerminalSessionManagerOptions = {}) {
+		this.getScrollbackLines = options.getScrollbackLines ?? (() => DEFAULT_TERMINAL_SCROLLBACK_LINES);
+	}
 
 	private trySendDeferredCodexStartupInput(taskId: string): boolean {
 		const entry = this.entries.get(taskId);
@@ -366,6 +381,7 @@ export class TerminalSessionManager implements TerminalSessionService {
 		const cols = Number.isFinite(request.cols) && (request.cols ?? 0) > 0 ? Math.floor(request.cols ?? 0) : 120;
 		const rows = Number.isFinite(request.rows) && (request.rows ?? 0) > 0 ? Math.floor(request.rows ?? 0) : 40;
 		const terminalStateMirror = new TerminalStateMirror(cols, rows, {
+			scrollbackLines: this.getScrollbackLines(),
 			onInputResponse: (data) => {
 				if (!entry.active || this.hasLiveOutputListener(entry)) {
 					return;
@@ -624,6 +640,7 @@ export class TerminalSessionManager implements TerminalSessionService {
 		const cols = Number.isFinite(request.cols) && (request.cols ?? 0) > 0 ? Math.floor(request.cols ?? 0) : 120;
 		const rows = Number.isFinite(request.rows) && (request.rows ?? 0) > 0 ? Math.floor(request.rows ?? 0) : 40;
 		const terminalStateMirror = new TerminalStateMirror(cols, rows, {
+			scrollbackLines: this.getScrollbackLines(),
 			onInputResponse: (data) => {
 				if (!entry.active || this.hasLiveOutputListener(entry)) {
 					return;

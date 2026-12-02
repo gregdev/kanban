@@ -12,6 +12,7 @@ import {
 	useIncrementalExpand,
 } from "@/components/shared/diff-renderer";
 import { useDiffLineHighlight } from "@/components/shared/diff-line-highlight";
+import { useDiffViewPreferences } from "@/components/shared/use-diff-view-preferences";
 import { Button } from "@/components/ui/button";
 import { ContextMenuArea, type ContextMenuSectionSpec } from "@/components/ui/context-menu";
 import type { RuntimeWorkspaceFileChange } from "@/runtime/types";
@@ -137,8 +138,12 @@ function UnifiedDiff({
 	onDeleteComment: (lineNumber: number, variant: "added" | "removed" | "context") => void;
 }): React.ReactElement {
 	const { expandedBlocks, expandTop, expandBottom, expandAll } = useIncrementalExpand();
+	const { contextRadius } = useDiffViewPreferences();
 	const rows = useMemo(() => buildUnifiedDiffRows(oldText, newText), [oldText, newText]);
-	const displayItems = useMemo(() => buildDisplayItems(rows, expandedBlocks), [expandedBlocks, rows]);
+	const displayItems = useMemo(
+		() => buildDisplayItems(rows, expandedBlocks, contextRadius),
+		[contextRadius, expandedBlocks, rows],
+	);
 	const lineHighlight = useDiffLineHighlight({ path, oldText, newText, displayItems });
 
 	const renderRow = (row: UnifiedDiffRow): React.ReactElement => {
@@ -332,8 +337,12 @@ function SplitDiff({
 	onDeleteComment: (lineNumber: number, variant: "added" | "removed" | "context") => void;
 }): React.ReactElement {
 	const { expandedBlocks, expandTop, expandBottom, expandAll } = useIncrementalExpand();
+	const { contextRadius } = useDiffViewPreferences();
 	const rows = useMemo(() => buildUnifiedDiffRows(oldText, newText), [oldText, newText]);
-	const displayItems = useMemo(() => buildDisplayItems(rows, expandedBlocks), [expandedBlocks, rows]);
+	const displayItems = useMemo(
+		() => buildDisplayItems(rows, expandedBlocks, contextRadius),
+		[contextRadius, expandedBlocks, rows],
+	);
 	const lineHighlight = useDiffLineHighlight({ path, oldText, newText, displayItems });
 
 	const renderSide = (row: UnifiedDiffRow, side: "left" | "right"): React.ReactElement => {

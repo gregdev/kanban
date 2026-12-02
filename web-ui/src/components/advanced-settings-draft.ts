@@ -7,11 +7,15 @@
 import {
 	DEFAULT_MAX_CONCURRENT_TASK_SESSIONS,
 	DEFAULT_QUEUED_TASK_START_MAX_AGE_HOURS,
+	DEFAULT_TERMINAL_SCROLLBACK_LINES,
 	MAX_MAX_CONCURRENT_TASK_SESSIONS,
 	MAX_QUEUED_TASK_START_MAX_AGE_HOURS,
+	MAX_TERMINAL_SCROLLBACK_LINES,
 	MIN_MAX_CONCURRENT_TASK_SESSIONS,
 	MIN_QUEUED_TASK_START_MAX_AGE_HOURS,
+	MIN_TERMINAL_SCROLLBACK_LINES,
 } from "@runtime-contract";
+import { DEFAULT_TASK_TITLE_MAX_CHARS, normalizeTaskTitleMaxChars } from "@runtime-task-title";
 
 import type { RuntimeConfigResponse } from "@/runtime/types";
 
@@ -32,6 +36,10 @@ export interface AdvancedSettingsDraft {
 	maxConcurrentTaskSessions: string;
 	/** Max age (hours) of a queued backlog start before it is dropped. */
 	queuedTaskStartMaxAgeHours: string;
+	/** Scrollback lines the server keeps per terminal session (applies on start). */
+	terminalScrollbackLines: string;
+	/** Longest title, in characters, that task-title derivation may produce. */
+	taskTitleMaxChars: string;
 	/** Empty string means "keep the SDK default" and persists as `null`. */
 	compactionReserveTokens: string;
 	/** Empty string means "keep the SDK default" and persists as `null`. */
@@ -46,6 +54,8 @@ export function createEmptyAdvancedSettingsDraft(): AdvancedSettingsDraft {
 		linkedTaskAutostartEnabled: true,
 		maxConcurrentTaskSessions: String(DEFAULT_MAX_CONCURRENT_TASK_SESSIONS),
 		queuedTaskStartMaxAgeHours: String(DEFAULT_QUEUED_TASK_START_MAX_AGE_HOURS),
+		terminalScrollbackLines: String(DEFAULT_TERMINAL_SCROLLBACK_LINES),
+		taskTitleMaxChars: String(DEFAULT_TASK_TITLE_MAX_CHARS),
 		compactionReserveTokens: "",
 		compactionPreserveRecentTokens: "",
 	};
@@ -71,6 +81,8 @@ export function createAdvancedSettingsDraft(config: RuntimeConfigResponse | null
 		linkedTaskAutostartEnabled: config?.linkedTaskAutostartEnabled ?? true,
 		maxConcurrentTaskSessions: String(config?.maxConcurrentTaskSessions ?? DEFAULT_MAX_CONCURRENT_TASK_SESSIONS),
 		queuedTaskStartMaxAgeHours: String(config?.queuedTaskStartMaxAgeHours ?? DEFAULT_QUEUED_TASK_START_MAX_AGE_HOURS),
+		terminalScrollbackLines: String(config?.terminalScrollbackLines ?? DEFAULT_TERMINAL_SCROLLBACK_LINES),
+		taskTitleMaxChars: String(config?.taskTitleMaxChars ?? DEFAULT_TASK_TITLE_MAX_CHARS),
 		compactionReserveTokens: compactionTokensToDraft(config?.clineContextCompaction?.reserveTokens),
 		compactionPreserveRecentTokens: compactionTokensToDraft(config?.clineContextCompaction?.preserveRecentTokens),
 	};
@@ -116,6 +128,39 @@ export function parseQueuedTaskStartMaxAgeHoursDraft(draft: string): number {
 		MAX_QUEUED_TASK_START_MAX_AGE_HOURS,
 		Math.max(MIN_QUEUED_TASK_START_MAX_AGE_HOURS, Math.round(parsed)),
 	);
+}
+
+/**
+ * Parse the terminal scrollback draft. Like the session cap, the runtime clamps
+ * the value; the dialog only needs to agree with it so the dirty flag is right.
+ */
+export function parseTerminalScrollbackLinesDraft(draft: string): number {
+	const trimmed = draft.trim();
+	if (!trimmed) {
+		return DEFAULT_TERMINAL_SCROLLBACK_LINES;
+	}
+	const parsed = Number(trimmed);
+	if (!Number.isFinite(parsed)) {
+		return DEFAULT_TERMINAL_SCROLLBACK_LINES;
+	}
+	return Math.min(MAX_TERMINAL_SCROLLBACK_LINES, Math.max(MIN_TERMINAL_SCROLLBACK_LINES, Math.round(parsed)));
+}
+
+/**
+ * Parse the task-title cap draft. Normalization is shared with the runtime
+ * (`normalizeTaskTitleMaxChars`), so a draft can never disagree with the value
+ * the persisted config will report back.
+ */
+export function parseTaskTitleMaxCharsDraft(draft: string): number {
+	const trimmed = draft.trim();
+	if (!trimmed) {
+		return DEFAULT_TASK_TITLE_MAX_CHARS;
+	}
+	const parsed = Number(trimmed);
+	if (!Number.isFinite(parsed)) {
+		return DEFAULT_TASK_TITLE_MAX_CHARS;
+	}
+	return normalizeTaskTitleMaxChars(parsed);
 }
 
 export function parseCompactionTokenDraft(draft: string): number | null {

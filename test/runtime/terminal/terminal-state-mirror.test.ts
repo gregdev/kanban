@@ -55,6 +55,29 @@ describe("TerminalStateMirror", () => {
 		expect(snapshot.snapshot).toContain("after resize");
 	});
 
+	it("keeps only the configured scrollback and reports it in the snapshot", async () => {
+		const mirror = new TerminalStateMirror(80, 24, { scrollbackLines: 100 });
+		mirrors.push(mirror);
+
+		const lines = Array.from({ length: 400 }, (_, index) => `line ${index + 1}`).join("\r\n");
+		mirror.applyOutput(Buffer.from(lines, "utf8"));
+
+		const snapshot = await mirror.getSnapshot();
+
+		expect(snapshot.scrollbackLines).toBe(100);
+		// The oldest lines have been dropped instead of growing the buffer.
+		expect(snapshot.snapshot).not.toContain("line 1\r\n");
+		expect(snapshot.snapshot).toContain("line 400");
+	});
+
+	it("falls back to the documented default scrollback", async () => {
+		const mirror = createMirror();
+
+		const snapshot = await mirror.getSnapshot();
+
+		expect(snapshot.scrollbackLines).toBe(10_000);
+	});
+
 	it("emits terminal query responses through the optional callback", async () => {
 		const onInputResponse = vi.fn();
 		const mirror = new TerminalStateMirror(80, 24, {

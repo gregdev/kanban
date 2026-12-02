@@ -1,3 +1,4 @@
+import { DEFAULT_TERMINAL_SCROLLBACK_LINES } from "@runtime-contract";
 import type { ITerminalOptions } from "@xterm/xterm";
 
 import type { ThemeTerminalColors } from "@/hooks/use-theme";
@@ -41,7 +42,9 @@ export function createKanbanTerminalOptions({
 		rightClickSelectsWord: false,
 		scrollOnEraseInDisplay: true,
 		scrollOnUserInput: true,
-		scrollback: 10_000,
+		// Only the initial buffer size: the restore frame from the server sends the
+		// mirror's configured size, which the viewer adopts (see applyRestore).
+		scrollback: DEFAULT_TERMINAL_SCROLLBACK_LINES,
 		smoothScrollDuration: 0,
 		theme: {
 			background: terminalBackgroundColor,

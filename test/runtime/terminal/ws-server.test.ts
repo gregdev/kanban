@@ -65,6 +65,7 @@ class FakeTerminalManager implements TerminalSessionService {
 		snapshot: "",
 		cols: 80,
 		rows: 24,
+		scrollbackLines: 10_000,
 	}));
 	recoverStaleSession = vi.fn(() => createSummary());
 	writeInput = vi.fn(() => createSummary());

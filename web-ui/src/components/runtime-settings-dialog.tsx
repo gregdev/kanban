@@ -43,6 +43,8 @@ import {
 	parseCompactionTokenDraft,
 	parseMaxConcurrentTaskSessionsDraft,
 	parseQueuedTaskStartMaxAgeHoursDraft,
+	parseTaskTitleMaxCharsDraft,
+	parseTerminalScrollbackLinesDraft,
 } from "@/components/advanced-settings-draft";
 import { AdvancedSettingsSection } from "@/components/advanced-settings-section";
 import { WebhookSettingsSection } from "@/components/webhook-settings-section";
@@ -74,6 +76,7 @@ import { cn } from "@/components/ui/cn";
 import { Dialog, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { NativeSelect } from "@/components/ui/native-select";
 import { SettingsSwitch } from "@/components/ui/settings-switch";
+import { DiffViewSettings } from "@/components/diff-view-settings";
 import { TerminalTypographySettings } from "@/components/terminal-typography-settings";
 import {
 	areWorktreeSetupDraftsEqual,
@@ -531,6 +534,8 @@ export function RuntimeSettingsDialog({
 			config?.linkedTaskAutostartEnabled,
 			config?.maxConcurrentTaskSessions,
 			config?.queuedTaskStartMaxAgeHours,
+			config?.taskTitleMaxChars,
+			config?.terminalScrollbackLines,
 			config?.clineContextCompaction?.reserveTokens,
 			config?.clineContextCompaction?.preserveRecentTokens,
 		],
@@ -622,6 +627,18 @@ export function RuntimeSettingsDialog({
 			return true;
 		}
 		if (
+			parseTerminalScrollbackLinesDraft(advancedSettings.terminalScrollbackLines) !==
+			parseTerminalScrollbackLinesDraft(initialAdvancedSettings.terminalScrollbackLines)
+		) {
+			return true;
+		}
+		if (
+			parseTaskTitleMaxCharsDraft(advancedSettings.taskTitleMaxChars) !==
+			parseTaskTitleMaxCharsDraft(initialAdvancedSettings.taskTitleMaxChars)
+		) {
+			return true;
+		}
+		if (
 			parseCompactionTokenDraft(advancedSettings.compactionReserveTokens) !==
 			parseCompactionTokenDraft(initialAdvancedSettings.compactionReserveTokens)
 		) {
@@ -673,6 +690,8 @@ export function RuntimeSettingsDialog({
 		advancedSettings.linkedTaskAutostartEnabled,
 		advancedSettings.maxConcurrentTaskSessions,
 		advancedSettings.queuedTaskStartMaxAgeHours,
+		advancedSettings.taskTitleMaxChars,
+		advancedSettings.terminalScrollbackLines,
 		agentAutonomousModeEnabled,
 		agentCommandTimeoutSec,
 		autoResumeInterruptedTasks,
@@ -949,6 +968,8 @@ export function RuntimeSettingsDialog({
 			linkedTaskAutostartEnabled: advancedSettings.linkedTaskAutostartEnabled,
 			maxConcurrentTaskSessions: parseMaxConcurrentTaskSessionsDraft(advancedSettings.maxConcurrentTaskSessions),
 			queuedTaskStartMaxAgeHours: parseQueuedTaskStartMaxAgeHoursDraft(advancedSettings.queuedTaskStartMaxAgeHours),
+			terminalScrollbackLines: parseTerminalScrollbackLinesDraft(advancedSettings.terminalScrollbackLines),
+			taskTitleMaxChars: parseTaskTitleMaxCharsDraft(advancedSettings.taskTitleMaxChars),
 			readyForReviewNotificationsEnabled,
 			autoResumeInterruptedTasks,
 			shortcuts,
@@ -1356,6 +1377,7 @@ export function RuntimeSettingsDialog({
 							Reset sidebar, split pane, and terminal resize customizations back to their defaults.
 						</p>
 					</div>
+					<DiffViewSettings />
 
 					{/* ---- Terminal ---- */}
 					<div data-settings-section="terminal" />

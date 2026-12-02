@@ -1369,4 +1369,68 @@ describe("runtime-config auto agent selection", { concurrent: false }, () => {
 			cleanupHome();
 		}
 	});
+
+	it("round-trips the terminal scrollback and the task-title cap", async () => {
+		const { path: tempHome, cleanup: cleanupHome } = createTempDir("kanban-home-runtime-config-limits-");
+		const { path: tempProject, cleanup: cleanupProject } = createTempDir("kanban-project-runtime-config-limits-");
+		const readPayload = () =>
+			JSON.parse(readFileSync(join(tempHome, ".cline", "kanban", "config.json"), "utf8")) as {
+				terminalScrollbackLines?: number;
+				taskTitleMaxChars?: number;
+			};
+
+		try {
+			// Seed an empty config so the file exists even when no agent is
+			// auto-selected on this machine.
+			mkdirSync(join(tempHome, ".cline", "kanban"), { recursive: true });
+			writeFileSync(join(tempHome, ".cline", "kanban", "config.json"), "{}", "utf8");
+
+			await withTemporaryEnv({ home: tempHome }, async () => {
+				// The documented defaults, and neither key materialized on disk.
+				const initial = await loadRuntimeConfig(tempProject);
+				expect(initial.terminalScrollbackLines).toBe(10_000);
+				expect(initial.taskTitleMaxChars).toBe(80);
+				expect(readPayload().terminalScrollbackLines).toBeUndefined();
+				expect(readPayload().taskTitleMaxChars).toBeUndefined();
+
+				const updated = await updateRuntimeConfig(tempProject, {
+					terminalScrollbackLines: 40_000,
+					taskTitleMaxChars: 120,
+				});
+				expect(updated.terminalScrollbackLines).toBe(40_000);
+				expect(updated.taskTitleMaxChars).toBe(120);
+				expect(readPayload().terminalScrollbackLines).toBe(40_000);
+				expect(readPayload().taskTitleMaxChars).toBe(120);
+
+				const reloaded = await loadRuntimeConfig(tempProject);
+				expect(reloaded.terminalScrollbackLines).toBe(40_000);
+				expect(reloaded.taskTitleMaxChars).toBe(120);
+
+				// Both clamp to their supported window instead of taking any number.
+				const clampedHigh = await updateRuntimeConfig(tempProject, {
+					terminalScrollbackLines: 10_000_000,
+					taskTitleMaxChars: 5_000,
+				});
+				expect(clampedHigh.terminalScrollbackLines).toBe(200_000);
+				expect(clampedHigh.taskTitleMaxChars).toBe(200);
+				const clampedLow = await updateRuntimeConfig(tempProject, {
+					terminalScrollbackLines: 1,
+					taskTitleMaxChars: 1,
+				});
+				expect(clampedLow.terminalScrollbackLines).toBe(1_000);
+				expect(clampedLow.taskTitleMaxChars).toBe(40);
+
+				// Back to the defaults drops both keys again.
+				await updateRuntimeConfig(tempProject, {
+					terminalScrollbackLines: 10_000,
+					taskTitleMaxChars: 80,
+				});
+				expect(readPayload().terminalScrollbackLines).toBeUndefined();
+				expect(readPayload().taskTitleMaxChars).toBeUndefined();
+			});
+		} finally {
+			cleanupProject();
+			cleanupHome();
+		}
+	});
 });

@@ -1,6 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
-import { deriveTaskTitleFromPrompt, resolveTaskTitle } from "../../src/core/task-title.js";
+import {
+	DEFAULT_TASK_TITLE_MAX_CHARS,
+	deriveTaskTitleFromPrompt,
+	getConfiguredTaskTitleMaxChars,
+	normalizeTaskTitleMaxChars,
+	resolveTaskTitle,
+	setConfiguredTaskTitleMaxChars,
+} from "../../src/core/task-title.js";
 
 describe("task title helpers", () => {
 	it("derives a title from the first non-empty prompt line", () => {
@@ -57,5 +64,43 @@ describe("task title helpers", () => {
 
 	it("handles a prompt that is only an XML tag", () => {
 		expect(deriveTaskTitleFromPrompt("<user_input>")).toBe("");
+	});
+
+	it("clamps the configured cap to the supported window", () => {
+		expect(normalizeTaskTitleMaxChars(120)).toBe(120);
+		expect(normalizeTaskTitleMaxChars(5)).toBe(40);
+		expect(normalizeTaskTitleMaxChars(5_000)).toBe(200);
+		expect(normalizeTaskTitleMaxChars(Number.NaN)).toBe(DEFAULT_TASK_TITLE_MAX_CHARS);
+		expect(normalizeTaskTitleMaxChars("120")).toBe(DEFAULT_TASK_TITLE_MAX_CHARS);
+	});
+});
+
+describe("task title cap", () => {
+	const longLine = "x".repeat(300);
+
+	afterEach(() => {
+		// Never leak a non-default cap into another test file's module graph.
+		setConfiguredTaskTitleMaxChars(undefined);
+	});
+
+	it("uses an explicit cap when one is passed", () => {
+		expect(deriveTaskTitleFromPrompt(longLine, 40)).toBe(`${"x".repeat(40)}…`);
+		expect(resolveTaskTitle(longLine, "prompt", 60)).toBe(`${"x".repeat(60)}…`);
+		// A title shorter than the cap is left untouched.
+		expect(resolveTaskTitle("Short title", "prompt", 60)).toBe("Short title");
+	});
+
+	it("honours a configured cap on every derivation path", () => {
+		expect(setConfiguredTaskTitleMaxChars(120)).toBe(120);
+		expect(getConfiguredTaskTitleMaxChars()).toBe(120);
+		// Fits inside 120 characters, so the default cap of 80 must not cut it.
+		expect(deriveTaskTitleFromPrompt(longLine)).toBe(`${"x".repeat(120)}…`);
+		expect(resolveTaskTitle(longLine, "prompt")).toBe(`${"x".repeat(120)}…`);
+	});
+
+	it("falls back to the default cap for an invalid configured value", () => {
+		setConfiguredTaskTitleMaxChars(Number.POSITIVE_INFINITY);
+		expect(getConfiguredTaskTitleMaxChars()).toBe(DEFAULT_TASK_TITLE_MAX_CHARS);
+		expect(deriveTaskTitleFromPrompt(longLine)).toBe(`${"x".repeat(DEFAULT_TASK_TITLE_MAX_CHARS)}…`);
 	});
 });

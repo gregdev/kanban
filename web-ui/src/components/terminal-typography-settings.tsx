@@ -1,6 +1,3 @@
-import { useCallback, useEffect, useState } from "react";
-
-import { Button } from "@/components/ui/button";
 import {
 	isDefaultTerminalTypography,
 	resetTerminalTypography,
@@ -19,91 +16,10 @@ import {
 } from "@/terminal/terminal-typography";
 import { useTerminalTypography } from "@/terminal/use-terminal-typography";
 
+import { Button } from "@/components/ui/button";
+import { SettingsNumberField } from "@/components/ui/settings-number-field";
+
 const TYPOGRAPHY_PREVIEW_TEXT = ["$ pnpm test", "✓ 128 tests passed (3.21s)", "0123456789 ~ !@#$%^&*()"].join("\n");
-
-function parseDraftValue(draftValue: string): number {
-	const trimmedValue = draftValue.trim();
-	return trimmedValue.length === 0 ? Number.NaN : Number(trimmedValue);
-}
-
-function TerminalTypographyField({
-	id,
-	label,
-	unit,
-	value,
-	min,
-	max,
-	step,
-	onCommit,
-}: {
-	id: string;
-	label: string;
-	unit?: string;
-	value: number;
-	min: number;
-	max: number;
-	step: number;
-	onCommit: (value: number) => number;
-}): React.ReactElement {
-	const [draftValue, setDraftValue] = useState(() => String(value));
-	const [isEditing, setIsEditing] = useState(false);
-
-	// Keep the input in step with external changes (Reset, another tab) while
-	// leaving a half-typed value alone until the user commits it.
-	useEffect(() => {
-		if (!isEditing) {
-			setDraftValue(String(value));
-		}
-	}, [isEditing, value]);
-
-	const commitDraftValue = useCallback(() => {
-		const parsedValue = parseDraftValue(draftValue);
-		if (!Number.isFinite(parsedValue)) {
-			setDraftValue(String(value));
-			return;
-		}
-		setDraftValue(String(onCommit(parsedValue)));
-	}, [draftValue, onCommit, value]);
-
-	return (
-		<label htmlFor={id} className="flex items-center justify-between gap-3 text-[13px] text-text-primary">
-			<span>{label}</span>
-			<span className="flex items-center gap-2">
-				<input
-					id={id}
-					type="number"
-					inputMode="decimal"
-					min={min}
-					max={max}
-					step={step}
-					value={draftValue}
-					onFocus={() => setIsEditing(true)}
-					onBlur={() => {
-						setIsEditing(false);
-						commitDraftValue();
-					}}
-					onChange={(event) => {
-						const rawValue = event.target.value;
-						setDraftValue(rawValue);
-						const parsedValue = parseDraftValue(rawValue);
-						// Only apply values that are already inside the range so
-						// typing "1" on the way to "16" does not snap to the minimum.
-						if (Number.isFinite(parsedValue) && parsedValue >= min && parsedValue <= max) {
-							onCommit(parsedValue);
-						}
-					}}
-					onKeyDown={(event) => {
-						if (event.key === "Enter") {
-							commitDraftValue();
-						}
-					}}
-					className="h-7 w-20 rounded-md border border-border bg-surface-2 px-2 text-xs text-text-primary focus:border-border-focus focus:outline-none"
-				/>
-				<span className="w-5 text-xs text-text-secondary">{unit ?? ""}</span>
-			</span>
-		</label>
-	);
-}
 
 export function TerminalTypographySettings(): React.ReactElement {
 	const typography = useTerminalTypography();
@@ -118,7 +34,7 @@ export function TerminalTypographySettings(): React.ReactElement {
 				</Button>
 			</div>
 			<div className="flex flex-col gap-1.5">
-				<TerminalTypographyField
+				<SettingsNumberField
 					id="terminal-font-size"
 					label="Font size"
 					unit="px"
@@ -128,7 +44,7 @@ export function TerminalTypographySettings(): React.ReactElement {
 					step={TERMINAL_FONT_SIZE_STEP}
 					onCommit={setTerminalFontSize}
 				/>
-				<TerminalTypographyField
+				<SettingsNumberField
 					id="terminal-line-height"
 					label="Line height"
 					value={typography.lineHeight}
@@ -137,7 +53,7 @@ export function TerminalTypographySettings(): React.ReactElement {
 					step={TERMINAL_LINE_HEIGHT_STEP}
 					onCommit={setTerminalLineHeight}
 				/>
-				<TerminalTypographyField
+				<SettingsNumberField
 					id="terminal-letter-spacing"
 					label="Letter spacing"
 					unit="px"

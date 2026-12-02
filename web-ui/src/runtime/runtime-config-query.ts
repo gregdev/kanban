@@ -68,6 +68,10 @@ export interface RuntimeConfigSaveInput {
 	maxConcurrentTaskSessions?: number;
 	/** Max age (hours) of a queued backlog start before it is dropped. */
 	queuedTaskStartMaxAgeHours?: number;
+	/** Scrollback lines for terminals started after this save. */
+	terminalScrollbackLines?: number;
+	/** Longest title (characters) task-title derivation may produce. */
+	taskTitleMaxChars?: number;
 	commitPromptTemplate?: string;
 	openPrPromptTemplate?: string;
 }

@@ -7,7 +7,7 @@ import { runtimeTaskDefaultsSchema } from "./task-defaults.js";
 export type { RuntimeTaskDefaults } from "./task-defaults.js";
 import { runtimeWorktreeSetupSchema } from "./worktree-setup.js";
 export type { RuntimeWorktreeSetup } from "./worktree-setup.js";
-import { resolveTaskTitle } from "./task-title.js";
+import { MAX_TASK_TITLE_MAX_CHARS, MIN_TASK_TITLE_MAX_CHARS, resolveTaskTitle } from "./task-title.js";
 import { runtimeWebhookEndpointSchema } from "./webhooks.js";
 export type { RuntimeWebhookEndpoint } from "./webhooks.js";
 
@@ -1037,6 +1037,18 @@ export const DEFAULT_QUEUED_TASK_START_MAX_AGE_HOURS = 24;
 export const MIN_QUEUED_TASK_START_MAX_AGE_HOURS = 1;
 export const MAX_QUEUED_TASK_START_MAX_AGE_HOURS = 168;
 
+/**
+ * Lines of scrollback the server-side terminal mirror keeps per session.
+ *
+ * The mirror is what a viewer is restored from, so this is also the hard limit
+ * on lines a reattached terminal can get back. The default matches the buffer
+ * size the terminal has always used; the ceiling is bounded because every
+ * running session pays this memory on the runtime host.
+ */
+export const DEFAULT_TERMINAL_SCROLLBACK_LINES = 10_000;
+export const MIN_TERMINAL_SCROLLBACK_LINES = 1_000;
+export const MAX_TERMINAL_SCROLLBACK_LINES = 200_000;
+
 export const runtimeConfigResponseSchema = z.object({
 	selectedAgentId: runtimeAgentIdSchema,
 	selectedShortcutLabel: z.string().nullable(),
@@ -1079,6 +1091,18 @@ export const runtimeConfigResponseSchema = z.object({
 		.min(MIN_QUEUED_TASK_START_MAX_AGE_HOURS)
 		.max(MAX_QUEUED_TASK_START_MAX_AGE_HOURS)
 		.optional(),
+	/**
+	 * Scrollback lines kept by the server-side terminal mirror. A change only
+	 * affects sessions started afterwards.
+	 */
+	terminalScrollbackLines: z
+		.number()
+		.int()
+		.min(MIN_TERMINAL_SCROLLBACK_LINES)
+		.max(MAX_TERMINAL_SCROLLBACK_LINES)
+		.optional(),
+	/** Longest title (characters) the task-title derivation may produce. */
+	taskTitleMaxChars: z.number().int().min(MIN_TASK_TITLE_MAX_CHARS).max(MAX_TASK_TITLE_MAX_CHARS).optional(),
 	detectedCommands: z.array(z.string()),
 	agents: z.array(runtimeAgentDefinitionSchema),
 	shortcuts: z.array(runtimeProjectShortcutSchema),
@@ -1162,6 +1186,15 @@ export const runtimeConfigSaveRequestSchema = z.object({
 		.min(MIN_QUEUED_TASK_START_MAX_AGE_HOURS)
 		.max(MAX_QUEUED_TASK_START_MAX_AGE_HOURS)
 		.optional(),
+	/** Applies to terminals started after the save; running sessions keep theirs. */
+	terminalScrollbackLines: z
+		.number()
+		.int()
+		.min(MIN_TERMINAL_SCROLLBACK_LINES)
+		.max(MAX_TERMINAL_SCROLLBACK_LINES)
+		.optional(),
+	/** Longest title (characters) the task-title derivation may produce. */
+	taskTitleMaxChars: z.number().int().min(MIN_TASK_TITLE_MAX_CHARS).max(MAX_TASK_TITLE_MAX_CHARS).optional(),
 	commitPromptTemplate: z.string().optional(),
 	openPrPromptTemplate: z.string().optional(),
 });
@@ -1489,6 +1522,11 @@ export const runtimeTerminalWsRestoreMessageSchema = z.object({
 	snapshot: z.string(),
 	cols: z.number().int().positive().nullable().optional(),
 	rows: z.number().int().positive().nullable().optional(),
+	/**
+	 * Scrollback lines the server mirror keeps for this session. The viewer
+	 * adopts it so its own buffer can hold everything a restore can contain.
+	 */
+	scrollback: z.number().int().positive().nullable().optional(),
 });
 export type RuntimeTerminalWsRestoreMessage = z.infer<typeof runtimeTerminalWsRestoreMessageSchema>;
 

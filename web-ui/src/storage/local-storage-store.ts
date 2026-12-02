@@ -24,6 +24,7 @@ export enum LocalStorageKey {
 	TerminalFontSize = "kanban.terminal-font-size",
 	TerminalLineHeight = "kanban.terminal-line-height",
 	TerminalLetterSpacing = "kanban.terminal-letter-spacing",
+	DiffContextRadius = "kanban.diff-context-radius",
 }
 
 export const LAYOUT_CUSTOMIZATION_LOCAL_STORAGE_KEYS = [
