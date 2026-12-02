@@ -15,6 +15,7 @@ import {
 	Pencil,
 	Play,
 	RotateCcw,
+	SquarePen,
 	Trash2,
 } from "lucide-react";
 import type { KeyboardEvent, MouseEvent } from "react";
@@ -526,8 +527,10 @@ export function BoardCard({
 		if (onClick) {
 			primaryItems.push({
 				id: "open",
-				label: columnId === "backlog" ? "Edit task" : "Open details",
-				icon: columnId === "backlog" ? Pencil : ExternalLink,
+				// `Rename task` below only edits the title, so this entry must read as
+				// the way into the card detail view (prompt, base ref, agent).
+				label: columnId === "backlog" ? "Edit task details" : "Open details",
+				icon: columnId === "backlog" ? SquarePen : ExternalLink,
 				onSelect: onClick,
 			});
 		}
@@ -536,6 +539,10 @@ export function BoardCard({
 				id: "rename",
 				label: "Rename task",
 				icon: Pencil,
+				// The title input takes focus as the menu closes, so the menu must
+				// not hand focus back to its trigger (that would blur the input and
+				// cancel the rename).
+				keepFocusOnClose: true,
 				onSelect: () => {
 					setDraftTitle(card.title);
 					setIsEditingTitle(true);
@@ -731,33 +738,6 @@ export function BoardCard({
 											}}
 											className="h-7 w-full rounded-md border border-border-focus bg-surface-2 px-2 text-sm font-medium text-text-primary focus:outline-none"
 										/>
-									) : onSaveTitle ? (
-										<div className="flex items-center gap-1 min-w-0">
-											<p
-												className={cn(
-													"kb-line-clamp-1 m-0 min-w-0 font-medium text-sm",
-													isTrashCard && "line-through text-text-tertiary",
-												)}
-											>
-												{displayTitle}
-											</p>
-											<button
-												type="button"
-												aria-label="Edit task title"
-												onMouseDown={stopEvent}
-												onClick={(event) => {
-													stopEvent(event);
-													setDraftTitle(card.title);
-													setIsEditingTitle(true);
-												}}
-												className={cn(
-													"shrink-0 cursor-pointer rounded-sm p-0.5 text-text-tertiary hover:text-text-primary focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
-													isHovered ? "opacity-100" : "opacity-0",
-												)}
-											>
-												<Pencil size={12} />
-											</button>
-										</div>
 									) : (
 										<p
 											className={cn(

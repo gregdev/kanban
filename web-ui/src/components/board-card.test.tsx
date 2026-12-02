@@ -12,9 +12,11 @@ let mockWorkspaceSnapshot: ReviewTaskWorkspaceSnapshot | undefined;
 let mockMeasureWidths = [240, 240, 240];
 let mockMeasureCallCount = 0;
 let mockIsMobile = false;
+let mockCanHover = true;
 
 vi.mock("@/hooks/use-is-mobile", () => ({
 	useIsMobile: () => mockIsMobile,
+	useCanHover: () => mockCanHover,
 }));
 
 vi.mock("@hello-pangea/dnd", () => ({
@@ -141,6 +143,28 @@ async function openTaskActionsMenu(container: HTMLElement): Promise<void> {
 	});
 }
 
+/**
+ * Retries an assertion until it passes or the deadline expires, for behaviour
+ * that lands in a later task (an animation frame, Radix's deferred focus).
+ * Throwing the original assertion error keeps the failure readable.
+ */
+async function waitFor(assertion: () => void, timeoutMs = 500): Promise<void> {
+	const deadline = Date.now() + timeoutMs;
+	for (;;) {
+		try {
+			assertion();
+			return;
+		} catch (error) {
+			if (Date.now() >= deadline) {
+				throw error;
+			}
+		}
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 15));
+		});
+	}
+}
+
 function Harness(): React.ReactElement {
 	const [card, setCard] = useState(
 		createCard({
@@ -174,6 +198,7 @@ describe("BoardCard", () => {
 		mockMeasureWidths = [240, 240, 240];
 		mockMeasureCallCount = 0;
 		mockIsMobile = false;
+		mockCanHover = true;
 		previousActEnvironment = (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean })
 			.IS_REACT_ACT_ENVIRONMENT;
 		(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -884,7 +909,7 @@ describe("BoardCard", () => {
 		const menuItemLabels = Array.from(document.body.querySelectorAll('[role="menuitem"]')).map((item) =>
 			item.textContent?.trim(),
 		);
-		expect(menuItemLabels).toContain("Edit task");
+		expect(menuItemLabels).toContain("Edit task details");
 		expect(menuItemLabels).toContain("Rename task");
 		expect(menuItemLabels).toContain("Start task");
 		expect(menuItemLabels).toContain("Move to Done");
@@ -1011,7 +1036,13 @@ describe("BoardCard", () => {
 
 		await openTaskActionsMenu(container);
 		const overflowLabels = getMenuItemLabels();
-		expect(overflowLabels).toEqual(["Edit task", "Rename task", "Start task", "Link to Task", "Move to Done"]);
+		expect(overflowLabels).toEqual([
+			"Edit task details",
+			"Rename task",
+			"Start task",
+			"Link to Task",
+			"Move to Done",
+		]);
 		expect(getTaskActionsButton(container)?.getAttribute("aria-expanded")).toBe("true");
 
 		await act(async () => {
@@ -1113,6 +1144,78 @@ describe("BoardCard", () => {
 		expect(overflowButton?.className).not.toContain("opacity-0");
 		expect(overflowButton?.className).toContain("h-9");
 		expect(overflowButton?.className).toContain("w-9");
+	});
+
+	it("keeps inline rename in the overflow menu instead of on the card", async () => {
+		await act(async () => {
+			root.render(
+				<BoardCard card={createCard()} index={0} columnId="backlog" onClick={() => {}} onSaveTitle={() => {}} />,
+			);
+		});
+
+		expect(container.querySelector('button[aria-label="Edit task title"]')).toBeNull();
+
+		getTaskActionsButton(container)?.focus();
+		await openTaskActionsMenu(container);
+		await act(async () => {
+			findMenuItem("Rename task")?.click();
+		});
+
+		const titleInput = container.querySelector("input");
+		expect(titleInput).toBeInstanceOf(HTMLInputElement);
+		expect((titleInput as HTMLInputElement).value).toBe("Review API changes");
+		// A menu that restored focus to its trigger here would blur the input and
+		// cancel the rename, so the editor has to end up focused. It focuses
+		// itself from an animation frame, hence the retry.
+		await waitFor(() => expect(document.activeElement).toBe(titleInput));
+	});
+
+	it("gives the open-the-task and rename menu entries distinct icons", async () => {
+		await act(async () => {
+			root.render(
+				<BoardCard card={createCard()} index={0} columnId="backlog" onClick={() => {}} onSaveTitle={() => {}} />,
+			);
+		});
+
+		await openTaskActionsMenu(container);
+		const openIconClass = findMenuItem("Edit task details")?.querySelector("svg")?.getAttribute("class") ?? "";
+		const renameIconClass = findMenuItem("Rename task")?.querySelector("svg")?.getAttribute("class") ?? "";
+
+		expect(openIconClass).toContain("lucide-square-pen");
+		expect(renameIconClass).toContain("lucide-pencil");
+		expect(openIconClass).not.toBe(renameIconClass);
+	});
+
+	it("always shows the overflow button when the device cannot hover", async () => {
+		mockCanHover = false;
+
+		await act(async () => {
+			root.render(<BoardCard card={createCard()} index={0} columnId="backlog" onClick={() => {}} />);
+		});
+
+		const overflowButton = getTaskActionsButton(container);
+		expect(overflowButton).toBeInstanceOf(HTMLButtonElement);
+		expect(overflowButton?.className).not.toContain("opacity-0");
+		expect(overflowButton?.className).not.toContain("group-hover/card:opacity-100");
+	});
+
+	it("reaches the overflow menu from the keyboard while the card is not hovered", async () => {
+		await act(async () => {
+			root.render(<BoardCard card={createCard()} index={0} columnId="backlog" onClick={() => {}} />);
+		});
+
+		const overflowButton = getTaskActionsButton(container);
+		expect(overflowButton?.className).toContain("group-focus-within/card:opacity-100");
+
+		await act(async () => {
+			overflowButton?.focus();
+		});
+		expect(document.activeElement).toBe(overflowButton);
+
+		await act(async () => {
+			overflowButton?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 13, bubbles: true }));
+		});
+		expect(document.body.querySelector('[role="menu"]')).toBeInstanceOf(HTMLElement);
 	});
 
 	it("omits the overflow button when the card has no actions", async () => {

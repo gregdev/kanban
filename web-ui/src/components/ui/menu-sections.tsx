@@ -12,6 +12,14 @@ export interface MenuItemSpec {
 	icon?: LucideIcon;
 	disabled?: boolean;
 	danger?: boolean;
+	/**
+	 * Set when selecting the item hands focus to something it renders (the
+	 * card's inline title editor). Menus restore focus to their trigger on close
+	 * from a deferred callback, which would land after the editor mounted and
+	 * blur it, cancelling the edit. Surfaces that own a focus-restoring menu
+	 * (the dropdown) skip that restore for these items.
+	 */
+	keepFocusOnClose?: boolean;
 	onSelect: () => void;
 }
 

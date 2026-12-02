@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/components/ui/cn";
 import { DropdownMenuArea } from "@/components/ui/dropdown-menu";
 import { getPopulatedMenuSections, type MenuSectionSpec } from "@/components/ui/menu-sections";
-import { useIsMobile } from "@/hooks/use-is-mobile";
+import { useCanHover, useIsMobile } from "@/hooks/use-is-mobile";
 
 /**
  * The card's overflow menu. It renders exactly the sections of the card's
@@ -15,6 +15,11 @@ import { useIsMobile } from "@/hooks/use-is-mobile";
  */
 export function BoardCardOverflowMenu({ sections }: { sections: MenuSectionSpec[] }): React.ReactElement | null {
 	const isMobile = useIsMobile();
+	const canHover = useCanHover();
+	// Hover is the only thing that reveals this control on desktop, so devices
+	// that cannot hover (tablet landscape, touch laptop) must see it permanently
+	// or their menu - including inline rename - is unreachable.
+	const isAlwaysVisible = isMobile || !canHover;
 
 	// Rendering the control without a menu would leave a dead button on the card.
 	if (getPopulatedMenuSections(sections).length === 0) {
@@ -39,9 +44,9 @@ export function BoardCardOverflowMenu({ sections }: { sections: MenuSectionSpec[
 				onClick={stopCardEvent}
 				className={cn(
 					"shrink-0",
-					isMobile
-						? "h-9 w-9"
-						: "opacity-0 group-hover/card:opacity-100 group-focus-within/card:opacity-100 focus-visible:opacity-100",
+					isMobile && "h-9 w-9",
+					!isAlwaysVisible &&
+						"opacity-0 group-hover/card:opacity-100 group-focus-within/card:opacity-100 focus-visible:opacity-100",
 				)}
 			/>
 		</DropdownMenuArea>
