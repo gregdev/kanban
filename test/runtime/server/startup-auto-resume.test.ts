@@ -104,6 +104,7 @@ function createRuntimeConfig(overrides: Partial<RuntimeConfigState> = {}): Runti
 		dependencyHandoffContextEnabled: true,
 		taskDefaults: null,
 		worktreeSetup: null,
+		webhooks: [],
 		clineContextCompaction: {
 			enabled: true,
 			strategy: "agentic",

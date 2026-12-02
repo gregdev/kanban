@@ -35,6 +35,7 @@ function createRuntimeConfigState(overrides: Partial<RuntimeConfigState> = {}): 
 		dependencyHandoffContextEnabled: true,
 		taskDefaults: null,
 		worktreeSetup: null,
+		webhooks: [],
 		clineContextCompaction: {
 			enabled: true,
 			strategy: "agentic",

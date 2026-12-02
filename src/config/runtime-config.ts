@@ -25,6 +25,11 @@ import {
 	normalizeRuntimeTaskDefaults,
 } from "../core/task-defaults";
 import {
+	areRuntimeWebhookEndpointsEqual,
+	type RuntimeWebhookEndpoint,
+	normalizeRuntimeWebhookEndpoints,
+} from "../core/webhooks";
+import {
 	areRuntimeWorktreeSetupsEqual,
 	type RuntimeWorktreeSetup,
 	normalizeRuntimeWorktreeSetup,
@@ -84,6 +89,11 @@ interface RuntimeProjectConfigFileShape {
 	 * historical prepare-only behaviour (plus the built-in pnpm default).
 	 */
 	worktreeSetup?: RuntimeWorktreeSetup | null;
+	/**
+	 * Outbound webhook endpoints. Secrets are stored in this file in plaintext,
+	 * which is why the settings UI masks them and warns about it.
+	 */
+	webhooks?: RuntimeWebhookEndpoint[];
 }
 
 export interface RuntimeConfigState {
@@ -117,6 +127,11 @@ export interface RuntimeConfigState {
 	 * the built-in pnpm default may still apply. Only the project scope carries it.
 	 */
 	worktreeSetup: RuntimeWorktreeSetup | null;
+	/**
+	 * Project-scoped outbound webhook endpoints. Only the project scope carries
+	 * them; the global scope always reports an empty list.
+	 */
+	webhooks: RuntimeWebhookEndpoint[];
 }
 
 export interface RuntimeConfigUpdateInput {
@@ -136,6 +151,11 @@ export interface RuntimeConfigUpdateInput {
 	 * configured command; omit the key to keep whatever is stored.
 	 */
 	worktreeSetup?: RuntimeWorktreeSetup | null;
+	/**
+	 * Full replacement of the project's webhook endpoints. Omit the key to keep
+	 * whatever the project config already stores.
+	 */
+	webhooks?: RuntimeWebhookEndpoint[];
 	commitPromptTemplate?: string;
 	openPrPromptTemplate?: string;
 	agentEnv?: Record<string, string>;
@@ -398,6 +418,7 @@ function toRuntimeConfigState({
 		// the client, which is what drives the one-time localStorage migration.
 		taskDefaults: projectConfig?.taskDefaults ? normalizeRuntimeTaskDefaults(projectConfig.taskDefaults) : null,
 		worktreeSetup: normalizeRuntimeWorktreeSetup(projectConfig?.worktreeSetup),
+		webhooks: normalizeRuntimeWebhookEndpoints(projectConfig?.webhooks),
 	};
 }
 
@@ -566,12 +587,15 @@ async function writeRuntimeProjectConfigFile(
 		taskDefaults?: RuntimeTaskDefaults;
 		/** `undefined` keeps whatever setup command the project already stores. */
 		worktreeSetup?: RuntimeWorktreeSetup | null;
+		/** Outbound webhook endpoints; `undefined` and `[]` both mean "none". */
+		webhooks?: RuntimeWebhookEndpoint[];
 	},
 ): Promise<void> {
 	const normalizedShortcuts = normalizeShortcuts(config.shortcuts);
 	const taskDefaults = config.taskDefaults === undefined ? null : normalizeRuntimeTaskDefaults(config.taskDefaults);
 	const worktreeSetup =
 		config.worktreeSetup === undefined ? null : normalizeRuntimeWorktreeSetup(config.worktreeSetup);
+	const webhooks = normalizeRuntimeWebhookEndpoints(config.webhooks);
 	if (!configPath) {
 		if (normalizedShortcuts.length > 0) {
 			throw new Error("Cannot save project shortcuts without a selected project.");
@@ -582,9 +606,12 @@ async function writeRuntimeProjectConfigFile(
 		if (worktreeSetup) {
 			throw new Error("Cannot save a project worktree setup command without a selected project.");
 		}
+		if (webhooks.length > 0) {
+			throw new Error("Cannot save project webhooks without a selected project.");
+		}
 		return;
 	}
-	if (normalizedShortcuts.length === 0 && !taskDefaults && !worktreeSetup) {
+	if (normalizedShortcuts.length === 0 && !taskDefaults && !worktreeSetup && webhooks.length === 0) {
 		await rm(configPath, { force: true });
 		try {
 			await rm(dirname(configPath));
@@ -602,6 +629,9 @@ async function writeRuntimeProjectConfigFile(
 	}
 	if (worktreeSetup) {
 		payload.worktreeSetup = worktreeSetup;
+	}
+	if (webhooks.length > 0) {
+		payload.webhooks = webhooks;
 	}
 	await lockedFileSystem.writeJsonFileAtomic(configPath, payload, {
 		lock: null,
@@ -661,6 +691,7 @@ function createRuntimeConfigStateFromValues(input: {
 	clineContextCompaction?: RuntimeClineContextCompactionConfig;
 	taskDefaults?: RuntimeTaskDefaults | null;
 	worktreeSetup?: RuntimeWorktreeSetup | null;
+	webhooks?: RuntimeWebhookEndpoint[];
 }): RuntimeConfigState {
 	return {
 		globalConfigPath: input.globalConfigPath,
@@ -694,6 +725,7 @@ function createRuntimeConfigStateFromValues(input: {
 		clineContextCompaction: normalizeRuntimeClineContextCompactionConfig(input.clineContextCompaction),
 		taskDefaults: input.taskDefaults ? normalizeRuntimeTaskDefaults(input.taskDefaults) : null,
 		worktreeSetup: normalizeRuntimeWorktreeSetup(input.worktreeSetup),
+		webhooks: normalizeRuntimeWebhookEndpoints(input.webhooks),
 	};
 }
 
@@ -763,6 +795,8 @@ export async function saveRuntimeConfig(
 		taskDefaults?: RuntimeTaskDefaults | null;
 		/** `undefined` leaves whatever the project config already stores. */
 		worktreeSetup?: RuntimeWorktreeSetup | null;
+		/** Outbound webhook endpoints; this full-save API replaces them. */
+		webhooks?: RuntimeWebhookEndpoint[];
 	},
 ): Promise<RuntimeConfigState> {
 	const { globalConfigPath, projectConfigPath } = resolveRuntimeConfigPaths(cwd);
@@ -785,6 +819,7 @@ export async function saveRuntimeConfig(
 			shortcuts: config.shortcuts,
 			taskDefaults: config.taskDefaults ?? undefined,
 			worktreeSetup: config.worktreeSetup ?? undefined,
+			webhooks: config.webhooks,
 		});
 		return createRuntimeConfigStateFromValues({
 			globalConfigPath,
@@ -803,6 +838,7 @@ export async function saveRuntimeConfig(
 			dependencyHandoffContextEnabled: config.dependencyHandoffContextEnabled,
 			taskDefaults: config.taskDefaults ?? null,
 			worktreeSetup: config.worktreeSetup ?? null,
+			webhooks: config.webhooks,
 		});
 	});
 }
@@ -819,6 +855,13 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 		}
 		if (projectConfigPath === null && updates.worktreeSetup !== undefined) {
 			throw new Error("Cannot save a project worktree setup command without a selected project.");
+		}
+		if (
+			projectConfigPath === null &&
+			updates.webhooks !== undefined &&
+			normalizeRuntimeWebhookEndpoints(updates.webhooks).length > 0
+		) {
+			throw new Error("Cannot save project webhooks without a selected project.");
 		}
 		const nextConfig = {
 			selectedAgentId: updates.selectedAgentId ?? current.selectedAgentId,
@@ -863,6 +906,12 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 				updates.worktreeSetup === undefined
 					? current.worktreeSetup
 					: normalizeRuntimeWorktreeSetup(updates.worktreeSetup),
+			// Project scoped, same keep/clear contract as task defaults.
+			webhooks: projectConfigPath
+				? updates.webhooks === undefined
+					? current.webhooks
+					: normalizeRuntimeWebhookEndpoints(updates.webhooks)
+				: current.webhooks,
 		};
 
 		const hasChanges =
@@ -883,7 +932,8 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			) ||
 			!areRuntimeProjectShortcutsEqual(nextConfig.shortcuts, current.shortcuts) ||
 			!areRuntimeTaskDefaultsEqual(nextConfig.taskDefaults, current.taskDefaults) ||
-			!areRuntimeWorktreeSetupsEqual(nextConfig.worktreeSetup, current.worktreeSetup);
+			!areRuntimeWorktreeSetupsEqual(nextConfig.worktreeSetup, current.worktreeSetup) ||
+			!areRuntimeWebhookEndpointsEqual(nextConfig.webhooks, current.webhooks);
 
 		if (!hasChanges) {
 			return current;
@@ -907,6 +957,7 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			shortcuts: nextConfig.shortcuts,
 			taskDefaults: nextConfig.taskDefaults ?? undefined,
 			worktreeSetup: nextConfig.worktreeSetup ?? undefined,
+			webhooks: nextConfig.webhooks,
 		});
 		return createRuntimeConfigStateFromValues({
 			globalConfigPath,
@@ -926,6 +977,7 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			clineContextCompaction: nextConfig.clineContextCompaction,
 			taskDefaults: nextConfig.taskDefaults,
 			worktreeSetup: nextConfig.worktreeSetup,
+			webhooks: nextConfig.webhooks,
 		});
 	});
 }
@@ -1028,10 +1080,11 @@ export async function updateGlobalRuntimeConfig(
 				autoResumeInterruptedTasks: nextConfig.autoResumeInterruptedTasks,
 				dependencyHandoffContextEnabled: nextConfig.dependencyHandoffContextEnabled,
 				clineContextCompaction: nextConfig.clineContextCompaction,
-				// Global saves never carry project-scoped settings; keep the ones the
-				// caller's state already had (normally null).
+				// Global saves never carry project-scoped settings; keep whatever the
+				// caller's state already had (normally null / empty).
 				taskDefaults: current.taskDefaults,
 				worktreeSetup: current.worktreeSetup,
+				webhooks: current.webhooks,
 			});
 		},
 	);

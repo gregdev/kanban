@@ -14,7 +14,11 @@ export interface CreateHooksApiDependencies {
 	getWorkspacePathById: (workspaceId: string) => string | null;
 	ensureTerminalManagerForWorkspace: (workspaceId: string, repoPath: string) => Promise<TerminalSessionManager>;
 	broadcastRuntimeWorkspaceStateUpdated: (workspaceId: string, workspacePath: string) => Promise<void> | void;
-	broadcastTaskReadyForReview: (workspaceId: string, taskId: string) => void;
+	broadcastTaskReadyForReview: (
+		workspaceId: string,
+		taskId: string,
+		options?: { workspacePath?: string; reason?: string | null },
+	) => void;
 	captureTaskTurnCheckpoint?: (input: {
 		cwd: string;
 		taskId: string;
@@ -114,7 +118,10 @@ export function createHooksApi(deps: CreateHooksApiDependencies): RuntimeTrpcCon
 
 				void deps.broadcastRuntimeWorkspaceStateUpdated(workspaceId, workspacePath);
 				if (event === "to_review") {
-					deps.broadcastTaskReadyForReview(workspaceId, taskId);
+					deps.broadcastTaskReadyForReview(workspaceId, taskId, {
+						workspacePath,
+						reason: transitionedSummary.reviewReason,
+					});
 				}
 
 				return { ok: true } satisfies RuntimeHookIngestResponse;

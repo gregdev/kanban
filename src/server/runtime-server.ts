@@ -48,6 +48,7 @@ import { getWebUiDir, normalizeRequestPath, readAsset } from "./assets";
 import { startReadyDependentTasks } from "./linked-task-autostart";
 import { handleHttpRequest, handleSocketUpgrade } from "./middleware";
 import type { RuntimeStateHub } from "./runtime-state-hub";
+import type { WebhookDispatcher } from "./webhook-dispatcher";
 import { runStartupAutoResume, type StartupAutoResumeSession } from "./startup-auto-resume";
 import { startWorkspaceTaskSession } from "./task-session-start";
 import type { WorkspaceRegistry } from "./workspace-registry";
@@ -60,6 +61,8 @@ interface DisposeTrackedWorkspaceResult {
 export interface CreateRuntimeServerDependencies {
 	workspaceRegistry: WorkspaceRegistry;
 	runtimeStateHub: RuntimeStateHub;
+	/** Delivery state + settings test button for outbound webhooks. */
+	webhookDispatcher?: Pick<WebhookDispatcher, "getStatuses" | "deliverTest" | "invalidateEndpoints">;
 	warn: (message: string) => void;
 	ensureTerminalManagerForWorkspace: (workspaceId: string, repoPath: string) => Promise<TerminalSessionManager>;
 	/** Notified when a native Cline task session service is created for a workspace. */
@@ -212,6 +215,7 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 				broadcastClineMcpAuthStatusesUpdated: deps.runtimeStateHub.broadcastClineMcpAuthStatusesUpdated,
 				broadcastTaskChatCleared: deps.runtimeStateHub.broadcastTaskChatCleared,
 				bumpClineSessionContextVersion: deps.runtimeStateHub.bumpClineSessionContextVersion,
+				webhookDispatcher: deps.webhookDispatcher,
 				prepareForStateReset,
 				getUpdateStatus: deps.getUpdateStatus,
 				runUpdateNow: deps.runUpdateNow,

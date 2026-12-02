@@ -202,6 +202,7 @@ function createRuntimeConfigState(): RuntimeConfigState {
 		projectConfigPath: "/tmp/project-config.json",
 		taskDefaults: null,
 		worktreeSetup: null,
+		webhooks: [],
 	};
 }
 

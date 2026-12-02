@@ -387,6 +387,48 @@ pgrep -f <name>
 SDK kills that whole group on timeout. The home sidebar agent receives the same guidance in its
 append system prompt.
 
+### Outbound webhooks
+
+Kanban can POST board and session events to an external receiver (Slack, Discord, n8n, CI, ...).
+Endpoints live in the **project** config file, next to `shortcuts` and `taskDefaults`:
+
+```json
+{
+  "webhooks": [
+    {
+      "id": "slack",
+      "url": "https://hooks.example.com/services/abc",
+      "events": ["task.completed", "task.ready_for_review"],
+      "secret": "shared-signing-secret"
+    }
+  ]
+}
+```
+
+- **No registration API.** Endpoints are configured by saving the project config (Settings ->
+  Project -> Webhooks, or a hand edit). This keeps one mutation surface, keeps settings reviewable
+  in the dotfile, and means there is no in-memory registry to corrupt.
+- Events: `task.created`, `task.moved` (with `from`/`to` columns), `task.completed` (moved into
+  Done), `task.ready_for_review`, `session.started`, `session.finished`. An empty `events` list
+  subscribes to everything. `ping` is delivered only by the settings test button.
+- Body: `{ event, occurredAt, workspacePath, taskId, data }`, where `data` holds the
+  event-specific fields (for example `{ task, from, to }`).
+- Headers: `X-Kanban-Timestamp` (unix seconds) and `X-Kanban-Signature: sha256=<hmac>` over
+  `<timestamp>.<raw body>`. Receivers should reject timestamps outside their replay window before
+  verifying the HMAC. Endpoints without a secret receive unsigned deliveries.
+- Delivery is fire-and-forget: `src/server/webhook-dispatcher.ts` enqueues into a bounded in-memory
+  queue (drop-oldest, with a logged counter), delivers on a timer with a 5 s timeout per attempt,
+  backs off exponentially, and auto-disables an endpoint after repeated consecutive failures. The
+  reason is surfaced in Settings -> Project -> Webhooks. Delivery state is per-process and is not
+  persisted.
+- Only `http:`/`https:` URLs are supported. The upstream proposal also accepted unix sockets; that
+  is a deliberate omission for a local tool.
+
+`src/server/runtime-state-hub.ts` emits the events. Board events come from the state reads the hub
+already performs (never from extra work inside `workspace.saveState`), and session events from
+state transitions on the session summaries it already relays. The first board read after a
+restart only seeds the diff baseline.
+
 ## The Home Sidebar Agent Surface
 
 The home sidebar agent surface is one of the less obvious parts of the architecture.

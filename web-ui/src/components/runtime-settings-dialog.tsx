@@ -43,6 +43,14 @@ import {
 	parseCompactionTokenDraft,
 } from "@/components/advanced-settings-draft";
 import { AdvancedSettingsSection } from "@/components/advanced-settings-section";
+import { WebhookSettingsSection } from "@/components/webhook-settings-section";
+import {
+	areWebhookEndpointDraftsEqual,
+	buildWebhookEndpointsFromDraft,
+	createWebhookEndpointDrafts,
+	findInvalidWebhookUrl,
+	type WebhookEndpointDraft,
+} from "@/components/webhook-settings-draft";
 import {
 	areTaskDefaultsDraftsEqual,
 	buildTaskDefaultsFromDraft,
@@ -435,6 +443,7 @@ export function RuntimeSettingsDialog({
 	const [worktreeSetup, setWorktreeSetup] = useState<WorktreeSetupSettingsDraft>(() =>
 		createWorktreeSetupSettingsDraft(null),
 	);
+	const [webhooks, setWebhooks] = useState<WebhookEndpointDraft[]>([]);
 	const [commitPromptTemplate, setCommitPromptTemplate] = useState("");
 	const [openPrPromptTemplate, setOpenPrPromptTemplate] = useState("");
 	const [selectedPromptVariant, setSelectedPromptVariant] = useState<TaskGitAction>("commit");
@@ -535,6 +544,7 @@ export function RuntimeSettingsDialog({
 	const handleWorktreeSetupChange = useCallback((patch: Partial<WorktreeSetupSettingsDraft>) => {
 		setWorktreeSetup((current) => ({ ...current, ...patch }));
 	}, []);
+	const initialWebhooks = useMemo(() => createWebhookEndpointDrafts(config), [config?.webhooks]);
 	const hasProjectScope = (config?.projectConfigPath ?? null) !== null;
 	const clineSettings = useRuntimeSettingsClineController({
 		open,
@@ -621,6 +631,9 @@ export function RuntimeSettingsDialog({
 		if (hasProjectScope && !areWorktreeSetupDraftsEqual(worktreeSetup, initialWorktreeSetup)) {
 			return true;
 		}
+		if (hasProjectScope && !areWebhookEndpointDraftsEqual(webhooks, initialWebhooks)) {
+			return true;
+		}
 		if (
 			normalizeTemplateForComparison(commitPromptTemplate) !==
 			normalizeTemplateForComparison(initialCommitPromptTemplate)
@@ -658,6 +671,7 @@ export function RuntimeSettingsDialog({
 		initialTaskDefaults,
 		initialThemeId,
 		initialWorktreeSetup,
+		initialWebhooks,
 		hasProjectScope,
 		openPrPromptTemplate,
 		readyForReviewNotificationsEnabled,
@@ -665,6 +679,7 @@ export function RuntimeSettingsDialog({
 		shortcuts,
 		taskDefaults,
 		worktreeSetup,
+		webhooks,
 	]);
 
 	useEffect(() => {
@@ -683,6 +698,7 @@ export function RuntimeSettingsDialog({
 		setAdvancedSettings(createAdvancedSettingsDraft(config));
 		setTaskDefaults(createTaskDefaultsSettingsDraft(config));
 		setWorktreeSetup(createWorktreeSetupSettingsDraft(config));
+		setWebhooks(createWebhookEndpointDrafts(config));
 		setSaveError(null);
 	}, [
 		config?.agentAutonomousModeEnabled,
@@ -701,6 +717,7 @@ export function RuntimeSettingsDialog({
 		config?.shortcuts,
 		config?.taskDefaults,
 		config?.worktreeSetup,
+		config?.webhooks,
 		fallbackAgentId,
 		open,
 	]);
@@ -857,6 +874,13 @@ export function RuntimeSettingsDialog({
 			setSaveError(`Environment variable "${duplicateAgentEnvKey}" is defined more than once. Rename one first.`);
 			return;
 		}
+		if (hasProjectScope) {
+			const invalidWebhookUrl = findInvalidWebhookUrl(webhooks);
+			if (invalidWebhookUrl) {
+				setSaveError(`Webhook URL "${invalidWebhookUrl}" is not an http(s) URL.`);
+				return;
+			}
+		}
 		if (selectedAgentId === "cline" && clineSettings.providerId.trim().length === 0) {
 			setSaveError("Choose a Cline provider before saving.");
 			return;
@@ -905,6 +929,7 @@ export function RuntimeSettingsDialog({
 			// Same project scope rule: a blank command is sent as `null` so the
 			// project falls back to the built-in pnpm default.
 			...(hasProjectScope ? { worktreeSetup: buildWorktreeSetupFromDraft(worktreeSetup) } : {}),
+			...(hasProjectScope ? { webhooks: buildWebhookEndpointsFromDraft(webhooks) } : {}),
 			commitPromptTemplate,
 			openPrPromptTemplate,
 		});
@@ -1360,6 +1385,14 @@ export function RuntimeSettingsDialog({
 						onChange={handleWorktreeSetupChange}
 						disabled={controlsDisabled}
 						hasProjectScope={hasProjectScope}
+					/>
+					<WebhookSettingsSection
+						draft={webhooks}
+						onChange={setWebhooks}
+						disabled={controlsDisabled}
+						hasProjectScope={hasProjectScope}
+						workspaceId={workspaceId}
+						open={open}
 					/>
 					<div className="rounded-lg border border-border bg-surface-0 px-4 py-3 mb-4">
 						<div className="flex items-center justify-between mb-2">

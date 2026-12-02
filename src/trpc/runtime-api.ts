@@ -18,7 +18,12 @@ import type {
 	RuntimeCommandRunResponse,
 	RuntimeRunUpdateResponse,
 	RuntimeUpdateStatusResponse,
+	RuntimeWebhookStatusesResponse,
+	RuntimeWebhookTestRequest,
+	RuntimeWebhookTestResponse,
 } from "../core/api-contract";
+import { isSupportedWebhookUrl } from "../core/webhooks";
+import type { WebhookDispatcher } from "../server/webhook-dispatcher";
 import {
 	parseClineAccountSwitchRequest,
 	parseClineAddProviderRequest,
@@ -64,6 +69,12 @@ export interface CreateRuntimeApiDependencies {
 	) => void;
 	broadcastTaskChatCleared?: (workspaceId: string, taskId: string) => void;
 	bumpClineSessionContextVersion?: () => void;
+	/**
+	 * Outbound webhook delivery state + the settings test button. There is
+	 * deliberately no endpoint-registration API here: endpoints live in the
+	 * project config file and are saved through `saveConfig`.
+	 */
+	webhookDispatcher?: Pick<WebhookDispatcher, "getStatuses" | "deliverTest" | "invalidateEndpoints">;
 	prepareForStateReset?: () => Promise<void>;
 	getUpdateStatus: () => RuntimeUpdateStatusResponse;
 	runUpdateNow: () => Promise<RuntimeRunUpdateResponse>;
@@ -123,7 +134,47 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 			if (!workspaceScope) {
 				deps.setActiveRuntimeConfig(nextRuntimeConfig);
 			}
+			if (workspaceScope) {
+				// Apply the saved endpoint list to the next delivery instead of
+				// waiting for the dispatcher's short config cache to expire.
+				deps.webhookDispatcher?.invalidateEndpoints(workspaceScope.workspaceId);
+			}
 			return buildConfigResponse(nextRuntimeConfig);
+		},
+		getWebhookStatuses: async (workspaceScope): Promise<RuntimeWebhookStatusesResponse> => {
+			if (!workspaceScope || !deps.webhookDispatcher) {
+				return { statuses: [] };
+			}
+			return {
+				statuses: await deps.webhookDispatcher.getStatuses(
+					workspaceScope.workspaceId,
+					workspaceScope.workspacePath,
+				),
+			};
+		},
+		testWebhook: async (workspaceScope, input: RuntimeWebhookTestRequest): Promise<RuntimeWebhookTestResponse> => {
+			if (!deps.webhookDispatcher) {
+				return { ok: false, statusCode: null, error: "Webhook delivery is not available in this runtime." };
+			}
+			const url = input.url.trim();
+			if (!isSupportedWebhookUrl(url)) {
+				return { ok: false, statusCode: null, error: "Enter an http:// or https:// URL." };
+			}
+			const secret = typeof input.secret === "string" && input.secret.length > 0 ? input.secret : null;
+			const result = await deps.webhookDispatcher.deliverTest({
+				workspacePath: workspaceScope.workspacePath,
+				endpoint: {
+					id: input.id,
+					url,
+					events: [],
+					secret,
+				},
+			});
+			return {
+				ok: result.ok,
+				statusCode: result.statusCode,
+				error: result.error,
+			};
 		},
 		saveClineProviderSettings: async (_workspaceScope, input) => {
 			const body = parseClineProviderSettingsSaveRequest(input);

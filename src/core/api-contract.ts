@@ -8,6 +8,8 @@ export type { RuntimeTaskDefaults } from "./task-defaults.js";
 import { runtimeWorktreeSetupSchema } from "./worktree-setup.js";
 export type { RuntimeWorktreeSetup } from "./worktree-setup.js";
 import { resolveTaskTitle } from "./task-title.js";
+import { runtimeWebhookEndpointSchema } from "./webhooks.js";
+export type { RuntimeWebhookEndpoint } from "./webhooks.js";
 
 export const runtimeWorkspaceFileStatusSchema = z.enum([
 	"modified",
@@ -1043,6 +1045,12 @@ export const runtimeConfigResponseSchema = z.object({
 	 * command, in which case the built-in pnpm default may still apply.
 	 */
 	worktreeSetup: runtimeWorktreeSetupSchema.nullable().optional(),
+	/**
+	 * Project-scoped outbound webhook endpoints from the project config file.
+	 * Secrets are included so the settings UI can edit them; it masks the value
+	 * and never logs it.
+	 */
+	webhooks: z.array(runtimeWebhookEndpointSchema).optional(),
 	clineProviderSettings: runtimeClineProviderSettingsSchema,
 	commitPromptTemplate: z.string(),
 	openPrPromptTemplate: z.string(),
@@ -1078,6 +1086,12 @@ export const runtimeConfigSaveRequestSchema = z.object({
 	 * to keep what the project config already stores; `null` clears it.
 	 */
 	worktreeSetup: runtimeWorktreeSetupSchema.nullable().optional(),
+	/**
+	 * Full replacement of the project's webhook endpoints. Omit the key to keep
+	 * whatever the project config already stores. Endpoints are configured here
+	 * because there is deliberately no separate registration API.
+	 */
+	webhooks: z.array(runtimeWebhookEndpointSchema).optional(),
 	readyForReviewNotificationsEnabled: z.boolean().optional(),
 	autoResumeInterruptedTasks: z.boolean().optional(),
 	dependencyHandoffContextEnabled: z.boolean().optional(),
@@ -1085,6 +1099,42 @@ export const runtimeConfigSaveRequestSchema = z.object({
 	openPrPromptTemplate: z.string().optional(),
 });
 export type RuntimeConfigSaveRequest = z.infer<typeof runtimeConfigSaveRequestSchema>;
+
+/**
+ * In-memory delivery state for one configured endpoint. Not persisted: it only
+ * describes this runtime process, and settings surface it as last-status plus
+ * the auto-disable reason.
+ */
+export const runtimeWebhookStatusSchema = z.object({
+	id: z.string(),
+	url: z.string(),
+	consecutiveFailures: z.number().int().nonnegative(),
+	disabledReason: z.string().nullable(),
+	lastStatusCode: z.number().int().nullable(),
+	lastError: z.string().nullable(),
+	lastAttemptAt: z.number().nullable(),
+});
+export type RuntimeWebhookStatus = z.infer<typeof runtimeWebhookStatusSchema>;
+
+export const runtimeWebhookStatusesResponseSchema = z.object({
+	statuses: z.array(runtimeWebhookStatusSchema),
+});
+export type RuntimeWebhookStatusesResponse = z.infer<typeof runtimeWebhookStatusesResponseSchema>;
+
+/** Delivers one `ping` to an endpoint from the settings test button. */
+export const runtimeWebhookTestRequestSchema = z.object({
+	id: z.string(),
+	url: z.string(),
+	secret: z.string().nullable().optional(),
+});
+export type RuntimeWebhookTestRequest = z.infer<typeof runtimeWebhookTestRequestSchema>;
+
+export const runtimeWebhookTestResponseSchema = z.object({
+	ok: z.boolean(),
+	statusCode: z.number().int().nullable(),
+	error: z.string().nullable(),
+});
+export type RuntimeWebhookTestResponse = z.infer<typeof runtimeWebhookTestResponseSchema>;
 
 export const runtimeTaskSessionStartRequestSchema = z.object({
 	taskId: z.string(),

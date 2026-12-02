@@ -34,7 +34,8 @@ export interface CreateWorkspaceRegistryDependencies {
 	loadRuntimeConfig: (cwd: string) => Promise<RuntimeConfigState>;
 	hasGitRepository: (path: string) => boolean;
 	pathIsDirectory: (path: string) => Promise<boolean>;
-	onTerminalManagerReady?: (workspaceId: string, manager: TerminalSessionManager) => void;
+	/** `repoPath` lets the state hub tag webhook payloads without another lookup. */
+	onTerminalManagerReady?: (workspaceId: string, manager: TerminalSessionManager, repoPath: string) => void;
 	/** Informational line, e.g. one per task interrupted by a runtime restart. */
 	log?: (message: string) => void;
 	warn?: (message: string) => void;
@@ -268,8 +269,12 @@ export async function createWorkspaceRegistry(deps: CreateWorkspaceRegistryDepen
 		workspacePathsById.set(workspaceId, repoPath);
 	};
 
-	const notifyTerminalManagerReady = (workspaceId: string, manager: TerminalSessionManager): void => {
-		deps.onTerminalManagerReady?.(workspaceId, manager);
+	const notifyTerminalManagerReady = (
+		workspaceId: string,
+		manager: TerminalSessionManager,
+		repoPath: string,
+	): void => {
+		deps.onTerminalManagerReady?.(workspaceId, manager, repoPath);
 	};
 
 	const getTerminalManagerForWorkspace = (workspaceId: string): TerminalSessionManager | null => {
@@ -283,13 +288,13 @@ export async function createWorkspaceRegistry(deps: CreateWorkspaceRegistryDepen
 		rememberWorkspace(workspaceId, repoPath);
 		const existing = terminalManagersByWorkspaceId.get(workspaceId);
 		if (existing) {
-			notifyTerminalManagerReady(workspaceId, existing);
+			notifyTerminalManagerReady(workspaceId, existing, repoPath);
 			return existing;
 		}
 		const pending = terminalManagerLoadPromises.get(workspaceId);
 		if (pending) {
 			const loaded = await pending;
-			notifyTerminalManagerReady(workspaceId, loaded);
+			notifyTerminalManagerReady(workspaceId, loaded, repoPath);
 			return loaded;
 		}
 		const loading = (async () => {
@@ -329,7 +334,7 @@ export async function createWorkspaceRegistry(deps: CreateWorkspaceRegistryDepen
 		});
 		terminalManagerLoadPromises.set(workspaceId, loading);
 		const loaded = await loading;
-		notifyTerminalManagerReady(workspaceId, loaded);
+		notifyTerminalManagerReady(workspaceId, loaded, repoPath);
 		return loaded;
 	};
 

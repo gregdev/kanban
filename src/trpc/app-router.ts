@@ -93,6 +93,9 @@ import type {
 	RuntimeWorkspaceStateNotifyResponse,
 	RuntimeWorkspaceStateResponse,
 	RuntimeWorkspaceStateSaveRequest,
+	RuntimeWebhookStatusesResponse,
+	RuntimeWebhookTestRequest,
+	RuntimeWebhookTestResponse,
 	RuntimeWorktreeDeleteRequest,
 	RuntimeWorktreeDeleteResponse,
 	RuntimeWorktreeEnsureRequest,
@@ -186,6 +189,9 @@ import {
 	runtimeWorkspaceStateNotifyResponseSchema,
 	runtimeWorkspaceStateResponseSchema,
 	runtimeWorkspaceStateSaveRequestSchema,
+	runtimeWebhookStatusesResponseSchema,
+	runtimeWebhookTestRequestSchema,
+	runtimeWebhookTestResponseSchema,
 	runtimeWorktreeDeleteRequestSchema,
 	runtimeWorktreeDeleteResponseSchema,
 	runtimeWorktreeEnsureRequestSchema,
@@ -206,6 +212,13 @@ export interface RuntimeTrpcContext {
 			scope: RuntimeTrpcWorkspaceScope | null,
 			input: RuntimeConfigSaveRequest,
 		) => Promise<RuntimeConfigResponse>;
+		/** In-memory delivery state for the configured webhook endpoints. */
+		getWebhookStatuses: (scope: RuntimeTrpcWorkspaceScope | null) => Promise<RuntimeWebhookStatusesResponse>;
+		/** Settings test button: one `ping` to the endpoint described by the input. */
+		testWebhook: (
+			scope: RuntimeTrpcWorkspaceScope,
+			input: RuntimeWebhookTestRequest,
+		) => Promise<RuntimeWebhookTestResponse>;
 		saveClineProviderSettings: (
 			scope: RuntimeTrpcWorkspaceScope | null,
 			input: RuntimeClineProviderSettingsSaveRequest,
@@ -444,6 +457,15 @@ export const runtimeAppRouter = t.router({
 			.output(runtimeConfigResponseSchema)
 			.mutation(async ({ ctx, input }) => {
 				return await ctx.runtimeApi.saveConfig(ctx.workspaceScope, input);
+			}),
+		getWebhookStatuses: t.procedure.output(runtimeWebhookStatusesResponseSchema).query(async ({ ctx }) => {
+			return await ctx.runtimeApi.getWebhookStatuses(ctx.workspaceScope);
+		}),
+		testWebhook: workspaceProcedure
+			.input(runtimeWebhookTestRequestSchema)
+			.output(runtimeWebhookTestResponseSchema)
+			.mutation(async ({ ctx, input }) => {
+				return await ctx.runtimeApi.testWebhook(ctx.workspaceScope, input);
 			}),
 		saveClineProviderSettings: t.procedure
 			.input(runtimeClineProviderSettingsSaveRequestSchema)

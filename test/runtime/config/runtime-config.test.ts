@@ -956,6 +956,65 @@ describe("runtime-config auto agent selection", { concurrent: false }, () => {
 		}
 	});
 
+	it("round-trips project webhook endpoints and keeps them project-scoped", async () => {
+		const { path: tempHome, cleanup: cleanupHome } = createTempDir("kanban-home-runtime-config-webhooks-");
+		const { path: tempProject, cleanup: cleanupProject } = createTempDir("kanban-project-runtime-config-webhooks-");
+		const projectConfigPath = join(tempProject, ".cline", "kanban", "config.json");
+		const readProjectPayload = () =>
+			JSON.parse(readFileSync(projectConfigPath, "utf8")) as {
+				webhooks?: Array<{ id: string; url: string; events: string[]; secret: string | null }>;
+			};
+
+		try {
+			await withTemporaryEnv({ home: tempHome }, async () => {
+				expect((await loadRuntimeConfig(tempProject)).webhooks).toEqual([]);
+
+				// Invalid URLs are dropped instead of failing the whole save.
+				const updated = await updateRuntimeConfig(tempProject, {
+					webhooks: [
+						{
+							id: "slack",
+							url: "https://hooks.example.test/services/abc",
+							events: ["task.completed", "task.moved"],
+							secret: "s3cret",
+						},
+						{ id: "socket", url: "unix:///tmp/hook.sock", events: [], secret: null },
+					],
+				});
+				expect(updated.webhooks).toEqual([
+					{
+						id: "slack",
+						url: "https://hooks.example.test/services/abc",
+						events: ["task.moved", "task.completed"],
+						secret: "s3cret",
+					},
+				]);
+				expect(readProjectPayload().webhooks).toEqual(updated.webhooks);
+
+				// A save that does not mention webhooks keeps them on disk.
+				const otherUpdate = await updateRuntimeConfig(tempProject, { agentAutonomousModeEnabled: false });
+				expect(otherUpdate.webhooks).toEqual(updated.webhooks);
+				expect((await loadRuntimeConfig(tempProject)).webhooks).toEqual(updated.webhooks);
+
+				// The global scope never sees them, and cannot save them.
+				expect(toGlobalRuntimeConfigState(otherUpdate).webhooks).toEqual([]);
+				await expect(
+					updateRuntimeConfig(tempHome, {
+						webhooks: updated.webhooks,
+					}),
+				).rejects.toThrow(/without a selected project/);
+
+				// Clearing the list removes the file when nothing else is stored.
+				const cleared = await updateRuntimeConfig(tempProject, { webhooks: [] });
+				expect(cleared.webhooks).toEqual([]);
+				expect(existsSync(projectConfigPath)).toBe(false);
+			});
+		} finally {
+			cleanupProject();
+			cleanupHome();
+		}
+	});
+
 	it("preserves concurrent config updates across processes", async () => {
 		const { path: tempHome, cleanup: cleanupHome } = createTempDir("kanban-home-runtime-config-concurrent-");
 		const { path: tempProject, cleanup: cleanupProject } = createTempDir("kanban-project-runtime-config-concurrent-");

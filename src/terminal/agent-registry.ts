@@ -127,6 +127,7 @@ export function buildRuntimeConfigResponse(
 		shortcuts: runtimeConfig.shortcuts,
 		taskDefaults: runtimeConfig.taskDefaults,
 		worktreeSetup: runtimeConfig.worktreeSetup,
+		webhooks: runtimeConfig.webhooks,
 		clineProviderSettings,
 		commitPromptTemplate: runtimeConfig.commitPromptTemplate,
 		openPrPromptTemplate: runtimeConfig.openPrPromptTemplate,

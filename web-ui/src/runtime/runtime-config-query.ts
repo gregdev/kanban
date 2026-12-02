@@ -31,6 +31,10 @@ import type {
 	RuntimeProjectShortcut,
 	RuntimeRunUpdateResponse,
 	RuntimeUpdateStatusResponse,
+	RuntimeWebhookEndpoint,
+	RuntimeWebhookStatus,
+	RuntimeWebhookTestRequest,
+	RuntimeWebhookTestResponse,
 } from "@/runtime/types";
 
 export async function fetchRuntimeConfig(workspaceId: string | null): Promise<RuntimeConfigResponse> {
@@ -53,6 +57,8 @@ export interface RuntimeConfigSaveInput {
 	shortcuts?: RuntimeProjectShortcut[];
 	/** Full replacement of the project's new-task defaults. */
 	taskDefaults?: RuntimeConfigSaveRequest["taskDefaults"];
+	/** Full replacement of the project's outbound webhook endpoints. */
+	webhooks?: RuntimeWebhookEndpoint[];
 	readyForReviewNotificationsEnabled?: boolean;
 	autoResumeInterruptedTasks?: boolean;
 	dependencyHandoffContextEnabled?: boolean;
@@ -66,6 +72,26 @@ export async function saveRuntimeConfig(
 ): Promise<RuntimeConfigResponse> {
 	const trpcClient = getRuntimeTrpcClient(workspaceId);
 	return await trpcClient.runtime.saveConfig.mutate(nextConfig);
+}
+
+/** In-memory delivery state for the workspace's configured webhook endpoints. */
+export async function fetchWebhookStatuses(workspaceId: string | null): Promise<RuntimeWebhookStatus[]> {
+	if (!workspaceId) {
+		return [];
+	}
+	const response = await getRuntimeTrpcClient(workspaceId).runtime.getWebhookStatuses.query();
+	return response.statuses;
+}
+
+/** Settings test button: deliver one `ping` to an unsaved endpoint draft. */
+export async function sendWebhookTest(
+	workspaceId: string | null,
+	input: RuntimeWebhookTestRequest,
+): Promise<RuntimeWebhookTestResponse> {
+	if (!workspaceId) {
+		throw new Error("Select a project before testing a webhook.");
+	}
+	return await getRuntimeTrpcClient(workspaceId).runtime.testWebhook.mutate(input);
 }
 
 export async function saveClineProviderSettings(

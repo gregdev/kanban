@@ -460,6 +460,7 @@ async function startServer(): Promise<{
 		{ createAutoReviewReconciler },
 		{ createRuntimeServer },
 		{ createRuntimeStateHub },
+		{ createWebhookDispatcher },
 		{ resolveInteractiveShellCommand },
 		{ shutdownRuntimeServer },
 		{ loadWorkspaceBoardById, mutateWorkspaceState },
@@ -471,6 +472,7 @@ async function startServer(): Promise<{
 		import("./server/auto-review-reconciler.js"),
 		import("./server/runtime-server.js"),
 		import("./server/runtime-state-hub.js"),
+		import("./server/webhook-dispatcher.js"),
 		import("./server/shell.js"),
 		import("./server/shutdown-coordinator.js"),
 		import("./state/workspace-state.js"),
@@ -488,8 +490,8 @@ async function startServer(): Promise<{
 		loadRuntimeConfig,
 		hasGitRepository,
 		pathIsDirectory,
-		onTerminalManagerReady: (workspaceId, manager) => {
-			runtimeStateHub?.trackTerminalManager(workspaceId, manager);
+		onTerminalManagerReady: (workspaceId, manager, repoPath) => {
+			runtimeStateHub?.trackTerminalManager(workspaceId, manager, repoPath);
 			autoReviewReconciler?.trackWorkspace(workspaceId);
 		},
 		log: (message) => {
@@ -499,12 +501,23 @@ async function startServer(): Promise<{
 			console.warn(`[kanban] ${message}`);
 		},
 	});
+	// Outbound webhooks. Endpoints come from each project config file, so a
+	// settings save (or a hand edit) is the only way to add or remove one.
+	const webhookDispatcher = createWebhookDispatcher({
+		resolveEndpoints: async (workspacePath) => (await loadRuntimeConfig(workspacePath)).webhooks,
+		warn: (message) => {
+			console.warn(`[kanban] ${message}`);
+		},
+	});
 	runtimeStateHub = createRuntimeStateHub({
 		workspaceRegistry,
+		webhookDispatcher,
+		// Board-only reader: the webhook path must not resolve git metadata.
+		loadWorkspaceBoard: (workspaceId) => loadWorkspaceBoardById(workspaceId),
 	});
 	const runtimeHub = runtimeStateHub;
-	for (const { workspaceId, terminalManager } of workspaceRegistry.listManagedWorkspaces()) {
-		runtimeHub.trackTerminalManager(workspaceId, terminalManager);
+	for (const { workspaceId, terminalManager, workspacePath } of workspaceRegistry.listManagedWorkspaces()) {
+		runtimeHub.trackTerminalManager(workspaceId, terminalManager, workspacePath ?? undefined);
 	}
 	const disposeTrackedWorkspace = (
 		workspaceId: string,
@@ -524,6 +537,7 @@ async function startServer(): Promise<{
 	const runtimeServer = await createRuntimeServer({
 		workspaceRegistry,
 		runtimeStateHub: runtimeHub,
+		webhookDispatcher,
 		warn: (message) => {
 			console.warn(`[kanban] ${message}`);
 		},
@@ -615,6 +629,7 @@ async function startServer(): Promise<{
 
 	const close = async () => {
 		autoReviewReconciler?.close();
+		webhookDispatcher.close();
 		await runtimeServer.close();
 	};
 

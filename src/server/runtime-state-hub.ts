@@ -5,6 +5,7 @@ import type { IncomingMessage } from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
 import type { ClineTaskMessage, ClineTaskSessionService } from "../cline-sdk/cline-task-session-service";
 import type {
+	RuntimeBoardData,
 	RuntimeClineMcpServerAuthStatus,
 	RuntimeStateStreamClineSessionContextUpdatedMessage,
 	RuntimeStateStreamErrorMessage,
@@ -20,7 +21,10 @@ import type {
 	RuntimeStateStreamWorkspaceStateMessage,
 	RuntimeTaskSessionSummary,
 } from "../core/api-contract";
+import { collectBoardWebhookEvents, collectSessionWebhookEvents } from "../core/webhook-events";
+import { buildTaskReadyForReviewWebhookPayload, type RuntimeWebhookPayload } from "../core/webhooks";
 import type { TerminalSessionManager } from "../terminal/session-manager";
+import type { WebhookDispatcher } from "./webhook-dispatcher";
 import { createWorkspaceMetadataMonitor } from "./workspace-metadata-monitor";
 import type { ResolvedWorkspaceStreamTarget, WorkspaceRegistry } from "./workspace-registry";
 
@@ -37,10 +41,30 @@ export interface CreateRuntimeStateHubDependencies {
 		WorkspaceRegistry,
 		"resolveWorkspaceForStream" | "buildProjectsPayload" | "buildWorkspaceStateSnapshot"
 	>;
+	/**
+	 * Outbound webhooks. Optional so unit tests (and any embedder without
+	 * webhooks configured) can create the hub with board/session relays only.
+	 */
+	webhookDispatcher?: Pick<WebhookDispatcher, "enqueue">;
+	/**
+	 * Board-only reader used when the hub emits webhook events and has no
+	 * browser client to build a full snapshot for. It must stay cheap (one file
+	 * read, no git probes): `saveState` is a hot path.
+	 */
+	loadWorkspaceBoard?: (workspaceId: string) => Promise<RuntimeBoardData | null>;
+}
+
+export interface TaskReadyForReviewOptions {
+	/** Repo path for the webhook payload; omitted when the caller has none. */
+	workspacePath?: string;
+	/** Detail for the webhook `data.reason` (`hook`, `attention`, `error`, ...). */
+	reason?: string | null;
+	/** Reason on the attention stream; defaults to `review`. */
+	attentionReason?: RuntimeStateStreamTaskReadyForReviewMessage["reason"];
 }
 
 export interface RuntimeStateHub {
-	trackTerminalManager: (workspaceId: string, manager: TerminalSessionManager) => void;
+	trackTerminalManager: (workspaceId: string, manager: TerminalSessionManager, workspacePath?: string) => void;
 	trackClineTaskSessionService: (workspaceId: string, workspacePath: string, service: ClineTaskSessionService) => void;
 	broadcastTaskChatMessage: (workspaceId: string, taskId: string, message: ClineTaskMessage) => void;
 	broadcastTaskChatCleared: (workspaceId: string, taskId: string) => void;
@@ -57,11 +81,7 @@ export interface RuntimeStateHub {
 	broadcastRuntimeProjectsUpdated: (preferredCurrentProjectId: string | null) => Promise<void>;
 	broadcastClineMcpAuthStatusesUpdated: (statuses: RuntimeClineMcpServerAuthStatus[]) => void;
 	bumpClineSessionContextVersion: () => void;
-	broadcastTaskReadyForReview: (
-		workspaceId: string,
-		taskId: string,
-		reason?: RuntimeStateStreamTaskReadyForReviewMessage["reason"],
-	) => void;
+	broadcastTaskReadyForReview: (workspaceId: string, taskId: string, options?: TaskReadyForReviewOptions) => void;
 	close: () => Promise<void>;
 }
 
@@ -77,6 +97,13 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 	const runtimeStateClientsByWorkspaceId = new Map<string, Set<WebSocket>>();
 	const runtimeStateClients = new Set<WebSocket>();
 	const runtimeStateWorkspaceIdByClient = new Map<WebSocket, string>();
+	// Webhook bookkeeping. Workspace paths come from the registry/stream setup,
+	// previous boards from the last state read, and previous summary states from
+	// each tracked session source, so transitions can be diffed without extra
+	// work on the save path.
+	const workspacePathByWorkspaceId = new Map<string, string>();
+	const previousBoardByWorkspaceId = new Map<string, RuntimeBoardData>();
+	const previousTerminalSummaryByWorkspaceId = new Map<string, Map<string, RuntimeTaskSessionSummary>>();
 	let clineSessionContextVersion = 0;
 	const runtimeStateWebSocketServer = new WebSocketServer({ noServer: true });
 	const workspaceMetadataMonitor = createWorkspaceMetadataMonitor({
@@ -95,6 +122,66 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 			}
 		},
 	});
+
+	const enqueueWebhookPayload = (workspaceId: string, workspacePath: string, payload: RuntimeWebhookPayload) => {
+		deps.webhookDispatcher?.enqueue({ workspaceId, workspacePath, payload });
+	};
+
+	/**
+	 * Diff the board the hub last saw against the one just read. The first read
+	 * after a restart only seeds the baseline: reporting every existing card as
+	 * "created" would be noise, not an event.
+	 */
+	const emitBoardWebhookEvents = (workspaceId: string, workspacePath: string, board: RuntimeBoardData) => {
+		if (!deps.webhookDispatcher) {
+			return;
+		}
+		const previousBoard = previousBoardByWorkspaceId.get(workspaceId) ?? null;
+		previousBoardByWorkspaceId.set(workspaceId, board);
+		const payloads = collectBoardWebhookEvents({
+			occurredAt: Date.now(),
+			workspacePath,
+			previousBoard,
+			nextBoard: board,
+		});
+		for (const payload of payloads) {
+			enqueueWebhookPayload(workspaceId, workspacePath, payload);
+		}
+	};
+
+	/**
+	 * Session summaries repeat on every turn update, so only state *edges* emit.
+	 * The path is required: without it there is nothing meaningful to post.
+	 */
+	const emitSessionWebhookEvents = (
+		workspaceId: string,
+		previousState: string | null,
+		summary: RuntimeTaskSessionSummary,
+	) => {
+		if (!deps.webhookDispatcher) {
+			return;
+		}
+		const workspacePath = workspacePathByWorkspaceId.get(workspaceId);
+		if (!workspacePath) {
+			return;
+		}
+		const payloads = collectSessionWebhookEvents({
+			occurredAt: summary.updatedAt || Date.now(),
+			workspacePath,
+			previousState,
+			next: {
+				taskId: summary.taskId,
+				state: summary.state,
+				agentId: summary.agentId ?? null,
+				mode: summary.mode ?? null,
+				reviewReason: summary.reviewReason ?? null,
+				exitCode: summary.exitCode ?? null,
+			},
+		});
+		for (const payload of payloads) {
+			enqueueWebhookPayload(workspaceId, workspacePath, payload);
+		}
+	};
 
 	const sendRuntimeStateMessage = (client: WebSocket, payload: RuntimeStateStreamMessage) => {
 		if (client.readyState !== WebSocket.OPEN) {
@@ -349,6 +436,9 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 			}
 		}
 		clineMessageUnsubscribeByWorkspaceId.delete(workspaceId);
+		previousTerminalSummaryByWorkspaceId.delete(workspaceId);
+		workspacePathByWorkspaceId.delete(workspaceId);
+		previousBoardByWorkspaceId.delete(workspaceId);
 		disposeTaskSessionSummaryBroadcast(workspaceId);
 		disposeTaskChatMessageBroadcast(workspaceId);
 		workspaceMetadataMonitor.disposeWorkspace(workspaceId);
@@ -382,24 +472,40 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 
 	const broadcastRuntimeWorkspaceStateUpdated = async (workspaceId: string, workspacePath: string): Promise<void> => {
 		const clients = runtimeStateClientsByWorkspaceId.get(workspaceId);
-		if (!clients || clients.size === 0) {
+		const hasClients = Boolean(clients && clients.size > 0);
+		workspacePathByWorkspaceId.set(workspaceId, workspacePath);
+		if (!hasClients && !deps.webhookDispatcher) {
 			return;
 		}
 		try {
-			const workspaceState = await deps.workspaceRegistry.buildWorkspaceStateSnapshot(workspaceId, workspacePath);
-			const payload: RuntimeStateStreamWorkspaceStateMessage = {
-				type: "workspace_state_updated",
-				workspaceId,
-				workspaceState,
-			};
-			for (const client of clients) {
-				sendRuntimeStateMessage(client, payload);
+			if (hasClients) {
+				const workspaceState = await deps.workspaceRegistry.buildWorkspaceStateSnapshot(workspaceId, workspacePath);
+				emitBoardWebhookEvents(workspaceId, workspacePath, workspaceState.board);
+				const payload: RuntimeStateStreamWorkspaceStateMessage = {
+					type: "workspace_state_updated",
+					workspaceId,
+					workspaceState,
+				};
+				for (const client of clients ?? []) {
+					sendRuntimeStateMessage(client, payload);
+				}
+				await workspaceMetadataMonitor.updateWorkspaceState({
+					workspaceId,
+					workspacePath,
+					board: workspaceState.board,
+				});
+				return;
 			}
-			await workspaceMetadataMonitor.updateWorkspaceState({
-				workspaceId,
-				workspacePath,
-				board: workspaceState.board,
-			});
+			// Headless (no browser attached): read only the board. The full
+			// snapshot resolves git metadata with synchronous probes, which must
+			// not be reintroduced into the save path just to fire webhooks.
+			if (!deps.loadWorkspaceBoard) {
+				return;
+			}
+			const board = await deps.loadWorkspaceBoard(workspaceId);
+			if (board) {
+				emitBoardWebhookEvents(workspaceId, workspacePath, board);
+			}
 		} catch {
 			// Ignore transient state read failures; next update will resync.
 		}
@@ -432,11 +538,23 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 		}
 	};
 
-	const broadcastTaskReadyForReview = (
-		workspaceId: string,
-		taskId: string,
-		reason: RuntimeStateStreamTaskReadyForReviewMessage["reason"] = "review",
-	) => {
+	const broadcastTaskReadyForReview = (workspaceId: string, taskId: string, options?: TaskReadyForReviewOptions) => {
+		if (options?.workspacePath) {
+			workspacePathByWorkspaceId.set(workspaceId, options.workspacePath);
+		}
+		const workspacePath = options?.workspacePath ?? workspacePathByWorkspaceId.get(workspaceId);
+		if (deps.webhookDispatcher && workspacePath) {
+			enqueueWebhookPayload(
+				workspaceId,
+				workspacePath,
+				buildTaskReadyForReviewWebhookPayload({
+					occurredAt: Date.now(),
+					workspacePath,
+					taskId,
+					reason: options?.reason ?? null,
+				}),
+			);
+		}
 		const runtimeClients = runtimeStateClientsByWorkspaceId.get(workspaceId);
 		if (!runtimeClients || runtimeClients.size === 0) {
 			return;
@@ -444,7 +562,7 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 		sendTaskNeedsAttention(runtimeClients, {
 			workspaceId,
 			taskId,
-			reason,
+			reason: options?.attentionReason ?? "review",
 			triggeredAt: Date.now(),
 		});
 	};
@@ -551,6 +669,7 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 				let workspaceMetadata: RuntimeStateStreamSnapshotMessage["workspaceMetadata"];
 				if (workspace.workspaceId && workspace.workspacePath) {
 					monitorWorkspaceId = workspace.workspaceId;
+					workspacePathByWorkspaceId.set(workspace.workspaceId, workspace.workspacePath);
 					[projectsPayload, workspaceState] = await Promise.all([
 						deps.workspaceRegistry.buildProjectsPayload(workspace.workspaceId),
 						deps.workspaceRegistry.buildWorkspaceStateSnapshot(workspace.workspaceId, workspace.workspacePath),
@@ -561,6 +680,11 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 						board: workspaceState.board,
 					});
 					didConnectWorkspaceMonitor = true;
+					// Seed the webhook baseline. A baseline already recorded from
+					// a save wins because it is at least as fresh as this snapshot.
+					if (!previousBoardByWorkspaceId.has(workspace.workspaceId)) {
+						previousBoardByWorkspaceId.set(workspace.workspaceId, workspaceState.board);
+					}
 				} else {
 					projectsPayload = await deps.workspaceRegistry.buildProjectsPayload(null);
 					workspaceState = null;
@@ -636,11 +760,24 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 	});
 
 	return {
-		trackTerminalManager: (workspaceId: string, manager: TerminalSessionManager) => {
+		trackTerminalManager: (workspaceId: string, manager: TerminalSessionManager, workspacePath?: string) => {
+			if (workspacePath) {
+				workspacePathByWorkspaceId.set(workspaceId, workspacePath);
+			}
 			if (terminalSummaryUnsubscribeByWorkspaceId.has(workspaceId)) {
 				return;
 			}
+			// Seed previous states so the first update does not look like a
+			// start/finish edge for a session that was already running.
+			const previousSummariesByTaskId = new Map<string, RuntimeTaskSessionSummary>();
+			previousTerminalSummaryByWorkspaceId.set(workspaceId, previousSummariesByTaskId);
+			for (const summary of manager.listSummaries()) {
+				previousSummariesByTaskId.set(summary.taskId, summary);
+			}
 			const unsubscribe = manager.onSummary((summary) => {
+				const previousSummary = previousSummariesByTaskId.get(summary.taskId);
+				previousSummariesByTaskId.set(summary.taskId, summary);
+				emitSessionWebhookEvents(workspaceId, previousSummary?.state ?? null, summary);
 				queueTaskSessionSummaryBroadcast(workspaceId, summary);
 			});
 			terminalSummaryUnsubscribeByWorkspaceId.set(workspaceId, unsubscribe);
@@ -649,6 +786,7 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 			if (clineSummaryUnsubscribeByWorkspaceId.has(workspaceId)) {
 				return;
 			}
+			workspacePathByWorkspaceId.set(workspaceId, workspacePath);
 			const previousSummariesByTaskId = new Map<string, RuntimeTaskSessionSummary>();
 			clinePreviousSummaryByWorkspaceId.set(workspaceId, previousSummariesByTaskId);
 			for (const summary of service.listSummaries()) {
@@ -658,6 +796,7 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 			const unsubscribe = service.onSummary((summary) => {
 				const previousSummary = previousSummariesByTaskId.get(summary.taskId);
 				previousSummariesByTaskId.set(summary.taskId, summary);
+				emitSessionWebhookEvents(workspaceId, previousSummary?.state ?? null, summary);
 				queueTaskSessionSummaryBroadcast(workspaceId, summary);
 				const didCheckpointChange =
 					previousSummary?.latestTurnCheckpoint?.commit !== summary.latestTurnCheckpoint?.commit ||
@@ -673,7 +812,10 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 						summary.reviewReason === "attention" ||
 						summary.reviewReason === "error")
 				) {
-					broadcastTaskReadyForReview(workspaceId, summary.taskId);
+					broadcastTaskReadyForReview(workspaceId, summary.taskId, {
+						workspacePath,
+						reason: summary.reviewReason,
+					});
 				}
 			});
 			clineSummaryUnsubscribeByWorkspaceId.set(workspaceId, unsubscribe);
@@ -742,6 +884,9 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 			runtimeStateClients.clear();
 			runtimeStateClientsByWorkspaceId.clear();
 			runtimeStateWorkspaceIdByClient.clear();
+			workspacePathByWorkspaceId.clear();
+			previousBoardByWorkspaceId.clear();
+			previousTerminalSummaryByWorkspaceId.clear();
 			await new Promise<void>((resolveCloseWebSockets) => {
 				runtimeStateWebSocketServer.close(() => {
 					resolveCloseWebSockets();
