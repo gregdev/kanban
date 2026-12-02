@@ -983,6 +983,11 @@ async function trashTaskById(input: {
 				});
 			},
 			isTaskSessionRunning: (_workspaceScope, taskId) => mutation.state.sessions[taskId]?.state === "running",
+			// Both sinks go to stderr: stdout carries the JSON result every CLI
+			// caller parses, so a diagnostic line must never land there.
+			log: (message) => {
+				process.stderr.write(`[kanban] ${message}\n`);
+			},
 			warn: (message) => {
 				process.stderr.write(`[kanban] ${message}\n`);
 			},

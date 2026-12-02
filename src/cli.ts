@@ -538,6 +538,9 @@ async function startServer(): Promise<{
 		workspaceRegistry,
 		runtimeStateHub: runtimeHub,
 		webhookDispatcher,
+		log: (message) => {
+			console.log(`[kanban] ${message}`);
+		},
 		warn: (message) => {
 			console.warn(`[kanban] ${message}`);
 		},

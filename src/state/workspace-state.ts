@@ -18,6 +18,7 @@ import {
 } from "../core/api-contract";
 import { createGitProcessEnv } from "../core/git-process-env";
 import { updateTaskDependencies } from "../core/task-board-mutations";
+import { applySessionColumnsToBoard, describeSessionColumnCorrection } from "../core/task-session-column";
 import { type LockRequest, lockedFileSystem } from "../fs/locked-file-system";
 import { getQueuedTaskStartIdList, readQueuedTaskStarts } from "./workspace-task-start-queue";
 
@@ -718,9 +719,26 @@ export async function loadWorkspaceState(cwd: string): Promise<RuntimeWorkspaceS
 	);
 }
 
+export interface SaveWorkspaceStateOptions {
+	/**
+	 * Diagnostics sink for corrected card columns. The save is the only place a
+	 * stale browser board can be caught, so a correction is never silent.
+	 */
+	log?: (message: string) => void;
+}
+
+/**
+ * Persists the board and sessions sent by a client.
+ *
+ * The session record is authoritative for liveness: a save that would park a
+ * card with a live (or awaiting-review) session in a column that contradicts it
+ * is corrected here, in the same mutation, because the board and the sessions are
+ * two files written by two different actors. See `applySessionColumnsToBoard`.
+ */
 export async function saveWorkspaceState(
 	cwd: string,
 	payload: RuntimeWorkspaceStateSaveRequest,
+	options: SaveWorkspaceStateOptions = {},
 ): Promise<RuntimeWorkspaceStateResponse> {
 	const parsedPayload = parseWorkspaceStateSavePayload(payload);
 	const context = await loadWorkspaceContext(cwd);
@@ -736,8 +754,12 @@ export async function saveWorkspaceState(
 		) {
 			throw new WorkspaceStateConflictError(expectedRevision, currentMeta.revision);
 		}
-		const board = parsedPayload.board;
 		const sessions = parsedPayload.sessions;
+		const pinned = applySessionColumnsToBoard(parsedPayload.board, sessions);
+		for (const correction of pinned.corrections) {
+			options.log?.(describeSessionColumnCorrection(correction));
+		}
+		const board = pinned.board;
 		const nextRevision = currentMeta.revision + 1;
 		const nextMeta: WorkspaceStateMeta = {
 			revision: nextRevision,

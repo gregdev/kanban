@@ -117,6 +117,7 @@ describe("workspace.saveState linked-task auto-start", () => {
 			);
 			const broadcastRuntimeWorkspaceStateUpdated = vi.fn();
 			const broadcastRuntimeProjectsUpdated = vi.fn();
+			const log = vi.fn();
 			const api = createWorkspaceApi({
 				ensureTerminalManagerForWorkspace: vi.fn(async () => ({ listSummaries: () => [] }) as never),
 				getScopedClineTaskSessionService: vi.fn(),
@@ -124,7 +125,7 @@ describe("workspace.saveState linked-task auto-start", () => {
 				broadcastRuntimeProjectsUpdated,
 				buildWorkspaceStateSnapshot: vi.fn(),
 				autoStartReadyDependentTasks: (workspaceScope, input) =>
-					startReadyDependentTasks({ startTaskSession }, { workspaceScope, ...input }),
+					startReadyDependentTasks({ startTaskSession, log }, { workspaceScope, ...input }),
 				warn: vi.fn(),
 			});
 
@@ -147,6 +148,13 @@ describe("workspace.saveState linked-task auto-start", () => {
 				}),
 			);
 			expect(broadcastRuntimeWorkspaceStateUpdated).toHaveBeenCalled();
+			// The start and the move are both visible in the log, so an operator can
+			// confirm a linked auto-start landed where it should.
+			expect(log).toHaveBeenCalledWith(
+				expect.stringContaining(
+					`Started linked task "${DEPENDENT_ID}" and moved its card from Backlog to In Progress.`,
+				),
+			);
 
 			const afterSave = await loadWorkspaceState(workspacePath);
 			expect(afterSave.board.columns.find((column) => column.id === "in_progress")?.cards[0]?.id).toBe(DEPENDENT_ID);

@@ -1,6 +1,7 @@
 import { Draggable } from "@hello-pangea/dnd";
 import { getRuntimeAgentCatalogEntry } from "@runtime-agent-catalog";
 import { formatClineToolCallLabel } from "@runtime-cline-tool-call-display";
+import { findSessionColumnMismatch } from "@runtime-task-session-column";
 import { buildTaskWorktreeDisplayPath } from "@runtime-task-worktree-path";
 import {
 	AlertCircle,
@@ -33,6 +34,7 @@ import {
 	resolveClineModelDisplayName,
 } from "@/components/detail-panels/cline-model-picker-options";
 import { InterruptedSessionBadge } from "@/components/interrupted-session-badge";
+import { SessionColumnMismatchBadge } from "@/components/session-column-mismatch-badge";
 import { QueuedTaskStartBadge } from "@/components/queued-task-start-badge";
 import { NeedsInputBadge } from "@/components/needs-input-badge";
 import { Button } from "@/components/ui/button";
@@ -345,6 +347,13 @@ export const BoardCard = memo(function BoardCard({
 	// Interruption is not completion: the card keeps living where it was, so the
 	// resume affordance belongs on the card instead of only in Done.
 	const isInterruptedSession = !isTrashCard && sessionSummary?.state === "interrupted";
+	// The session the client already has is authoritative for liveness. If this
+	// card's column disagrees with it (a stale save put it back in backlog while
+	// the agent ran), say so instead of quietly rendering the stale column.
+	const sessionColumnMismatch = findSessionColumnMismatch({
+		columnId,
+		sessionState: sessionSummary?.state,
+	});
 	// Read from the queue store instead of a prop: only the affected card should
 	// re-render when the queue changes.
 	const isQueuedToStart = useIsTaskStartQueued(card.id);
@@ -865,6 +874,14 @@ export const BoardCard = memo(function BoardCard({
 							{isInterruptedSession ? (
 								<div className="mt-1.5">
 									<InterruptedSessionBadge interruption={sessionSummary?.interruption} />
+								</div>
+							) : null}
+							{sessionColumnMismatch && sessionSummary ? (
+								<div className="mt-1.5">
+									<SessionColumnMismatchBadge
+										sessionState={sessionSummary.state}
+										appliedColumnId={sessionColumnMismatch}
+									/>
 								</div>
 							) : null}
 							{waitingOnTasks && waitingOnTasks.length > 0 ? (

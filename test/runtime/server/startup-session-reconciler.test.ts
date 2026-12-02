@@ -1,12 +1,13 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
 import type { RuntimeBoardData, RuntimeBoardColumnId, RuntimeTaskSessionSummary } from "../../../src/core/api-contract";
 import { reconcileStartupWorkspaceSessions } from "../../../src/server/startup-session-reconciler";
-import { loadWorkspaceState, saveWorkspaceState } from "../../../src/state/workspace-state";
+import { loadWorkspaceContext, loadWorkspaceState, saveWorkspaceState } from "../../../src/state/workspace-state";
 import type { TerminalSessionManager } from "../../../src/terminal/session-manager";
 import { createGitTestEnv } from "../../utilities/git-env";
 import { createTempDir } from "../../utilities/temp-dir";
@@ -80,6 +81,32 @@ function findColumn(board: RuntimeBoardData, columnId: RuntimeBoardColumnId): st
 	return (board.columns.find((column) => column.id === columnId)?.cards ?? []).map((card) => card.id);
 }
 
+function createAwaitingReviewSession(taskId: string): RuntimeTaskSessionSummary {
+	return {
+		...createRunningSession(taskId, "cline"),
+		state: "awaiting_review",
+		reviewReason: "exit",
+	};
+}
+
+/**
+ * Writes a contradictory board/session pair straight to the state directory.
+ *
+ * `saveWorkspaceState` now refuses to persist a card whose column contradicts its
+ * session, so this is the only way to reproduce the legacy rows (task `e2877`)
+ * that startup reconciliation has to repair.
+ */
+async function writeLegacyWorkspaceState(input: {
+	workspacePath: string;
+	board: RuntimeBoardData;
+	sessions: Record<string, RuntimeTaskSessionSummary>;
+}): Promise<void> {
+	const context = await loadWorkspaceContext(input.workspacePath);
+	await mkdir(context.statePath, { recursive: true });
+	await writeFile(join(context.statePath, "board.json"), JSON.stringify(input.board));
+	await writeFile(join(context.statePath, "sessions.json"), JSON.stringify(input.sessions));
+}
+
 async function withWorkspaceState(
 	board: RuntimeBoardData,
 	sessions: Record<string, RuntimeTaskSessionSummary>,
@@ -118,10 +145,23 @@ async function withWorkspaceState(
 	}
 }
 
+async function withLegacyWorkspaceState(
+	input: { board: RuntimeBoardData; sessions: Record<string, RuntimeTaskSessionSummary> },
+	run: (input: { workspacePath: string }) => Promise<void>,
+): Promise<void> {
+	await withWorkspaceState(createBoard({}), {}, async ({ workspacePath }) => {
+		await writeLegacyWorkspaceState({ workspacePath, ...input });
+		await run({ workspacePath });
+	});
+}
+
 describe("reconcileStartupWorkspaceSessions", () => {
 	it("leaves an interrupted card where it was and flags it instead of moving it to Done", async () => {
+		// Both cards sit in in_progress, which is what a `running` session implies -
+		// a review card with a running session is itself a contradiction that the
+		// save path now repairs, and that rule is covered separately.
 		await withWorkspaceState(
-			createBoard({ in_progress: ["terminal-running"], review: ["cline-running"] }),
+			createBoard({ in_progress: ["terminal-running", "cline-running"] }),
 			{
 				"terminal-running": createRunningSession("terminal-running", "claude"),
 				"cline-running": createRunningSession("cline-running", "cline"),
@@ -150,8 +190,8 @@ describe("reconcileStartupWorkspaceSessions", () => {
 				const persisted = await loadWorkspaceState(workspacePath);
 				// The bug this guards: startup reconciliation used to move these cards to
 				// Done, which ran the Done cleanup and deleted their worktrees.
-				expect(findColumn(persisted.board, "in_progress")).toEqual(["terminal-running"]);
-				expect(findColumn(persisted.board, "review")).toEqual(["cline-running"]);
+				expect(findColumn(persisted.board, "in_progress")).toEqual(["terminal-running", "cline-running"]);
+				expect(findColumn(persisted.board, "review")).toEqual([]);
 				expect(findColumn(persisted.board, "trash")).toEqual([]);
 
 				const terminalSummary = persisted.sessions["terminal-running"];
@@ -265,8 +305,122 @@ describe("reconcileStartupWorkspaceSessions", () => {
 			expect(result).toEqual({
 				reconciledSummaries: [],
 				reconciledWorktrees: [],
+				boardColumnCorrections: [],
 				persisted: false,
 			});
 		});
+	});
+
+	it("repairs a legacy backlog card whose session is already awaiting review", async () => {
+		// Task e2877: the auto-start did run, but a stale save put the card back in
+		// backlog and the awaiting_review session was never reconciled (it is not
+		// `running`, so nothing else touches it).
+		await withLegacyWorkspaceState(
+			{
+				board: createBoard({ backlog: ["stale-card"] }),
+				sessions: { "stale-card": createAwaitingReviewSession("stale-card") },
+			},
+			async ({ workspacePath }) => {
+				const result = await reconcileStartupWorkspaceSessions({
+					workspacePath,
+					terminalManager: createTerminalManager([]),
+					persistedSessions: { "stale-card": createAwaitingReviewSession("stale-card") },
+				});
+
+				expect(result.reconciledSummaries).toEqual([]);
+				expect(result.boardColumnCorrections).toEqual([
+					{
+						taskId: "stale-card",
+						requestedColumnId: "backlog",
+						appliedColumnId: "review",
+						sessionState: "awaiting_review",
+					},
+				]);
+				expect(result.persisted).toBe(true);
+
+				const persisted = await loadWorkspaceState(workspacePath);
+				expect(findColumn(persisted.board, "review")).toEqual(["stale-card"]);
+				expect(findColumn(persisted.board, "backlog")).toEqual([]);
+			},
+		);
+	});
+
+	it("brings an in_progress card that is already awaiting review up to Review", async () => {
+		await withLegacyWorkspaceState(
+			{
+				board: createBoard({ in_progress: ["finished-turn"] }),
+				sessions: { "finished-turn": createAwaitingReviewSession("finished-turn") },
+			},
+			async ({ workspacePath }) => {
+				const result = await reconcileStartupWorkspaceSessions({
+					workspacePath,
+					terminalManager: createTerminalManager([]),
+					persistedSessions: { "finished-turn": createAwaitingReviewSession("finished-turn") },
+				});
+
+				expect(result.boardColumnCorrections).toEqual([
+					expect.objectContaining({ taskId: "finished-turn", appliedColumnId: "review" }),
+				]);
+				const persisted = await loadWorkspaceState(workspacePath);
+				expect(findColumn(persisted.board, "review")).toEqual(["finished-turn"]);
+			},
+		);
+	});
+
+	it("pins a backlog card to in_progress when its PTY session survived reconciliation", async () => {
+		// Not every persisted `running` summary is stale: a PTY session the terminal
+		// manager did not reconcile stays live, and its card must match it.
+		await withLegacyWorkspaceState(
+			{
+				board: createBoard({ backlog: ["still-running"] }),
+				sessions: { "still-running": createRunningSession("still-running", "claude") },
+			},
+			async ({ workspacePath }) => {
+				const result = await reconcileStartupWorkspaceSessions({
+					workspacePath,
+					terminalManager: createTerminalManager([]),
+					persistedSessions: { "still-running": createRunningSession("still-running", "claude") },
+				});
+
+				expect(result.reconciledSummaries).toEqual([]);
+				expect(result.boardColumnCorrections).toEqual([
+					{
+						taskId: "still-running",
+						requestedColumnId: "backlog",
+						appliedColumnId: "in_progress",
+						sessionState: "running",
+					},
+				]);
+				const persisted = await loadWorkspaceState(workspacePath);
+				expect(findColumn(persisted.board, "in_progress")).toEqual(["still-running"]);
+			},
+		);
+	});
+
+	it("leaves an interrupted card in the column the session was interrupted in", async () => {
+		// Interruption pins no column: a just-reconciled `interrupted` summary must
+		// not be mistaken for a live one, or a backlog card would jump to
+		// in_progress on every restart.
+		await withLegacyWorkspaceState(
+			{
+				board: createBoard({ backlog: ["interrupted-card"] }),
+				sessions: { "interrupted-card": createRunningSession("interrupted-card", "claude") },
+			},
+			async ({ workspacePath }) => {
+				const result = await reconcileStartupWorkspaceSessions({
+					workspacePath,
+					terminalManager: createTerminalManager([createRunningSession("interrupted-card", "claude")]),
+					persistedSessions: { "interrupted-card": createRunningSession("interrupted-card", "claude") },
+					resolveTaskWorktree: async ({ taskId }) => ({ path: `/worktrees/${taskId}`, exists: true }),
+					now: () => 40,
+				});
+
+				expect(result.reconciledSummaries).toHaveLength(1);
+				expect(result.boardColumnCorrections).toEqual([]);
+				const persisted = await loadWorkspaceState(workspacePath);
+				expect(findColumn(persisted.board, "backlog")).toEqual(["interrupted-card"]);
+				expect(findColumn(persisted.board, "in_progress")).toEqual([]);
+			},
+		);
 	});
 });

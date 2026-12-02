@@ -17,6 +17,7 @@ import {
 	removeWorkspaceStateFiles,
 } from "../state/workspace-state";
 import { describeInterruptedTaskForLog } from "../core/task-interruption";
+import { describeSessionColumnCorrection } from "../core/task-session-column";
 import { TerminalSessionManager } from "../terminal/session-manager";
 import {
 	reconcileStartupWorkspaceSessions,
@@ -197,10 +198,12 @@ function resolveBoardColumnLabel(board: RuntimeBoardData, taskId: string): strin
 }
 
 /**
- * One log line per task interrupted by startup reconciliation.
+ * Log lines for startup reconciliation.
  *
- * The board is no longer rewritten, so this line is the only server-side signal
- * that a restart interrupted work; without it the cards would just look stale.
+ * One line per task interrupted by the runtime going away (the board is no longer
+ * rewritten for it, so this is the only server-side signal that a restart
+ * interrupted work), plus one line per card whose column contradicted a
+ * still-live session and was corrected to match it.
  */
 function logReconciledStartupSessions(input: {
 	board: RuntimeBoardData;
@@ -223,6 +226,9 @@ function logReconciledStartupSessions(input: {
 				columnLabel: resolveBoardColumnLabel(input.board, summary.taskId),
 			}),
 		);
+	}
+	for (const correction of input.result.boardColumnCorrections) {
+		input.log(describeSessionColumnCorrection(correction));
 	}
 }
 
@@ -317,6 +323,8 @@ export async function createWorkspaceRegistry(deps: CreateWorkspaceRegistryDepen
 				});
 				if (reconciled.reconciledSummaries.length > 0) {
 					startupReconciledSessionsByWorkspaceId.set(workspaceId, reconciled.reconciledSummaries);
+				}
+				if (reconciled.reconciledSummaries.length > 0 || reconciled.boardColumnCorrections.length > 0) {
 					logReconciledStartupSessions({
 						board: existingWorkspace.board,
 						result: reconciled,

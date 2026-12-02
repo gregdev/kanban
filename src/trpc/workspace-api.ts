@@ -428,7 +428,12 @@ export function createWorkspaceApi(deps: CreateWorkspaceApiDependencies): Runtim
 				// Cheap read (one file + parse, no git, no lock) so the linked-task
 				// diff can see the board as it was before this save.
 				const previousBoard = await loadWorkspaceBoardById(workspaceScope.workspaceId);
-				const response = await saveWorkspaceState(workspaceScope.workspacePath, input);
+				// The save itself refuses to persist a card whose column contradicts
+				// its own session (a stale browser board used to win), so pass the
+				// runtime logger in: a correction must never be silent.
+				const response = await saveWorkspaceState(workspaceScope.workspacePath, input, {
+					log: deps.warn,
+				});
 				void deps.broadcastRuntimeWorkspaceStateUpdated(workspaceScope.workspaceId, workspaceScope.workspacePath);
 				void deps.broadcastRuntimeProjectsUpdated(workspaceScope.workspaceId);
 				const autoStartedState = await autoStartReadyDependentTasksAfterSave(

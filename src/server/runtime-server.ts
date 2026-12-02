@@ -79,6 +79,8 @@ export interface CreateRuntimeServerDependencies {
 	runtimeStateHub: RuntimeStateHub;
 	/** Delivery state + settings test button for outbound webhooks. */
 	webhookDispatcher?: Pick<WebhookDispatcher, "getStatuses" | "deliverTest" | "invalidateEndpoints">;
+	/** Informational line, e.g. the card move a linked-task auto-start performed. */
+	log?: (message: string) => void;
 	warn: (message: string) => void;
 	ensureTerminalManagerForWorkspace: (workspaceId: string, repoPath: string) => Promise<TerminalSessionManager>;
 	/** Notified when a native Cline task session service is created for a workspace. */
@@ -448,6 +450,7 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 								const clineTaskSessionService = clineTaskSessionServiceByWorkspaceId.get(taskScope.workspaceId);
 								return clineTaskSessionService?.getSummary(taskId)?.state === "running";
 							},
+							log: deps.log,
 							warn: deps.warn,
 						},
 						{

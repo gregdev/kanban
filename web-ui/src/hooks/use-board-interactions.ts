@@ -1,4 +1,5 @@
 import type { DropResult } from "@hello-pangea/dnd";
+import { resolveSessionColumnId } from "@runtime-task-session-column";
 import pLimit from "p-limit";
 import type { Dispatch, SetStateAction } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -461,6 +462,20 @@ export function useBoardInteractions({
 					continue;
 				}
 				const columnId = getTaskColumnId(nextBoard, summary.taskId);
+				// The session the client holds is authoritative for liveness. A stale
+				// board can leave a started card in backlog (a later save carrying the
+				// pre-start card replaced the server's move), so converge on the column
+				// the session implies instead of rendering the stale one. The runtime
+				// repairs the persisted board the same way; `@runtime-task-session-column`
+				// is the one mapping both sides use.
+				const sessionColumnId = resolveSessionColumnId(summary.state);
+				if (sessionColumnId && columnId === "backlog") {
+					const moved = moveTaskToColumn(nextBoard, summary.taskId, sessionColumnId, { insertAtTop: true });
+					if (moved.moved) {
+						nextBoard = moved.board;
+					}
+					continue;
+				}
 				if (summary.state === "awaiting_review" && columnId === "in_progress") {
 					const programmaticMoveAttempt = tryProgrammaticCardMove(summary.taskId, columnId, "review");
 					if (programmaticMoveAttempt === "started" || programmaticMoveAttempt === "blocked") {

@@ -19,6 +19,7 @@
 
 import type { RuntimeTaskSessionInterruptionCause, RuntimeTaskSessionSummary } from "../core/api-contract";
 import { createTaskSessionInterruption } from "../core/task-interruption";
+import { applySessionColumnsToBoard, type SessionColumnCorrection } from "../core/task-session-column";
 import { mutateWorkspaceState } from "../state/workspace-state";
 import type { TerminalSessionManager } from "../terminal/session-manager";
 import { getTaskWorktreePresence } from "../workspace/task-worktree";
@@ -57,6 +58,13 @@ export interface ReconcileStartupWorkspaceSessionsResult {
 	reconciledSummaries: RuntimeTaskSessionSummary[];
 	/** Worktree retention per reconciled task, so callers can report it. */
 	reconciledWorktrees: ReconciledTaskWorktree[];
+	/**
+	 * Cards whose column contradicted a still-live session and were moved to the
+	 * column that session implies. Legacy row repair: before this existed, a card
+	 * could sit in backlog forever while its session was `running` or
+	 * `awaiting_review`.
+	 */
+	boardColumnCorrections: SessionColumnCorrection[];
 	/** Whether the reconciled session state was written back to disk. */
 	persisted: boolean;
 }
@@ -143,38 +151,39 @@ export async function reconcileStartupWorkspaceSessions(
 		new Set(terminalReconciled.map((summary) => summary.taskId)),
 	);
 	const candidates = [...terminalReconciled, ...clineReconciled];
-	if (candidates.length === 0) {
-		return {
-			reconciledSummaries: [],
-			reconciledWorktrees: [],
-			persisted: false,
-		};
-	}
+	const { summaries: reconciledSummaries, worktrees } =
+		candidates.length === 0
+			? { summaries: [] as RuntimeTaskSessionSummary[], worktrees: [] as ReconciledTaskWorktree[] }
+			: await markReconciledSummariesInterrupted(input, candidates, {
+					cause: "runtime_restart",
+					now: input.now ?? Date.now,
+				});
 
-	const { summaries: reconciledSummaries, worktrees } = await markReconciledSummariesInterrupted(input, candidates, {
-		cause: "runtime_restart",
-		now: input.now ?? Date.now,
-	});
-
-	const mutation = await mutateWorkspaceState(input.workspacePath, (state) => {
+	const mutation = await mutateWorkspaceState<SessionColumnCorrection[]>(input.workspacePath, (state) => {
 		const nextSessions = {
 			...state.sessions,
 		};
 		for (const summary of reconciledSummaries) {
 			nextSessions[summary.taskId] = summary;
 		}
+		// Compare the board against the *post-reconcile* sessions: a session that
+		// just became `interrupted` pins no column, so its card keeps the column the
+		// user left it in. Only a still-live or awaiting-review session pins one.
+		const pinned = applySessionColumnsToBoard(state.board, nextSessions);
+		if (reconciledSummaries.length === 0 && pinned.corrections.length === 0) {
+			return { board: state.board, value: [], save: false };
+		}
 		return {
-			// The board is intentionally untouched: a card interrupted by a runtime
-			// restart stays in the column the user left it in, never in Done.
-			board: state.board,
+			board: pinned.board,
 			sessions: nextSessions,
-			value: null,
+			value: pinned.corrections,
 		};
 	});
 
 	return {
 		reconciledSummaries,
 		reconciledWorktrees: worktrees,
+		boardColumnCorrections: mutation.value,
 		persisted: mutation.saved,
 	};
 }

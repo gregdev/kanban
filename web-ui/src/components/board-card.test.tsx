@@ -1282,6 +1282,52 @@ describe("BoardCard", () => {
 		expect(tooltip).toContain("worktree was kept");
 	});
 
+	it("marks a card whose column disagrees with the session the client holds", async () => {
+		// Task e2877: backlog card, `awaiting_review` session. Rendering the stale
+		// column silently is what hid the disagreement for a whole agent turn.
+		await act(async () => {
+			root.render(
+				<TooltipProvider>
+					<BoardCard
+						card={createCard()}
+						index={0}
+						columnId="backlog"
+						sessionSummary={createSummary("awaiting_review")}
+					/>
+				</TooltipProvider>,
+			);
+		});
+
+		const badge = Array.from(container.querySelectorAll("span")).find(
+			(element) => element.getAttribute("title")?.includes("belongs in Review") ?? false,
+		);
+		expect(badge).toBeDefined();
+		// The visible label is the session-derived column; the sr-only sentence
+		// carries the explanation, so assert on the prefix.
+		expect(badge?.textContent).toContain("Review");
+		expect(badge?.textContent).toContain("waiting for review");
+	});
+
+	it("does not mark a card whose column already matches its session", async () => {
+		await act(async () => {
+			root.render(
+				<TooltipProvider>
+					<BoardCard
+						card={createCard()}
+						index={0}
+						columnId="review"
+						sessionSummary={createSummary("awaiting_review")}
+					/>
+				</TooltipProvider>,
+			);
+		});
+
+		const mismatchBadge = Array.from(container.querySelectorAll("span")).find(
+			(element) => element.getAttribute("title")?.includes("belongs in") ?? false,
+		);
+		expect(mismatchBadge).toBeUndefined();
+	});
+
 	it("offers to resume an interrupted card that is not in Done", async () => {
 		const onResumeSession = vi.fn();
 		await act(async () => {

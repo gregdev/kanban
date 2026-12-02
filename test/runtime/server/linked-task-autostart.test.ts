@@ -12,7 +12,9 @@ import type {
 	RuntimeTaskSessionSummary,
 } from "../../../src/core/api-contract";
 import {
+	describeMoveTaskToInProgressOutcome,
 	findTasksMovedFromReviewToTrash,
+	type MoveTaskToInProgressOutcome,
 	planReadyDependentTaskStarts,
 	startReadyDependentTasks,
 } from "../../../src/server/linked-task-autostart";
@@ -185,6 +187,43 @@ describe("planReadyDependentTaskStarts", () => {
 	});
 });
 
+describe("describeMoveTaskToInProgressOutcome", () => {
+	it("logs every branch, warning only when the card contradicts its session", () => {
+		const cases: Array<[MoveTaskToInProgressOutcome, "info" | "warn"]> = [
+			[{ kind: "moved" }, "info"],
+			[{ kind: "already_in_progress", columnId: "in_progress" }, "info"],
+			[{ kind: "not_in_backlog", columnId: "review" }, "warn"],
+			[{ kind: "missing_card" }, "warn"],
+			[{ kind: "move_failed", columnId: "backlog" }, "warn"],
+		];
+
+		for (const [outcome, level] of cases) {
+			const line = describeMoveTaskToInProgressOutcome(DEPENDENT_ID, outcome);
+			expect(line.level).toBe(level);
+			// Never silent: the task id is always in the message.
+			expect(line.message).toContain(DEPENDENT_ID);
+		}
+	});
+
+	it("names the column the card was actually in", () => {
+		expect(
+			describeMoveTaskToInProgressOutcome(DEPENDENT_ID, { kind: "not_in_backlog", columnId: "review" }).message,
+		).toContain("Review");
+		expect(
+			describeMoveTaskToInProgressOutcome(DEPENDENT_ID, { kind: "move_failed", columnId: "backlog" }).message,
+		).toContain("Backlog");
+	});
+
+	it("says so when the card was already in in_progress", () => {
+		expect(
+			describeMoveTaskToInProgressOutcome(DEPENDENT_ID, {
+				kind: "already_in_progress",
+				columnId: "in_progress",
+			}).message,
+		).toContain("already in In Progress");
+	});
+});
+
 interface WorkspaceFixture {
 	workspaceId: string;
 	workspacePath: string;
@@ -350,6 +389,94 @@ describe("startReadyDependentTasks", () => {
 
 			const state = await loadWorkspaceState(workspacePath);
 			expect(state.board.columns.find((column) => column.id === "in_progress")?.cards[0]?.id).toBe(DEPENDENT_ID);
+		});
+	});
+
+	it("reports when the auto-start finds its card already in in_progress", async () => {
+		// The card moved between planning and the persisted write (another writer
+		// won the race). The old implementation returned quietly; the auto-start must
+		// say which branch it took instead.
+		await withWorkspace(async ({ workspaceId, workspacePath }) => {
+			const persistedBefore = await loadWorkspaceState(workspacePath);
+			await saveWorkspaceState(workspacePath, {
+				board: createBoard({ review: [PREREQUISITE_ID], inProgress: [DEPENDENT_ID] }),
+				sessions: {},
+				expectedRevision: persistedBefore.revision,
+			});
+			const startTaskSession = vi.fn(async (_scope, request: { taskId: string }) => ({
+				ok: true as const,
+				summary: createRunningSummary(request.taskId),
+			}));
+			const log = vi.fn();
+			const warn = vi.fn();
+			const result = await startReadyDependentTasks(
+				{
+					startTaskSession,
+					log,
+					warn,
+					loadAutomationGates: () => ({
+						dependencyHandoffContextEnabled: false,
+						linkedTaskAutostartEnabled: true,
+					}),
+				},
+				{
+					workspaceScope: { workspaceId, workspacePath },
+					previousBoard: createBoard({ review: [PREREQUISITE_ID], backlog: [DEPENDENT_ID] }, [
+						createDependency(DEPENDENT_ID, PREREQUISITE_ID),
+					]),
+					nextBoard: createBoard({ trash: [PREREQUISITE_ID], backlog: [DEPENDENT_ID] }, [
+						createDependency(DEPENDENT_ID, PREREQUISITE_ID),
+					]),
+				},
+			);
+
+			expect(result.started).toEqual([
+				expect.objectContaining({ taskId: DEPENDENT_ID, ok: true, movedToInProgress: false }),
+			]);
+			expect(log).toHaveBeenCalledWith(expect.stringContaining("already in In Progress"));
+			expect(warn).not.toHaveBeenCalled();
+		});
+	});
+
+	it("warns instead of silently leaving a started card in the wrong column", async () => {
+		// A review card with a just-started session is a contradiction. Nothing is
+		// moved here, but the line names the column so the disagreement is visible.
+		await withWorkspace(async ({ workspaceId, workspacePath }) => {
+			const persistedBefore = await loadWorkspaceState(workspacePath);
+			await saveWorkspaceState(workspacePath, {
+				board: createBoard({ review: [PREREQUISITE_ID, DEPENDENT_ID] }),
+				sessions: {},
+				expectedRevision: persistedBefore.revision,
+			});
+			const startTaskSession = vi.fn(async (_scope, request: { taskId: string }) => ({
+				ok: true as const,
+				summary: createRunningSummary(request.taskId),
+			}));
+			const warn = vi.fn();
+			const result = await startReadyDependentTasks(
+				{
+					startTaskSession,
+					warn,
+					loadAutomationGates: () => ({
+						dependencyHandoffContextEnabled: false,
+						linkedTaskAutostartEnabled: true,
+					}),
+				},
+				{
+					workspaceScope: { workspaceId, workspacePath },
+					previousBoard: createBoard({ review: [PREREQUISITE_ID], backlog: [DEPENDENT_ID] }, [
+						createDependency(DEPENDENT_ID, PREREQUISITE_ID),
+					]),
+					nextBoard: createBoard({ trash: [PREREQUISITE_ID], backlog: [DEPENDENT_ID] }, [
+						createDependency(DEPENDENT_ID, PREREQUISITE_ID),
+					]),
+				},
+			);
+
+			expect(result.started).toEqual([
+				expect.objectContaining({ taskId: DEPENDENT_ID, ok: true, movedToInProgress: false }),
+			]);
+			expect(warn).toHaveBeenCalledWith(expect.stringContaining("in Review instead of Backlog"));
 		});
 	});
 

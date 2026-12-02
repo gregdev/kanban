@@ -36,6 +36,7 @@ import {
 	moveTaskToColumn,
 	updateTaskDependencies,
 } from "../core/task-board-mutations";
+import { BOARD_COLUMN_LABEL } from "../core/task-session-column";
 import { mutateWorkspaceState, type RuntimeWorkspaceAtomicMutationResponse } from "../state/workspace-state";
 import type { RuntimeTrpcWorkspaceScope } from "../trpc/app-router";
 import { resolveDependencyHandoffCommit } from "../workspace/dependency-handoff-commit";
@@ -65,6 +66,72 @@ export interface StartedReadyDependentTask {
 	ok: boolean;
 	error?: string;
 	movedToInProgress?: boolean;
+}
+
+/**
+ * What `moveTaskToInProgress` decided about the dependent's card.
+ *
+ * This used to be a bare boolean with two silent no-op branches, so an auto-start
+ * whose card never left backlog (task `e2877`) left no server-side trace at all.
+ * Every branch is named here so the caller always has a line to log.
+ */
+export type MoveTaskToInProgressOutcome =
+	| { kind: "moved" }
+	| { kind: "already_in_progress"; columnId: RuntimeBoardColumnId }
+	/** The card contradicts its just-started session; nothing was moved. */
+	| { kind: "not_in_backlog"; columnId: RuntimeBoardColumnId }
+	| { kind: "missing_card" }
+	/** `moveTaskToColumn` refused even though the card was in backlog. */
+	| { kind: "move_failed"; columnId: RuntimeBoardColumnId };
+
+export interface MoveTaskToInProgressLogLine {
+	/** `info` for the expected outcomes, `warn` for a card that contradicts its session. */
+	level: "info" | "warn";
+	message: string;
+}
+
+/**
+ * The one log line for a post-start card move.
+ *
+ * Both no-op branches of the old implementation returned `false` without saying
+ * why, which is what made the backlog/awaiting_review disagreement unfindable.
+ */
+export function describeMoveTaskToInProgressOutcome(
+	taskId: string,
+	outcome: MoveTaskToInProgressOutcome,
+): MoveTaskToInProgressLogLine {
+	switch (outcome.kind) {
+		case "moved":
+			return {
+				level: "info",
+				message: `Started linked task "${taskId}" and moved its card from Backlog to In Progress.`,
+			};
+		case "already_in_progress":
+			return {
+				level: "info",
+				message: `Started linked task "${taskId}"; its card was already in In Progress, so no move was needed.`,
+			};
+		case "not_in_backlog":
+			// Warn even when the column itself is legal (Review during an auto-review
+			// turn): a start that expected a backlog card and found another column is
+			// a race the operator should be able to see.
+			return {
+				level: "warn",
+				message:
+					`Started linked task "${taskId}" but its card is in ${BOARD_COLUMN_LABEL[outcome.columnId]} instead of Backlog, ` +
+					"so it was left there. If that column and the running session disagree, the next save or startup will move it.",
+			};
+		case "missing_card":
+			return {
+				level: "warn",
+				message: `Started linked task "${taskId}" but its card is not on the board, so nothing was moved to In Progress.`,
+			};
+		case "move_failed":
+			return {
+				level: "warn",
+				message: `Started linked task "${taskId}" but its card could not be moved from ${BOARD_COLUMN_LABEL[outcome.columnId]} to In Progress.`,
+			};
+	}
 }
 
 export interface PlanReadyDependentTaskStartsInput {
@@ -126,6 +193,8 @@ export interface StartReadyDependentTasksDependencies {
 	 * drift and cannot observe a half-updated config.
 	 */
 	loadAutomationGates?: () => LinkedTaskAutomationGates | Promise<LinkedTaskAutomationGates>;
+	/** Informational line, e.g. the card move a successful auto-start performed. */
+	log?: (message: string) => void;
 	warn?: (message: string) => void;
 }
 
@@ -295,15 +364,37 @@ function getInFlightTaskIds(workspaceId: string): Set<string> {
 	return taskIds;
 }
 
+/**
+ * Moves the just-started dependent from Backlog to In Progress.
+ *
+ * The two no-op branches are named rather than collapsed into `false`: a start
+ * that could not move its own card is exactly the state that used to go unnoticed
+ * (the card stayed in backlog while the session ran a whole turn).
+ */
 async function moveTaskToInProgress(
 	workspacePath: string,
 	taskId: string,
-): Promise<RuntimeWorkspaceAtomicMutationResponse<boolean>> {
-	return await mutateWorkspaceState(workspacePath, (state) => {
-		if (getTaskColumnId(state.board, taskId) !== "backlog") {
+): Promise<RuntimeWorkspaceAtomicMutationResponse<MoveTaskToInProgressOutcome>> {
+	return await mutateWorkspaceState<MoveTaskToInProgressOutcome>(workspacePath, (state) => {
+		const columnId = getTaskColumnId(state.board, taskId);
+		if (columnId === null) {
 			return {
 				board: state.board,
-				value: false,
+				value: { kind: "missing_card" },
+				save: false,
+			};
+		}
+		if (columnId === "in_progress") {
+			return {
+				board: state.board,
+				value: { kind: "already_in_progress", columnId },
+				save: false,
+			};
+		}
+		if (columnId !== "backlog") {
+			return {
+				board: state.board,
+				value: { kind: "not_in_backlog", columnId },
 				save: false,
 			};
 		}
@@ -311,13 +402,13 @@ async function moveTaskToInProgress(
 		if (!moved.moved) {
 			return {
 				board: state.board,
-				value: false,
+				value: { kind: "move_failed", columnId },
 				save: false,
 			};
 		}
 		return {
 			board: updateTaskDependencies(moved.board),
-			value: true,
+			value: { kind: "moved" },
 		};
 	});
 }
@@ -493,7 +584,15 @@ export async function startReadyDependentTasks(
 			let movedToInProgress = false;
 			try {
 				const move = await moveTaskToInProgress(workspaceScope.workspacePath, taskId);
-				movedToInProgress = move.value;
+				movedToInProgress = move.value.kind === "moved";
+				// Every branch says what it did. A silent no-op here is how a card
+				// was left in backlog while its session ran a full turn.
+				const line = describeMoveTaskToInProgressOutcome(taskId, move.value);
+				if (line.level === "warn") {
+					deps.warn?.(line.message);
+				} else {
+					deps.log?.(line.message);
+				}
 				if (move.saved) {
 					// Expose the latest persisted state so the caller can return a
 					// response whose revision matches the board it just wrote.
