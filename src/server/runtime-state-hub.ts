@@ -82,6 +82,14 @@ export interface RuntimeStateHub {
 	broadcastClineMcpAuthStatusesUpdated: (statuses: RuntimeClineMcpServerAuthStatus[]) => void;
 	bumpClineSessionContextVersion: () => void;
 	broadcastTaskReadyForReview: (workspaceId: string, taskId: string, options?: TaskReadyForReviewOptions) => void;
+	/**
+	 * Observes every task-session summary transition from any workspace. The
+	 * queued-start sweeper uses it as its "a slot may have freed" edge; it must
+	 * stay a plain fan-out (no awaits, no throwing into the emitters).
+	 */
+	subscribeTaskSessionSummary: (
+		listener: (workspaceId: string, summary: RuntimeTaskSessionSummary) => void,
+	) => () => void;
 	close: () => Promise<void>;
 }
 
@@ -261,6 +269,18 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 			};
 			for (const client of runtimeClients) {
 				sendRuntimeStateMessage(client, payload);
+			}
+		}
+	};
+
+	const taskSessionSummaryListeners = new Set<(workspaceId: string, summary: RuntimeTaskSessionSummary) => void>();
+
+	const emitTaskSessionSummary = (workspaceId: string, summary: RuntimeTaskSessionSummary): void => {
+		for (const listener of taskSessionSummaryListeners) {
+			try {
+				listener(workspaceId, summary);
+			} catch {
+				// A listener must never break the terminal/Cline emitters.
 			}
 		}
 	};
@@ -779,6 +799,7 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 				previousSummariesByTaskId.set(summary.taskId, summary);
 				emitSessionWebhookEvents(workspaceId, previousSummary?.state ?? null, summary);
 				queueTaskSessionSummaryBroadcast(workspaceId, summary);
+				emitTaskSessionSummary(workspaceId, summary);
 			});
 			terminalSummaryUnsubscribeByWorkspaceId.set(workspaceId, unsubscribe);
 		},
@@ -798,6 +819,7 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 				previousSummariesByTaskId.set(summary.taskId, summary);
 				emitSessionWebhookEvents(workspaceId, previousSummary?.state ?? null, summary);
 				queueTaskSessionSummaryBroadcast(workspaceId, summary);
+				emitTaskSessionSummary(workspaceId, summary);
 				const didCheckpointChange =
 					previousSummary?.latestTurnCheckpoint?.commit !== summary.latestTurnCheckpoint?.commit ||
 					previousSummary?.previousTurnCheckpoint?.commit !== summary.previousTurnCheckpoint?.commit;
@@ -836,6 +858,12 @@ export function createRuntimeStateHub(deps: CreateRuntimeStateHubDependencies): 
 		broadcastRuntimeProjectsUpdated,
 		broadcastClineMcpAuthStatusesUpdated,
 		bumpClineSessionContextVersion,
+		subscribeTaskSessionSummary: (listener) => {
+			taskSessionSummaryListeners.add(listener);
+			return () => {
+				taskSessionSummaryListeners.delete(listener);
+			};
+		},
 		broadcastTaskReadyForReview,
 		close: async () => {
 			for (const timer of taskSessionBroadcastTimersByWorkspaceId.values()) {

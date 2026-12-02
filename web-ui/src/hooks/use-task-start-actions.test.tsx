@@ -2,7 +2,7 @@ import { act, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { getBacklogStartPlan, useTaskStartActions } from "@/hooks/use-task-start-actions";
+import { formatStartAllQueueMessage, getBacklogStartPlan, useTaskStartActions } from "@/hooks/use-task-start-actions";
 import type { BoardCard, BoardData, BoardDependency } from "@/types";
 
 const showAppToastMock = vi.hoisted(() => vi.fn());
@@ -336,5 +336,26 @@ describe("useTaskStartActions start feedback", () => {
 
 		expect(handleStartTask).toHaveBeenCalledWith("task-1");
 		expect(showAppToastMock).not.toHaveBeenCalled();
+	});
+});
+
+describe("formatStartAllQueueMessage", () => {
+	it("says nothing when nothing was queued", () => {
+		expect(formatStartAllQueueMessage({ startedCount: 4, queuedCount: 0, limit: 10 })).toBeNull();
+	});
+
+	it("reports how many started and that the rest are queued", () => {
+		const message = formatStartAllQueueMessage({ startedCount: 10, queuedCount: 4, limit: 10 });
+
+		expect(message).toBe(
+			"Started 10 tasks · 4 tasks queued: agent session limit of 10 reached. They start automatically as sessions finish.",
+		);
+	});
+
+	it("does not claim a start when every card was queued", () => {
+		const message = formatStartAllQueueMessage({ startedCount: 0, queuedCount: 3, limit: 2 });
+
+		expect(message).toContain("Nothing started · 3 tasks queued");
+		expect(message).toContain("agent session limit of 2 reached");
 	});
 });

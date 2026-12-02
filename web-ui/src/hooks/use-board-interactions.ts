@@ -4,6 +4,7 @@ import type { Dispatch, SetStateAction } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { notifyError, showAppToast } from "@/components/app-toaster";
 import { useLinkedBacklogTaskActions } from "@/hooks/use-linked-backlog-task-actions";
+import { formatStartAllQueueMessage } from "@/hooks/use-task-start-actions";
 import { useProgrammaticCardMoves } from "@/hooks/use-programmatic-card-moves";
 import type { UseTaskSessionsResult } from "@/hooks/use-task-sessions";
 import type { RuntimeTaskSessionSummary, RuntimeTaskWorkspaceInfoResponse } from "@/runtime/types";
@@ -16,6 +17,7 @@ import {
 	moveTaskToColumn,
 	updateTask,
 } from "@/state/board-state";
+import { setQueuedTaskStartIds } from "@/stores/queued-task-starts-store";
 import { clearTaskWorkspaceInfo, setTaskWorkspaceInfo } from "@/stores/workspace-metadata-store";
 import type { SendTerminalInputOptions } from "@/terminal/terminal-input";
 import type { BoardCard, BoardColumnId, BoardData } from "@/types";
@@ -61,6 +63,8 @@ interface UseBoardInteractionsInput {
 	cleanupTaskWorkspace: (taskId: string) => Promise<unknown>;
 	ensureTaskWorkspace: UseTaskSessionsResult["ensureTaskWorkspace"];
 	startTaskSession: UseTaskSessionsResult["startTaskSession"];
+	startTaskSessions: UseTaskSessionsResult["startTaskSessions"];
+	cancelQueuedTaskStart: UseTaskSessionsResult["cancelQueuedTaskStart"];
 	fetchTaskWorkspaceInfo: (task: BoardCard) => Promise<RuntimeTaskWorkspaceInfoResponse | null>;
 	sendTaskSessionInput: (
 		taskId: string,
@@ -83,6 +87,8 @@ export interface UseBoardInteractionsResult {
 	handleMoveToTrash: () => void;
 	handleMoveCardToTrash: (taskId: string) => void;
 	handleResumeTaskSession: (taskId: string) => void;
+	/** Drop a card from the "start when a slot frees" queue. */
+	handleCancelQueuedTaskStart: (taskId: string) => void;
 	handleCancelAutomaticTaskAction: (taskId: string) => void;
 	handleOpenClearTrash: () => void;
 	handleConfirmClearTrash: () => void;
@@ -107,6 +113,8 @@ export function useBoardInteractions({
 	cleanupTaskWorkspace,
 	ensureTaskWorkspace,
 	startTaskSession,
+	startTaskSessions,
+	cancelQueuedTaskStart,
 	fetchTaskWorkspaceInfo,
 	sendTaskSessionInput,
 	readyForReviewNotificationsEnabled,
@@ -336,7 +344,17 @@ export function useBoardInteractions({
 			}
 			const started = await startTaskSession(task);
 			if (!started.ok) {
-				notifyError(started.message ?? "Could not start task session.");
+				if (started.queued) {
+					// Explicit user start that hit the cap: the runtime queued it, so the
+					// card goes back to backlog and the badge takes over.
+					showAppToast({
+						intent: "primary",
+						message: "Task queued: it starts as soon as a session slot frees.",
+						timeout: 6000,
+					});
+				} else {
+					notifyError(started.message ?? "Could not start task session.");
+				}
 				if (optimisticMove) {
 					setBoard((currentBoard) => {
 						const currentColumnId = getTaskColumnId(currentBoard, taskId);
@@ -677,11 +695,61 @@ export function useBoardInteractions({
 
 			setBoard(nextBoard);
 			maybeRequestNotificationPermissionForTaskStart();
-			for (const task of pendingStarts) {
-				void kickoffTaskInProgress(task, task.id, "backlog");
-			}
+
+			// One server request owns the batch: it starts what the global session cap
+			// allows and queues the rest, so the client never guesses a budget and the
+			// deferred cards are retried when slots free instead of being stranded.
+			const requestedCardIds = pendingStarts.map((task) => task.id);
+			void startTaskSessions(requestedCardIds).then((result) => {
+				const startedTaskIds = new Set(result.started.map((started) => started.taskId));
+				// Anything the runtime did not start (queued or failed) goes back to
+				// backlog: the card must agree with the session state.
+				const notStartedTaskIds = requestedCardIds.filter((taskId) => !startedTaskIds.has(taskId));
+				if (notStartedTaskIds.length > 0) {
+					setBoard((currentBoard) => {
+						let revertedBoard = currentBoard;
+						for (const taskId of notStartedTaskIds) {
+							if (getTaskColumnId(revertedBoard, taskId) !== "in_progress") {
+								continue;
+							}
+							const reverted = moveTaskToColumn(revertedBoard, taskId, "backlog");
+							if (reverted.moved) {
+								revertedBoard = reverted.board;
+							}
+						}
+						return revertedBoard;
+					});
+				}
+				for (const started of result.started) {
+					if (started.warning) {
+						showAppToast({ intent: "warning", icon: "warning-sign", message: started.warning, timeout: 7000 });
+					}
+				}
+				for (const failure of result.failed) {
+					notifyError(failure.error);
+				}
+				const message = formatStartAllQueueMessage({
+					startedCount: result.started.length,
+					queuedCount: result.queued.length,
+					limit: result.capacity?.limit ?? 0,
+				});
+				if (message) {
+					showAppToast({ intent: "primary", message, timeout: 8000 });
+				}
+			});
 		},
-		[kickoffTaskInProgress, latestBoardRef, maybeRequestNotificationPermissionForTaskStart, setBoard],
+		[latestBoardRef, maybeRequestNotificationPermissionForTaskStart, setBoard, startTaskSessions],
+	);
+
+	const handleCancelQueuedTaskStart = useCallback(
+		(taskId: string) => {
+			void cancelQueuedTaskStart(taskId).then((remaining) => {
+				// Apply the server's answer immediately; the runtime also broadcasts the
+				// new queue, so another viewer sees it without this hint.
+				setQueuedTaskStartIds(remaining);
+			});
+		},
+		[cancelQueuedTaskStart],
 	);
 
 	const handleDetailTaskDragEnd = useCallback(
@@ -867,6 +935,7 @@ export function useBoardInteractions({
 		handleMoveToTrash,
 		handleMoveCardToTrash,
 		handleResumeTaskSession,
+		handleCancelQueuedTaskStart,
 		handleCancelAutomaticTaskAction,
 		handleOpenClearTrash,
 		handleConfirmClearTrash,

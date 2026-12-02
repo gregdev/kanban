@@ -28,6 +28,7 @@ import {
 import { resolveTaskBaseRef } from "../core/task-defaults";
 import { resolveProjectInputPath } from "../projects/project-path";
 import { type SkippedReadyDependentTask, startReadyDependentTasks } from "../server/linked-task-autostart";
+import { TASK_SESSION_CAPACITY_REASON, TaskSessionCapacityError } from "../server/task-session-capacity";
 import { loadWorkspaceContext, mutateWorkspaceState } from "../state/workspace-state";
 import type { RuntimeAppRouter } from "../trpc/app-router";
 
@@ -801,6 +802,12 @@ async function startTask(input: { cwd: string; taskId: string; projectPath?: str
 			clineSettings: task.clineSettings,
 		});
 		if (!started.ok || !started.summary) {
+			// The global session cap is a first-class outcome: carry its structured
+			// occupancy through to the JSON envelope instead of flattening it into
+			// a plain error string.
+			if (started.capacity) {
+				throw new TaskSessionCapacityError(started.capacity);
+			}
 			throw new Error(started.error ?? "Could not start task session.");
 		}
 	}
@@ -1422,9 +1429,24 @@ async function runTaskCommand(handler: () => Promise<JsonRecord>): Promise<void>
 	try {
 		printJson(await handler());
 	} catch (error) {
+		const prefix = `Task command failed at ${getKanbanRuntimeOrigin()}: `;
+		// A capacity refusal keeps its structured payload: scripts need to know it
+		// was the global limit (and what occupies it), not just that a start
+		// failed, and the exit code still reports the failure.
+		if (error instanceof TaskSessionCapacityError) {
+			printJson({
+				ok: false,
+				error: `${prefix}${error.message}`,
+				reason: TASK_SESSION_CAPACITY_REASON,
+				running: error.capacity.running,
+				limit: error.capacity.limit,
+			});
+			process.exitCode = 1;
+			return;
+		}
 		printJson({
 			ok: false,
-			error: `Task command failed at ${getKanbanRuntimeOrigin()}: ${toErrorMessage(error)}`,
+			error: `${prefix}${toErrorMessage(error)}`,
 		});
 		process.exitCode = 1;
 	}
@@ -1715,6 +1737,17 @@ export function registerTaskCommand(program: Command): void {
 		.description("Start a task session and move task to in_progress.")
 		.requiredOption("--task-id <id>", "Task ID.")
 		.option("--project-path <path>", "Workspace path. Defaults to current directory workspace.")
+		.addHelpText(
+			"after",
+			[
+				"",
+				"Refused when the global session limit (Settings -> Advanced -> Max",
+				"concurrent task sessions, counted across all projects) is full. That",
+				"case exits 1 with ok: false, reason: session_capacity_exceeded, the",
+				"limit, and the running task ids in `running`; nothing is started.",
+				"",
+			].join("\n"),
+		)
 		.action(async (options: { taskId: string; projectPath?: string }) => {
 			await runTaskCommand(
 				async () =>

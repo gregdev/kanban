@@ -179,6 +179,8 @@ describe("useTaskSessions", () => {
 
 		expect(startTaskSessionMutateMock).toHaveBeenCalledWith({
 			taskId: "task-1",
+			// An explicit start may wait for a slot instead of failing.
+			queueWhenAtCapacity: true,
 			prompt: "Resume me",
 			taskTitle: "Resume me",
 			images: undefined,
@@ -308,5 +310,51 @@ describe("useTaskSessions", () => {
 				},
 			}),
 		);
+	});
+
+	it("surfaces the global session-limit explanation when a start is refused", async () => {
+		let latestSnapshot: HookSnapshot | null = null;
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					onSnapshot={(snapshot) => {
+						latestSnapshot = snapshot;
+					}}
+				/>,
+			);
+		});
+
+		if (latestSnapshot === null) {
+			throw new Error("Expected a hook snapshot.");
+		}
+
+		// The runtime refuses at the cap and explains which tasks occupy it; the
+		// caller (board interactions) turns this message into the toast, so it has
+		// to survive the hook unchanged.
+		startTaskSessionMutateMock.mockResolvedValue({
+			ok: false,
+			summary: null,
+			error: "Agent session limit of 1 reached. Running: occupying-task. Stop a running task.",
+			capacity: { running: ["occupying-task"], limit: 1 },
+		});
+
+		let result:
+			| {
+					ok: boolean;
+					message?: string;
+					capacity?: { running: string[]; limit: number } | null;
+			  }
+			| undefined;
+		await act(async () => {
+			result = await latestSnapshot?.startTaskSession(createTask());
+		});
+
+		expect(result?.ok).toBe(false);
+		expect(result?.message).toContain("limit of 1");
+		// Batch callers (Start all) need the structured occupancy, not just text.
+		expect(result?.capacity).toEqual({ running: ["occupying-task"], limit: 1 });
+		expect(result?.message).toContain("occupying-task");
+		expect(trackTaskResumedFromTrashMock).not.toHaveBeenCalled();
 	});
 });

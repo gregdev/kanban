@@ -16,6 +16,10 @@ import {
 	planReadyDependentTaskStarts,
 	startReadyDependentTasks,
 } from "../../../src/server/linked-task-autostart";
+import {
+	describeTaskSessionCapacityLimit,
+	evaluateTaskSessionCapacity,
+} from "../../../src/server/task-session-capacity";
 import { loadWorkspaceState, saveWorkspaceState } from "../../../src/state/workspace-state";
 import { createGitTestEnv } from "../../utilities/git-env";
 import { createTempDir } from "../../utilities/temp-dir";
@@ -288,7 +292,10 @@ describe("startReadyDependentTasks", () => {
 			await startReadyDependentTasks(
 				{
 					startTaskSession,
-					isDependencyHandoffContextEnabled: () => false,
+					loadAutomationGates: () => ({
+						dependencyHandoffContextEnabled: false,
+						linkedTaskAutostartEnabled: true,
+					}),
 				},
 				{
 					workspaceScope: { workspaceId, workspacePath },
@@ -374,7 +381,7 @@ describe("startReadyDependentTasks", () => {
 			// only exercises the in-flight guard and stays off the config file.
 			const deps = {
 				startTaskSession,
-				isDependencyHandoffContextEnabled: () => false,
+				loadAutomationGates: () => ({ dependencyHandoffContextEnabled: false, linkedTaskAutostartEnabled: true }),
 			};
 
 			const first = startReadyDependentTasks(deps, input);
@@ -389,6 +396,116 @@ describe("startReadyDependentTasks", () => {
 			releaseStart();
 			const firstResult = await first;
 			expect(firstResult.started).toEqual([expect.objectContaining({ taskId: DEPENDENT_ID, ok: true })]);
+		});
+	});
+
+	it("defers at the global session cap instead of failing, leaving the dependent in backlog", async () => {
+		await withWorkspace(async ({ workspaceId, workspacePath }) => {
+			// Mirrors what `startWorkspaceTaskSession` does at the cap: refuse with
+			// the structured occupancy rather than starting anything.
+			const startTaskSession = vi.fn(async (_scope, request: RuntimeTaskSessionStartRequest) => {
+				const evaluation = evaluateTaskSessionCapacity({
+					runningSessionIds: ["occupying-task"],
+					requestedTaskId: request.taskId,
+					limit: 1,
+				});
+				const capacity = {
+					running: evaluation.runningTaskIds,
+					limit: evaluation.limit,
+				};
+				return {
+					ok: false as const,
+					summary: null,
+					error: describeTaskSessionCapacityLimit(capacity),
+					capacity,
+				};
+			});
+			const warn = vi.fn();
+			const result = await startReadyDependentTasks(
+				{
+					startTaskSession,
+					warn,
+					loadAutomationGates: () => ({
+						dependencyHandoffContextEnabled: false,
+						linkedTaskAutostartEnabled: true,
+					}),
+				},
+				{
+					workspaceScope: { workspaceId, workspacePath },
+					previousBoard: createBoard({ review: [PREREQUISITE_ID], backlog: [DEPENDENT_ID] }, [
+						createDependency(DEPENDENT_ID, PREREQUISITE_ID),
+					]),
+					nextBoard: createBoard({ trash: [PREREQUISITE_ID], backlog: [DEPENDENT_ID] }, [
+						createDependency(DEPENDENT_ID, PREREQUISITE_ID),
+					]),
+				},
+			);
+
+			// Deferral, not a failure: nothing is reported as started and the
+			// reason is explicit.
+			expect(result.started).toEqual([]);
+			expect(result.skipped).toEqual([
+				expect.objectContaining({
+					taskId: DEPENDENT_ID,
+					reason: "session_capacity",
+					message: expect.stringContaining("stays in backlog"),
+				}),
+			]);
+			expect(warn).toHaveBeenCalledWith(expect.stringContaining("occupying-task"));
+
+			// No session was created and the card never left backlog, so the
+			// prerequisite transition is not half-applied either.
+			expect(startTaskSession).toHaveBeenCalledTimes(1);
+			const state = await loadWorkspaceState(workspacePath);
+			const dependentCard = state.board.columns
+				.flatMap((column) => column.cards)
+				.find((card) => card.id === DEPENDENT_ID);
+			expect(dependentCard).toBeDefined();
+			expect(state.board.columns.find((column) => column.id === "backlog")?.cards).toEqual([
+				expect.objectContaining({ id: DEPENDENT_ID }),
+			]);
+			expect(state.sessions[DEPENDENT_ID]).toBeUndefined();
+		});
+	});
+
+	it("leaves the dependent in backlog when linked-task auto-start is turned off", async () => {
+		await withWorkspace(async ({ workspaceId, workspacePath }) => {
+			const startTaskSession = vi.fn(async (_scope, request: { taskId: string }) => ({
+				ok: true as const,
+				summary: createRunningSummary(request.taskId),
+			}));
+			const warn = vi.fn();
+			const result = await startReadyDependentTasks(
+				{
+					startTaskSession,
+					warn,
+					loadAutomationGates: () => ({
+						dependencyHandoffContextEnabled: true,
+						linkedTaskAutostartEnabled: false,
+					}),
+				},
+				{
+					workspaceScope: { workspaceId, workspacePath },
+					previousBoard: createBoard({ review: [PREREQUISITE_ID], backlog: [DEPENDENT_ID] }, [
+						createDependency(DEPENDENT_ID, PREREQUISITE_ID),
+					]),
+					nextBoard: createBoard({ trash: [PREREQUISITE_ID], backlog: [DEPENDENT_ID] }, [
+						createDependency(DEPENDENT_ID, PREREQUISITE_ID),
+					]),
+				},
+			);
+
+			expect(startTaskSession).not.toHaveBeenCalled();
+			expect(result.started).toEqual([]);
+			expect(result.skipped).toEqual([
+				expect.objectContaining({ taskId: DEPENDENT_ID, reason: "autostart_disabled" }),
+			]);
+			expect(warn).toHaveBeenCalledWith(expect.stringContaining("turned off"));
+
+			const state = await loadWorkspaceState(workspacePath);
+			expect(state.board.columns.find((column) => column.id === "backlog")?.cards).toEqual([
+				expect.objectContaining({ id: DEPENDENT_ID }),
+			]);
 		});
 	});
 });

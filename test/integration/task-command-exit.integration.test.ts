@@ -244,6 +244,13 @@ function writeProjectConfig(projectPath: string, config: Record<string, unknown>
 	writeFileSync(join(configDir, "config.json"), JSON.stringify(config, null, 2), "utf8");
 }
 
+/** Global (`~/.cline/kanban/config.json`) config, e.g. the session cap. */
+function writeGlobalConfig(homeDir: string, config: Record<string, unknown>): void {
+	const configDir = join(homeDir, ".cline", "kanban");
+	mkdirSync(configDir, { recursive: true });
+	writeFileSync(join(configDir, "config.json"), JSON.stringify(config, null, 2), "utf8");
+}
+
 function readCreatedBaseRef(stdout: string): string | null {
 	const payload = JSON.parse(stdout) as { ok?: boolean; task?: { baseRef?: string } };
 	return payload.task?.baseRef ?? null;
@@ -284,6 +291,9 @@ interface TaskCommandPayload {
 	readyTaskIds?: string[];
 	autoStartedTasks?: Array<{ task?: { id?: string } }>;
 	worktreeDeleted?: boolean;
+	/** `session_capacity_exceeded` when the global session cap refused a start. */
+	running?: string[];
+	limit?: number;
 }
 
 async function runTaskCommandPayload(options: {
@@ -1327,6 +1337,119 @@ describe("source task move command", () => {
 						env,
 					});
 					expect(listedDone.payload.tasks?.some((task) => task.id === prerequisiteTaskId)).toBe(true);
+				} finally {
+					await requestGracefulShutdown(serverProcess);
+					const stopped = await waitForExit(serverProcess, 5_000);
+					if (!stopped) {
+						serverProcess.kill("SIGKILL");
+						await waitForExit(serverProcess, 5_000);
+					}
+				}
+			} finally {
+				cleanupProject();
+				cleanupHome();
+			}
+		},
+	);
+});
+
+describe("global session cap", () => {
+	it.skipIf(process.platform === "win32")(
+		"refuses a start over the cap with the structured payload and exit code 1",
+		{ timeout: 180_000 },
+		async () => {
+			const { path: homeDir, cleanup: cleanupHome } = createTempDir("kanban-home-session-cap-");
+			const { path: projectPath, cleanup: cleanupProject } = createTempDir("kanban-project-session-cap-");
+
+			try {
+				initGitRepository(projectPath);
+				writeFileSync(join(projectPath, "README.md"), "# Session Cap Test\n", "utf8");
+				commitAll(projectPath, "init");
+
+				// A fake `claude` that stays alive keeps the first task's session
+				// running for the whole test, which is what fills the only slot.
+				const binDir = installFakeAgentBinary(join(homeDir, "fake-agent-bin"), "echo fake agent ready\nsleep 300");
+				// Global (not project) config: the cap is a machine-wide setting.
+				writeGlobalConfig(homeDir, {
+					selectedAgentId: "claude",
+					maxConcurrentTaskSessions: 1,
+				});
+
+				const port = String(await getAvailablePort());
+				const env = createGitTestEnv({
+					HOME: homeDir,
+					USERPROFILE: homeDir,
+					KANBAN_RUNTIME_PORT: port,
+					PATH: withPathPrefix(binDir),
+				});
+
+				const serverProcess = spawn(
+					process.execPath,
+					[
+						"--require",
+						resolveShutdownIpcHookPath(),
+						"--import",
+						resolveTsxLoaderImportSpecifier(),
+						resolve(process.cwd(), "src/cli.ts"),
+						"--no-open",
+					],
+					{
+						cwd: projectPath,
+						env,
+						stdio: ["ignore", "pipe", "pipe", "ipc"],
+					},
+				);
+
+				try {
+					await waitForServerStart(serverProcess);
+
+					const runningTaskId = await createTaskViaCli({
+						cwd: projectPath,
+						env,
+						projectPath,
+						prompt: "Task that occupies the only session slot",
+						agentId: "claude",
+					});
+					const firstStart = await runTaskCommandPayload({
+						args: ["task", "start", "--task-id", runningTaskId, "--project-path", projectPath],
+						cwd: projectPath,
+						env,
+					});
+					expect(firstStart.exitCode).toBe(0);
+					expect(firstStart.payload.ok).toBe(true);
+
+					const blockedTaskId = await createTaskViaCli({
+						cwd: projectPath,
+						env,
+						projectPath,
+						prompt: "Task that must not start while the cap is full",
+						agentId: "claude",
+					});
+					const refused = await runTaskCommandPayload({
+						args: ["task", "start", "--task-id", blockedTaskId, "--project-path", projectPath],
+						cwd: projectPath,
+						env,
+					});
+
+					// Loud, structured refusal: non-zero exit plus the occupancy, never a
+					// silent no-op or a plain "failed" string.
+					expect(refused.exitCode).toBe(1);
+					expect(refused.payload.ok).toBe(false);
+					expect(refused.payload.reason).toBe("session_capacity_exceeded");
+					expect(refused.payload.limit).toBe(1);
+					expect(refused.payload.running).toEqual([runningTaskId]);
+					expect(refused.payload.error).toContain("limit of 1");
+					expect(refused.payload.error).toContain(runningTaskId);
+
+					// The refused task stayed in backlog and never got a session.
+					const listedBacklog = await runTaskCommandPayload({
+						args: ["task", "list", "--column", "backlog", "--project-path", projectPath],
+						cwd: projectPath,
+						env,
+					});
+					const blockedTask = listedBacklog.payload.tasks?.find((task) => task.id === blockedTaskId);
+					expect(blockedTask?.column).toBe("backlog");
+					expect(blockedTask?.session ?? null).toBeNull();
 				} finally {
 					await requestGracefulShutdown(serverProcess);
 					const stopped = await waitForExit(serverProcess, 5_000);

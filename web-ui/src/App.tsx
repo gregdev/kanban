@@ -52,6 +52,7 @@ import { useTaskBranchOptions } from "@/hooks/use-task-branch-options";
 import { useTaskDefaults } from "@/hooks/use-task-defaults";
 import { useTaskEditor } from "@/hooks/use-task-editor";
 import { useTaskSessions } from "@/hooks/use-task-sessions";
+import { setQueuedTaskStartIds } from "@/stores/queued-task-starts-store";
 import { useTaskStartActions } from "@/hooks/use-task-start-actions";
 import { useTerminalPanels } from "@/hooks/use-terminal-panels";
 import { useWorkspaceSync } from "@/hooks/use-workspace-sync";
@@ -190,6 +191,8 @@ export default function App(): ReactElement {
 		upsertSession,
 		ensureTaskWorkspace,
 		startTaskSession,
+		startTaskSessions,
+		cancelQueuedTaskStart,
 		stopTaskSession,
 		sendTaskSessionInput,
 		sendTaskChatMessage,
@@ -238,6 +241,13 @@ export default function App(): ReactElement {
 	useEffect(() => {
 		replaceWorkspaceMetadata(workspaceMetadata);
 	}, [workspaceMetadata]);
+
+	// The queue lives on the server (it survives restarts and the sweeper owns
+	// it); the board only mirrors its ids to render the "Queued" badge.
+	const queuedTaskStarts = streamedWorkspaceState?.queuedTaskStarts;
+	useEffect(() => {
+		setQueuedTaskStartIds(queuedTaskStarts ?? []);
+	}, [queuedTaskStarts]);
 
 	useEffect(() => {
 		if (!isProjectSwitching) {
@@ -575,6 +585,7 @@ export default function App(): ReactElement {
 		handleMoveToTrash,
 		handleMoveCardToTrash,
 		handleResumeTaskSession,
+		handleCancelQueuedTaskStart,
 		handleCancelAutomaticTaskAction,
 		handleOpenClearTrash,
 		handleConfirmClearTrash,
@@ -597,6 +608,8 @@ export default function App(): ReactElement {
 		cleanupTaskWorkspace,
 		ensureTaskWorkspace,
 		startTaskSession,
+		startTaskSessions,
+		cancelQueuedTaskStart,
 		fetchTaskWorkspaceInfo,
 		sendTaskSessionInput,
 		readyForReviewNotificationsEnabled,
@@ -992,6 +1005,7 @@ export default function App(): ReactElement {
 												moveToTrashLoadingById={moveToTrashLoadingById}
 												onMoveToTrashTask={handleMoveCardToTrash}
 												onResumeTaskSession={handleResumeTaskSession}
+												onRemoveQueuedTaskStart={handleCancelQueuedTaskStart}
 												dependencies={board.dependencies}
 												onCreateDependency={handleCreateDependency}
 												onDeleteDependency={handleDeleteDependency}

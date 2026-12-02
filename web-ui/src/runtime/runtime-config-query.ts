@@ -62,6 +62,12 @@ export interface RuntimeConfigSaveInput {
 	readyForReviewNotificationsEnabled?: boolean;
 	autoResumeInterruptedTasks?: boolean;
 	dependencyHandoffContextEnabled?: boolean;
+	/** Global off switch for starting linked backlog dependents automatically. */
+	linkedTaskAutostartEnabled?: boolean;
+	/** Global cap on running agent sessions across every project; `0` = unlimited. */
+	maxConcurrentTaskSessions?: number;
+	/** Max age (hours) of a queued backlog start before it is dropped. */
+	queuedTaskStartMaxAgeHours?: number;
 	commitPromptTemplate?: string;
 	openPrPromptTemplate?: string;
 }

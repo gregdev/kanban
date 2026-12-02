@@ -16,7 +16,9 @@ import type { RuntimeConfigState } from "../config/runtime-config";
 import { updateGlobalRuntimeConfig, updateRuntimeConfig } from "../config/runtime-config";
 import type {
 	RuntimeCommandRunResponse,
+	RuntimeQueuedTaskStartCancelResponse,
 	RuntimeRunUpdateResponse,
+	RuntimeTaskSessionStartManyResponse,
 	RuntimeUpdateStatusResponse,
 	RuntimeWebhookStatusesResponse,
 	RuntimeWebhookTestRequest,
@@ -50,6 +52,7 @@ import {
 import { isHomeAgentSessionId } from "../core/home-agent-session";
 import { openInBrowser } from "../server/browser";
 import { startWorkspaceTaskSession } from "../server/task-session-start";
+import type { RuntimeTaskStartQueue } from "../server/task-start-queue";
 import { buildRuntimeConfigResponse } from "../terminal/agent-registry";
 import type { TerminalSessionManager } from "../terminal/session-manager";
 import { resolveTaskCwd } from "../workspace/task-worktree";
@@ -62,6 +65,13 @@ export interface CreateRuntimeApiDependencies {
 	setActiveRuntimeConfig: (config: RuntimeConfigState) => void;
 	getScopedTerminalManager: (scope: RuntimeTrpcWorkspaceScope) => Promise<TerminalSessionManager>;
 	getScopedClineTaskSessionService: (scope: RuntimeTrpcWorkspaceScope) => Promise<ClineTaskSessionService>;
+	/**
+	 * Running agent task ids across every workspace, for the global session cap
+	 * enforced by `startWorkspaceTaskSession`.
+	 */
+	listRunningTaskSessionIds?: () => readonly string[];
+	/** Queued backlog starts: batch start, single queue, cancel, sweep. */
+	taskStartQueue?: RuntimeTaskStartQueue;
 	resolveInteractiveShellCommand: () => { binary: string; args: string[] };
 	runCommand: (command: string, cwd: string) => Promise<RuntimeCommandRunResponse>;
 	broadcastClineMcpAuthStatusesUpdated?: (
@@ -139,6 +149,9 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 				// waiting for the dispatcher's short config cache to expire.
 				deps.webhookDispatcher?.invalidateEndpoints(workspaceScope.workspaceId);
 			}
+			// Raising the session cap (or lowering the queue age) has to take effect
+			// now: a queued start may have become runnable, or may just have expired.
+			deps.taskStartQueue?.sweepNow();
 			return buildConfigResponse(nextRuntimeConfig);
 		},
 		getWebhookStatuses: async (workspaceScope): Promise<RuntimeWebhookStatusesResponse> => {
@@ -197,17 +210,28 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 		startTaskSession: async (workspaceScope, input) => {
 			try {
 				const body = parseTaskSessionStartRequest(input);
-				return await startWorkspaceTaskSession(
+				const started = await startWorkspaceTaskSession(
 					{
 						getScopedTerminalManager: deps.getScopedTerminalManager,
 						getScopedClineTaskSessionService: deps.getScopedClineTaskSessionService,
 						loadScopedRuntimeConfig: deps.loadScopedRuntimeConfig,
+						listRunningTaskSessionIds: deps.listRunningTaskSessionIds,
 						broadcastTaskChatCleared: deps.broadcastTaskChatCleared,
 						clineProviderService,
 					},
 					workspaceScope,
 					body,
 				);
+				// Only an explicit user start carries the intent to run the task later;
+				// automatic starts (auto-resume, linked dependents) must not be queued.
+				if (!started.ok && started.capacity && body.queueWhenAtCapacity) {
+					await deps.taskStartQueue?.enqueue(workspaceScope, body.taskId);
+					return {
+						...started,
+						queued: true,
+					};
+				}
+				return started;
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
 				return {
@@ -216,6 +240,34 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 					error: message,
 				};
 			}
+		},
+		startTaskSessions: async (workspaceScope, input): Promise<RuntimeTaskSessionStartManyResponse> => {
+			const taskIds = Array.isArray(input?.taskIds)
+				? input.taskIds.filter((id): id is string => typeof id === "string")
+				: [];
+			if (taskIds.length === 0) {
+				return { started: [], queued: [], failed: [] };
+			}
+			if (!deps.taskStartQueue) {
+				throw new TRPCError({
+					code: "PRECONDITION_FAILED",
+					message: "Queued task starts are not available in this runtime.",
+				});
+			}
+			return await deps.taskStartQueue.startBatch(workspaceScope, taskIds);
+		},
+		cancelQueuedTaskStart: async (workspaceScope, input): Promise<RuntimeQueuedTaskStartCancelResponse> => {
+			if (!deps.taskStartQueue) {
+				return { ok: false, queuedTaskStarts: [] };
+			}
+			const taskId = typeof input?.taskId === "string" ? input.taskId.trim() : "";
+			if (!taskId) {
+				throw new TRPCError({ code: "BAD_REQUEST", message: "Task id cannot be empty." });
+			}
+			return {
+				ok: true,
+				queuedTaskStarts: await deps.taskStartQueue.cancel(workspaceScope, taskId),
+			};
 		},
 		stopTaskSession: async (workspaceScope, input) => {
 			try {

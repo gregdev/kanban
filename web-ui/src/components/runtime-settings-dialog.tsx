@@ -41,6 +41,8 @@ import {
 	findDuplicateAgentEnvKey,
 	normalizeAgentPathPrependDraft,
 	parseCompactionTokenDraft,
+	parseMaxConcurrentTaskSessionsDraft,
+	parseQueuedTaskStartMaxAgeHoursDraft,
 } from "@/components/advanced-settings-draft";
 import { AdvancedSettingsSection } from "@/components/advanced-settings-section";
 import { WebhookSettingsSection } from "@/components/webhook-settings-section";
@@ -526,6 +528,9 @@ export function RuntimeSettingsDialog({
 			config?.agentEnv,
 			config?.agentPathPrepend,
 			config?.dependencyHandoffContextEnabled,
+			config?.linkedTaskAutostartEnabled,
+			config?.maxConcurrentTaskSessions,
+			config?.queuedTaskStartMaxAgeHours,
 			config?.clineContextCompaction?.reserveTokens,
 			config?.clineContextCompaction?.preserveRecentTokens,
 		],
@@ -601,6 +606,21 @@ export function RuntimeSettingsDialog({
 		) {
 			return true;
 		}
+		if (advancedSettings.linkedTaskAutostartEnabled !== initialAdvancedSettings.linkedTaskAutostartEnabled) {
+			return true;
+		}
+		if (
+			parseMaxConcurrentTaskSessionsDraft(advancedSettings.maxConcurrentTaskSessions) !==
+			parseMaxConcurrentTaskSessionsDraft(initialAdvancedSettings.maxConcurrentTaskSessions)
+		) {
+			return true;
+		}
+		if (
+			parseQueuedTaskStartMaxAgeHoursDraft(advancedSettings.queuedTaskStartMaxAgeHours) !==
+			parseQueuedTaskStartMaxAgeHoursDraft(initialAdvancedSettings.queuedTaskStartMaxAgeHours)
+		) {
+			return true;
+		}
 		if (
 			parseCompactionTokenDraft(advancedSettings.compactionReserveTokens) !==
 			parseCompactionTokenDraft(initialAdvancedSettings.compactionReserveTokens)
@@ -650,6 +670,9 @@ export function RuntimeSettingsDialog({
 		advancedSettings.compactionPreserveRecentTokens,
 		advancedSettings.compactionReserveTokens,
 		advancedSettings.dependencyHandoffContextEnabled,
+		advancedSettings.linkedTaskAutostartEnabled,
+		advancedSettings.maxConcurrentTaskSessions,
+		advancedSettings.queuedTaskStartMaxAgeHours,
 		agentAutonomousModeEnabled,
 		agentCommandTimeoutSec,
 		autoResumeInterruptedTasks,
@@ -711,6 +734,9 @@ export function RuntimeSettingsDialog({
 		config?.clineContextCompaction?.reserveTokens,
 		config?.commitPromptTemplate,
 		config?.dependencyHandoffContextEnabled,
+		config?.linkedTaskAutostartEnabled,
+		config?.maxConcurrentTaskSessions,
+		config?.queuedTaskStartMaxAgeHours,
 		config?.openPrPromptTemplate,
 		config?.readyForReviewNotificationsEnabled,
 		config?.selectedAgentId,
@@ -920,6 +946,9 @@ export function RuntimeSettingsDialog({
 			agentPathPrepend: normalizeAgentPathPrependDraft(advancedSettings.agentPathPrepend),
 			agentEnv: buildAgentEnvRecord(advancedSettings.agentEnv),
 			dependencyHandoffContextEnabled: advancedSettings.dependencyHandoffContextEnabled,
+			linkedTaskAutostartEnabled: advancedSettings.linkedTaskAutostartEnabled,
+			maxConcurrentTaskSessions: parseMaxConcurrentTaskSessionsDraft(advancedSettings.maxConcurrentTaskSessions),
+			queuedTaskStartMaxAgeHours: parseQueuedTaskStartMaxAgeHoursDraft(advancedSettings.queuedTaskStartMaxAgeHours),
 			readyForReviewNotificationsEnabled,
 			autoResumeInterruptedTasks,
 			shortcuts,

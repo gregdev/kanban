@@ -59,6 +59,10 @@ function createBoard(): BoardData {
 const NOOP_STOP_SESSION = async (): Promise<void> => {};
 const NOOP_CLEANUP_WORKSPACE = async (): Promise<null> => null;
 const NOOP_FETCH_WORKSPACE_INFO = async (): Promise<null> => null;
+// Module-level so the handlers under test keep a stable identity, exactly like
+// the real `useTaskSessions` callbacks (a fresh arrow would churn every render).
+const NOOP_START_TASK_SESSIONS = async () => ({ started: [], queued: [], failed: [] });
+const NOOP_CANCEL_QUEUED_TASK_START = async (): Promise<string[]> => [];
 const NOOP_SEND_TASK_INPUT = async (): Promise<{ ok: boolean }> => ({ ok: true });
 
 interface HookSnapshot {
@@ -127,6 +131,8 @@ function HookHarness({
 		cleanupTaskWorkspace,
 		ensureTaskWorkspace,
 		startTaskSession,
+		startTaskSessions: NOOP_START_TASK_SESSIONS,
+		cancelQueuedTaskStart: NOOP_CANCEL_QUEUED_TASK_START,
 		fetchTaskWorkspaceInfo: NOOP_FETCH_WORKSPACE_INFO,
 		sendTaskSessionInput: NOOP_SEND_TASK_INPUT,
 		readyForReviewNotificationsEnabled: false,

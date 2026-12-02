@@ -45,6 +45,7 @@ export function KanbanBoard({
 	onCancelAutomaticTaskAction,
 	onMoveToTrashTask,
 	onResumeTaskSession,
+	onRemoveQueuedTaskStart,
 	commitTaskLoadingById,
 	openPrTaskLoadingById,
 	moveToTrashLoadingById,
@@ -72,6 +73,8 @@ export function KanbanBoard({
 	onCancelAutomaticTaskAction?: (taskId: string) => void;
 	onMoveToTrashTask?: (taskId: string) => void;
 	onResumeTaskSession?: (taskId: string) => void;
+	/** Drops a card from the "start when a slot frees" queue. */
+	onRemoveQueuedTaskStart?: (taskId: string) => void;
 	commitTaskLoadingById?: Record<string, boolean>;
 	openPrTaskLoadingById?: Record<string, boolean>;
 	moveToTrashLoadingById?: Record<string, boolean>;
@@ -426,6 +429,7 @@ export function KanbanBoard({
 						onCancelAutomaticTaskAction={onCancelAutomaticTaskAction}
 						onMoveToTrashTask={column.id === "trash" ? undefined : onMoveToTrashTask}
 						onResumeTaskSession={onResumeTaskSession}
+						onRemoveQueuedTaskStart={onRemoveQueuedTaskStart}
 						commitTaskLoadingById={column.id === "review" ? commitTaskLoadingById : undefined}
 						openPrTaskLoadingById={column.id === "review" ? openPrTaskLoadingById : undefined}
 						moveToTrashLoadingById={column.id === "trash" ? undefined : moveToTrashLoadingById}

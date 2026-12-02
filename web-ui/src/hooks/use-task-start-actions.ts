@@ -108,6 +108,34 @@ export function formatStartAllBacklogMessage({
 	return `Started ${formatTaskCount(startedCount)} · ${waiting}`;
 }
 
+/**
+ * Reports a "Start all" batch the global session cap cut short.
+ *
+ * The deferred cards are queued by the runtime and start on their own as
+ * sessions finish, so the message must say that rather than telling the user to
+ * start them by hand. Returns null when nothing was queued.
+ */
+export function formatStartAllQueueMessage({
+	startedCount,
+	queuedCount,
+	limit,
+}: {
+	startedCount: number;
+	queuedCount: number;
+	limit: number;
+}): string | null {
+	if (queuedCount === 0) {
+		return null;
+	}
+	const queued = `${formatTaskCount(queuedCount)} queued`;
+	const reason = limit > 0 ? `agent session limit of ${limit} reached` : "agent session limit reached";
+	const nextStep = "They start automatically as sessions finish.";
+	if (startedCount === 0) {
+		return `Nothing started · ${queued}: ${reason}. ${nextStep}`;
+	}
+	return `Started ${formatTaskCount(startedCount)} · ${queued}: ${reason}. ${nextStep}`;
+}
+
 export function useTaskStartActions({
 	board,
 	handleCreateTask,

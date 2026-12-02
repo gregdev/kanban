@@ -11,8 +11,10 @@ import {
 } from "../cline-sdk/cline-task-session-service";
 import { createClineWatcherRegistry } from "../cline-sdk/cline-watcher-registry";
 import type {
+	RuntimeBoardData,
 	RuntimeCommandRunResponse,
 	RuntimeRunUpdateResponse,
+	RuntimeTaskSessionStartResponse,
 	RuntimeUpdateStatusResponse,
 	RuntimeWorkspaceStateResponse,
 } from "../core/api-contract";
@@ -36,7 +38,12 @@ import {
 	validatePasscode,
 	validateSession,
 } from "../security/passcode-manager";
-import { loadWorkspaceScopeById } from "../state/workspace-state";
+import { loadWorkspaceBoardById, loadWorkspaceScopeById } from "../state/workspace-state";
+import {
+	dequeueQueuedTaskStarts,
+	getQueuedTaskStartIdList,
+	readQueuedTaskStarts,
+} from "../state/workspace-task-start-queue";
 import type { TerminalSessionManager } from "../terminal/session-manager";
 import { createTerminalWebSocketBridge } from "../terminal/ws-server";
 import { type RuntimeTrpcContext, type RuntimeTrpcWorkspaceScope, runtimeAppRouter } from "../trpc/app-router";
@@ -50,8 +57,17 @@ import { handleHttpRequest, handleSocketUpgrade } from "./middleware";
 import type { RuntimeStateHub } from "./runtime-state-hub";
 import type { WebhookDispatcher } from "./webhook-dispatcher";
 import { runStartupAutoResume, type StartupAutoResumeSession } from "./startup-auto-resume";
+import {
+	enqueueDeferredTaskStarts,
+	type QueuedTaskStartSessionRequest,
+	type QueuedTaskStartWorkspaceScope,
+	type RuntimeTaskStartQueue,
+	startTaskSessionBatch,
+	sweepQueuedTaskStarts,
+} from "./task-start-queue";
 import { startWorkspaceTaskSession } from "./task-session-start";
 import type { WorkspaceRegistry } from "./workspace-registry";
+import { ensureTaskWorktreeIfDoesntExist } from "../workspace/task-worktree";
 
 interface DisposeTrackedWorkspaceResult {
 	terminalManager: TerminalSessionManager | null;
@@ -150,6 +166,183 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 	const getScopedTerminalManager = async (scope: RuntimeTrpcWorkspaceScope): Promise<TerminalSessionManager> =>
 		await deps.ensureTerminalManagerForWorkspace(scope.workspaceId, scope.workspacePath);
 	const clineTaskSessionServiceByWorkspaceId = new Map<string, ClineTaskSessionService>();
+	/**
+	 * Running agent task ids across every workspace this runtime manages.
+	 *
+	 * The session cap protects one shared machine, so it must not be
+	 * workspace-local: two tasks running in project A still occupy slots for a
+	 * start in project B. Shell terminals are excluded by the manager itself.
+	 * Kept synchronous so the capacity decision and its reservation happen in
+	 * one tick (see `startWorkspaceTaskSession`).
+	 */
+	const listRunningTaskSessionIds = (): string[] => {
+		const taskIds = new Set<string>();
+		for (const { terminalManager } of deps.workspaceRegistry.listManagedWorkspaces()) {
+			for (const taskId of terminalManager.listRunningTaskSessionIds()) {
+				taskIds.add(taskId);
+			}
+		}
+		for (const service of clineTaskSessionServiceByWorkspaceId.values()) {
+			for (const summary of service.listSummaries()) {
+				if (summary.state === "running") {
+					taskIds.add(summary.taskId);
+				}
+			}
+		}
+		return [...taskIds];
+	};
+	/**
+	 * Queued backlog starts ("start these when a slot frees").
+	 *
+	 * The batch, the cancel action, the save-time cleanup and the sweeper share
+	 * this object so every queue write goes through one place. The sweeper is
+	 * triggered by session summaries leaving `running`, which is the only moment
+	 * a slot can free; the capacity guard inside `startWorkspaceTaskSession` stays
+	 * the single authority, so a sweep can only ever be refused, never over-start.
+	 */
+	const startQueuedTaskSession = async (
+		scope: RuntimeTrpcWorkspaceScope,
+		request: QueuedTaskStartSessionRequest,
+	): Promise<RuntimeTaskSessionStartResponse> =>
+		await startWorkspaceTaskSession(
+			{
+				getScopedTerminalManager,
+				getScopedClineTaskSessionService,
+				loadScopedRuntimeConfig: deps.workspaceRegistry.loadScopedRuntimeConfig,
+				listRunningTaskSessionIds,
+				broadcastTaskChatCleared: deps.runtimeStateHub.broadcastTaskChatCleared,
+			},
+			scope,
+			{
+				taskId: request.taskId,
+				prompt: request.prompt,
+				taskTitle: request.taskTitle,
+				startInPlanMode: request.startInPlanMode,
+				baseRef: request.baseRef,
+				agentId: request.agentId,
+				clineSettings: request.clineSettings,
+			},
+		);
+
+	const queuedTaskStartDependencies = {
+		loadBoard: async (scope: QueuedTaskStartWorkspaceScope): Promise<RuntimeBoardData> => {
+			const board = await loadWorkspaceBoardById(scope.workspaceId);
+			if (!board) {
+				throw new Error(`Workspace ${scope.workspaceId} has no saved board.`);
+			}
+			return board;
+		},
+		loadScopedRuntimeConfig: deps.workspaceRegistry.loadScopedRuntimeConfig,
+		startTaskSession: startQueuedTaskSession,
+		broadcastWorkspaceState: (scope: QueuedTaskStartWorkspaceScope) => {
+			void deps.runtimeStateHub.broadcastRuntimeWorkspaceStateUpdated(scope.workspaceId, scope.workspacePath);
+		},
+		warn: deps.warn,
+	};
+
+	const listQueuedTaskStartScopes = (): QueuedTaskStartWorkspaceScope[] => {
+		const scopes: QueuedTaskStartWorkspaceScope[] = [];
+		for (const workspace of deps.workspaceRegistry.listManagedWorkspaces()) {
+			if (workspace.workspacePath) {
+				scopes.push({ workspaceId: workspace.workspaceId, workspacePath: workspace.workspacePath });
+			}
+		}
+		return scopes;
+	};
+
+	let queueSweepInFlight = false;
+	let queueSweepTimer: NodeJS.Timeout | null = null;
+	const runQueuedTaskStartSweep = (): void => {
+		if (queueSweepInFlight) {
+			return;
+		}
+		queueSweepInFlight = true;
+		void (async () => {
+			try {
+				const result = await sweepQueuedTaskStarts(queuedTaskStartDependencies, listQueuedTaskStartScopes());
+				if (result.started.length > 0) {
+					void deps.runtimeStateHub.broadcastRuntimeProjectsUpdated(null);
+				}
+				for (const skipped of result.skipped) {
+					if (skipped.reason !== "expired") {
+						deps.warn(`Dropped queued task start. ${skipped.message}`);
+					}
+				}
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				deps.warn(`Queued task start sweep failed. ${message}`);
+			} finally {
+				queueSweepInFlight = false;
+			}
+		})();
+	};
+
+	/** Coalesces the burst of summary transitions a turn end produces. */
+	const scheduleQueuedTaskStartSweep = (): void => {
+		if (queueSweepTimer) {
+			return;
+		}
+		queueSweepTimer = setTimeout(() => {
+			queueSweepTimer = null;
+			runQueuedTaskStartSweep();
+		}, 250);
+		queueSweepTimer.unref?.();
+	};
+
+	const taskStartQueue: RuntimeTaskStartQueue = {
+		startBatch: async (scope, taskIds) =>
+			await startTaskSessionBatch(
+				{
+					...queuedTaskStartDependencies,
+					ensureWorktree: async (targetScope, card) => {
+						const runtimeConfig = await deps.workspaceRegistry.loadScopedRuntimeConfig(targetScope);
+						const ensured = await ensureTaskWorktreeIfDoesntExist({
+							cwd: targetScope.workspacePath,
+							taskId: card.id,
+							baseRef: card.baseRef,
+							worktreeSetup: runtimeConfig.worktreeSetup,
+						});
+						return ensured.ok
+							? { ok: true, ...(ensured.warning ? { warning: ensured.warning } : {}) }
+							: { ok: false, error: ensured.error };
+					},
+				},
+				scope,
+				taskIds,
+			),
+		enqueue: async (scope, taskId) => {
+			await enqueueDeferredTaskStarts(scope.workspaceId, [taskId]);
+			queuedTaskStartDependencies.broadcastWorkspaceState(scope);
+		},
+		cancel: async (scope, taskId) => {
+			const remaining = await dequeueQueuedTaskStarts(scope.workspaceId, [taskId]);
+			queuedTaskStartDependencies.broadcastWorkspaceState(scope);
+			return getQueuedTaskStartIdList(remaining);
+		},
+		list: async (workspaceId) => getQueuedTaskStartIdList(await readQueuedTaskStarts(workspaceId)),
+		syncWithBoard: async (scope, board) => {
+			const backlogTaskIds = new Set(
+				(board.columns.find((column) => column.id === "backlog")?.cards ?? []).map((card) => card.id),
+			);
+			const entries = await readQueuedTaskStarts(scope.workspaceId);
+			const staleTaskIds = entries.filter((entry) => !backlogTaskIds.has(entry.taskId)).map((entry) => entry.taskId);
+			if (staleTaskIds.length === 0) {
+				return getQueuedTaskStartIdList(entries);
+			}
+			return getQueuedTaskStartIdList(await dequeueQueuedTaskStarts(scope.workspaceId, staleTaskIds));
+		},
+		sweepNow: runQueuedTaskStartSweep,
+	};
+
+	// A session leaving `running` is the only moment a slot can free, so that is
+	// the sweeper's edge. The debounce coalesces the burst of transitions a single
+	// turn end produces (activity, then state).
+	const unsubscribeQueuedTaskSweep = deps.runtimeStateHub.subscribeTaskSessionSummary((_workspaceId, summary) => {
+		if (summary.state !== "running") {
+			scheduleQueuedTaskStartSweep();
+		}
+	});
+
 	const clineWatcherRegistry = createClineWatcherRegistry();
 	const getScopedClineTaskSessionService = async (
 		scope: RuntimeTrpcWorkspaceScope,
@@ -210,6 +403,8 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 				setActiveRuntimeConfig: deps.workspaceRegistry.setActiveRuntimeConfig,
 				getScopedTerminalManager,
 				getScopedClineTaskSessionService,
+				listRunningTaskSessionIds,
+				taskStartQueue,
 				resolveInteractiveShellCommand: deps.resolveInteractiveShellCommand,
 				runCommand: deps.runCommand,
 				broadcastClineMcpAuthStatusesUpdated: deps.runtimeStateHub.broadcastClineMcpAuthStatusesUpdated,
@@ -226,6 +421,7 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 				broadcastRuntimeWorkspaceStateUpdated: deps.runtimeStateHub.broadcastRuntimeWorkspaceStateUpdated,
 				broadcastRuntimeProjectsUpdated: deps.runtimeStateHub.broadcastRuntimeProjectsUpdated,
 				buildWorkspaceStateSnapshot: deps.workspaceRegistry.buildWorkspaceStateSnapshot,
+				syncQueuedTaskStartsAfterSave: (scope, board) => taskStartQueue.syncWithBoard(scope, board),
 				autoStartReadyDependentTasks: (workspaceScope, input) =>
 					startReadyDependentTasks(
 						{
@@ -235,6 +431,7 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 										getScopedTerminalManager,
 										getScopedClineTaskSessionService,
 										loadScopedRuntimeConfig: deps.workspaceRegistry.loadScopedRuntimeConfig,
+										listRunningTaskSessionIds,
 										broadcastTaskChatCleared: deps.runtimeStateHub.broadcastTaskChatCleared,
 									},
 									taskScope,
@@ -566,6 +763,7 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 						getScopedTerminalManager,
 						getScopedClineTaskSessionService,
 						loadScopedRuntimeConfig: deps.workspaceRegistry.loadScopedRuntimeConfig,
+						listRunningTaskSessionIds,
 						broadcastTaskChatCleared: deps.runtimeStateHub.broadcastTaskChatCleared,
 					},
 					scope,
@@ -573,6 +771,9 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 				),
 			warn: deps.warn,
 		});
+		// Queue entries survive a restart and the slots they were waiting for are
+		// gone, so try them once instead of waiting for the next transition.
+		runQueuedTaskStartSweep();
 	})().catch((error: unknown) => {
 		const message = error instanceof Error ? error.message : String(error);
 		deps.warn(`Startup auto-resume failed. ${message}`);
@@ -581,6 +782,11 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 	return {
 		url,
 		close: async () => {
+			unsubscribeQueuedTaskSweep();
+			if (queueSweepTimer) {
+				clearTimeout(queueSweepTimer);
+				queueSweepTimer = null;
+			}
 			await Promise.all(
 				Array.from(clineTaskSessionServiceByWorkspaceId.values()).map(async (service) => {
 					await service.dispose();

@@ -17,6 +17,7 @@ import {
 	RotateCcw,
 	SquarePen,
 	Trash2,
+	XCircle,
 } from "lucide-react";
 import type { KeyboardEvent, MouseEvent } from "react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -32,6 +33,7 @@ import {
 	resolveClineModelDisplayName,
 } from "@/components/detail-panels/cline-model-picker-options";
 import { InterruptedSessionBadge } from "@/components/interrupted-session-badge";
+import { QueuedTaskStartBadge } from "@/components/queued-task-start-badge";
 import { NeedsInputBadge } from "@/components/needs-input-badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/components/ui/cn";
@@ -39,6 +41,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { RuntimeTaskSessionSummary } from "@/runtime/types";
 import { useTaskWorkspaceSnapshotValue } from "@/stores/workspace-metadata-store";
+import { useIsTaskStartQueued } from "@/stores/queued-task-starts-store";
 import type { BoardCard as BoardCardModel, BoardColumnId } from "@/types";
 import { getTaskAutoReviewCancelButtonLabel } from "@/types";
 import type { WaitingOnTask } from "@/utils/linked-task-queue";
@@ -254,6 +257,7 @@ export const BoardCard = memo(function BoardCard({
 	onStart,
 	onMoveToTrash,
 	onResumeSession,
+	onRemoveQueuedTaskStart,
 	onSaveTitle,
 	onCommit,
 	onOpenPr,
@@ -287,6 +291,8 @@ export const BoardCard = memo(function BoardCard({
 	onStart?: (taskId: string) => void;
 	onMoveToTrash?: (taskId: string) => void;
 	onResumeSession?: (taskId: string) => void;
+	/** Drops this card from the "start when a slot frees" queue. */
+	onRemoveQueuedTaskStart?: (taskId: string) => void;
 	onSaveTitle?: (taskId: string, title: string) => void;
 	onCommit?: (taskId: string) => void;
 	onOpenPr?: (taskId: string) => void;
@@ -339,6 +345,9 @@ export const BoardCard = memo(function BoardCard({
 	// Interruption is not completion: the card keeps living where it was, so the
 	// resume affordance belongs on the card instead of only in Done.
 	const isInterruptedSession = !isTrashCard && sessionSummary?.state === "interrupted";
+	// Read from the queue store instead of a prop: only the affected card should
+	// re-render when the queue changes.
+	const isQueuedToStart = useIsTaskStartQueued(card.id);
 	const displayTitle = useMemo(() => getTaskDisplayTitle(card), [card]);
 	const displayDescription = useMemo(
 		() => getTaskPromptDescription(card.prompt, displayTitle),
@@ -640,6 +649,14 @@ export const BoardCard = memo(function BoardCard({
 
 		// An interrupted card is not finished, so its resume entry must be
 		// reachable from the card itself - not only from the detail view.
+		if (isQueuedToStart && onRemoveQueuedTaskStart) {
+			primaryItems.push({
+				id: "remove-queued-start",
+				label: "Remove from start queue",
+				icon: XCircle,
+				onSelect: () => onRemoveQueuedTaskStart(card.id),
+			});
+		}
 		if (isInterruptedSession && resumeSessionItem) {
 			sections.push({ id: "recover", items: [resumeSessionItem] });
 		}
@@ -661,6 +678,7 @@ export const BoardCard = memo(function BoardCard({
 		onMoveToTrash,
 		onOpenPr,
 		onResumeSession,
+		onRemoveQueuedTaskStart,
 		onSaveTitle,
 		onStart,
 		showReviewGitActions,
@@ -835,6 +853,11 @@ export const BoardCard = memo(function BoardCard({
 							{needsInput ? (
 								<div className="mt-1.5">
 									<NeedsInputBadge hint={needsInputPrompt} />
+								</div>
+							) : null}
+							{isQueuedToStart ? (
+								<div className="mt-1.5">
+									<QueuedTaskStartBadge />
 								</div>
 							) : null}
 							{isInterruptedSession ? (

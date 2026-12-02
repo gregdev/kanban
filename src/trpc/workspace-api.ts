@@ -52,6 +52,14 @@ export interface CreateWorkspaceApiDependencies {
 	 * `runtime-server.ts` to `startReadyDependentTasks` with the shared
 	 * `startWorkspaceTaskSession` starter, so native Cline and PTY agents both work.
 	 */
+	/**
+	 * Drops queued starts whose cards left backlog during this save (the user
+	 * moved or started them) and returns the remaining queue.
+	 */
+	syncQueuedTaskStartsAfterSave?: (
+		workspaceScope: RuntimeTrpcWorkspaceScope,
+		board: RuntimeBoardData,
+	) => Promise<string[]>;
 	autoStartReadyDependentTasks?: (
 		workspaceScope: { workspaceId: string; workspacePath: string },
 		input: Omit<StartReadyDependentTasksInput, "workspaceScope">,
@@ -428,10 +436,25 @@ export function createWorkspaceApi(deps: CreateWorkspaceApiDependencies): Runtim
 					previousBoard,
 					response,
 				);
+				// A save can move a queued card out of backlog (drag, delete, start), which
+				// invalidates its queue entry. Do it here so the badge and the sweeper
+				// cannot disagree with the board.
+				let queuedTaskStarts = response.queuedTaskStarts ?? [];
+				if (deps.syncQueuedTaskStartsAfterSave) {
+					try {
+						queuedTaskStarts = await deps.syncQueuedTaskStartsAfterSave(workspaceScope, response.board);
+					} catch {
+						// Keep the persisted queue; the next save retries the cleanup.
+					}
+				}
+				const nextState = autoStartedState ?? response;
 				// Auto-start writes bump the revision after `saveWorkspaceState`, so
 				// return the latest state when anything started. Otherwise the client
 				// would store a stale expectedRevision.
-				return autoStartedState ?? response;
+				return {
+					...nextState,
+					queuedTaskStarts,
+				};
 			} catch (error) {
 				if (error instanceof WorkspaceStateConflictError) {
 					throw new TRPCError({

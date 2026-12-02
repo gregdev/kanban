@@ -1303,4 +1303,70 @@ describe("runtime-config auto agent selection", { concurrent: false }, () => {
 			cleanupHome();
 		}
 	});
+
+	it("round-trips the session cap and the linked-task autostart switch", async () => {
+		const { path: tempHome, cleanup: cleanupHome } = createTempDir("kanban-home-runtime-config-cap-");
+		const { path: tempProject, cleanup: cleanupProject } = createTempDir("kanban-project-runtime-config-cap-");
+		const readPayload = () =>
+			JSON.parse(readFileSync(join(tempHome, ".cline", "kanban", "config.json"), "utf8")) as {
+				maxConcurrentTaskSessions?: number;
+				linkedTaskAutostartEnabled?: boolean;
+				queuedTaskStartMaxAgeHours?: number;
+			};
+
+		try {
+			// Seed an empty config so the file exists even when no agent is
+			// auto-selected on this machine (loadRuntimeConfig only writes one
+			// when it auto-selects).
+			mkdirSync(join(tempHome, ".cline", "kanban"), { recursive: true });
+			writeFileSync(join(tempHome, ".cline", "kanban", "config.json"), "{}", "utf8");
+
+			await withTemporaryEnv({ home: tempHome }, async () => {
+				// Defaults: unlimited sessions, auto-start on, and neither key is
+				// materialized on disk.
+				const initial = await loadRuntimeConfig(tempProject);
+				expect(initial.maxConcurrentTaskSessions).toBe(0);
+				expect(initial.linkedTaskAutostartEnabled).toBe(true);
+				expect(initial.queuedTaskStartMaxAgeHours).toBe(24);
+				expect(readPayload().maxConcurrentTaskSessions).toBeUndefined();
+				expect(readPayload().linkedTaskAutostartEnabled).toBeUndefined();
+
+				const updated = await updateRuntimeConfig(tempProject, {
+					maxConcurrentTaskSessions: 3,
+					linkedTaskAutostartEnabled: false,
+					queuedTaskStartMaxAgeHours: 6,
+				});
+				expect(updated.maxConcurrentTaskSessions).toBe(3);
+				expect(updated.linkedTaskAutostartEnabled).toBe(false);
+				expect(updated.queuedTaskStartMaxAgeHours).toBe(6);
+				expect(readPayload().maxConcurrentTaskSessions).toBe(3);
+				expect(readPayload().linkedTaskAutostartEnabled).toBe(false);
+				expect(readPayload().queuedTaskStartMaxAgeHours).toBe(6);
+
+				const reloaded = await loadRuntimeConfig(tempProject);
+				expect(reloaded.maxConcurrentTaskSessions).toBe(3);
+				expect(reloaded.linkedTaskAutostartEnabled).toBe(false);
+				expect(reloaded.queuedTaskStartMaxAgeHours).toBe(6);
+
+				// The cap is clamped to the supported window; 0 is meaningful and
+				// must survive rather than being treated as "missing".
+				const clampedHigh = await updateRuntimeConfig(tempProject, { maxConcurrentTaskSessions: 10_000 });
+				expect(clampedHigh.maxConcurrentTaskSessions).toBe(32);
+				const clampedNegative = await updateRuntimeConfig(tempProject, { maxConcurrentTaskSessions: -4 });
+				expect(clampedNegative.maxConcurrentTaskSessions).toBe(0);
+				// The queue age clamps to its supported window too.
+				const clampedAge = await updateRuntimeConfig(tempProject, { queuedTaskStartMaxAgeHours: 5_000 });
+				expect(clampedAge.queuedTaskStartMaxAgeHours).toBe(168);
+				const clampedAgeLow = await updateRuntimeConfig(tempProject, { queuedTaskStartMaxAgeHours: 0 });
+				expect(clampedAgeLow.queuedTaskStartMaxAgeHours).toBe(1);
+				// Returning to the defaults drops the overrides from the file.
+				await updateRuntimeConfig(tempProject, { queuedTaskStartMaxAgeHours: 24 });
+				expect(readPayload().maxConcurrentTaskSessions).toBeUndefined();
+				expect(readPayload().queuedTaskStartMaxAgeHours).toBeUndefined();
+			});
+		} finally {
+			cleanupProject();
+			cleanupHome();
+		}
+	});
 });

@@ -192,6 +192,9 @@ function createRuntimeConfigState(): RuntimeConfigState {
 		agentPathPrepend: [],
 		autoResumeInterruptedTasks: false,
 		dependencyHandoffContextEnabled: true,
+		linkedTaskAutostartEnabled: true,
+		maxConcurrentTaskSessions: 0,
+		queuedTaskStartMaxAgeHours: 24,
 		clineContextCompaction: {
 			enabled: true,
 			strategy: "agentic",

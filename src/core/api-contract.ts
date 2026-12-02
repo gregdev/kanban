@@ -358,6 +358,12 @@ export const runtimeWorkspaceStateResponseSchema = z.object({
 	board: runtimeBoardDataSchema,
 	sessions: z.record(z.string(), runtimeTaskSessionSummarySchema),
 	revision: z.number(),
+	/**
+	 * Task ids waiting for a free agent-session slot, oldest first. Server-owned:
+	 * the board save never writes it, it only travels with the snapshot so the
+	 * board can render a "queued" badge.
+	 */
+	queuedTaskStarts: z.array(z.string()).optional(),
 });
 export type RuntimeWorkspaceStateResponse = z.infer<typeof runtimeWorkspaceStateResponseSchema>;
 
@@ -1008,6 +1014,29 @@ export const DEFAULT_AGENT_COMMAND_TIMEOUT_SEC = 300;
 export const MIN_AGENT_COMMAND_TIMEOUT_SEC = 30;
 export const MAX_AGENT_COMMAND_TIMEOUT_SEC = 3600;
 
+/**
+ * Global cap on simultaneously running agent task sessions, counted across
+ * every workspace because the limit exists to protect one shared machine.
+ *
+ * `0` means unlimited and is the default, so existing setups keep their
+ * behaviour. The ceiling is deliberately modest: each session is an agent that
+ * competes for CPU, memory, and model tokens.
+ */
+export const DEFAULT_MAX_CONCURRENT_TASK_SESSIONS = 0;
+export const MIN_MAX_CONCURRENT_TASK_SESSIONS = 0;
+export const MAX_MAX_CONCURRENT_TASK_SESSIONS = 32;
+
+/**
+ * How long a queued "start this when a slot frees" entry stays valid.
+ *
+ * The queue exists because the user asked for those tasks to run; the age limit
+ * exists because the user asked for them *now*, so an entry that could not run
+ * for a day is stale intent and must not spawn an agent unattended later.
+ */
+export const DEFAULT_QUEUED_TASK_START_MAX_AGE_HOURS = 24;
+export const MIN_QUEUED_TASK_START_MAX_AGE_HOURS = 1;
+export const MAX_QUEUED_TASK_START_MAX_AGE_HOURS = 168;
+
 export const runtimeConfigResponseSchema = z.object({
 	selectedAgentId: runtimeAgentIdSchema,
 	selectedShortcutLabel: z.string().nullable(),
@@ -1031,6 +1060,25 @@ export const runtimeConfigResponseSchema = z.object({
 	autoResumeInterruptedTasks: z.boolean().optional(),
 	/** Whether auto-started linked dependents get the harness handoff note. */
 	dependencyHandoffContextEnabled: z.boolean().optional(),
+	/** Global off switch for starting linked backlog dependents automatically. */
+	linkedTaskAutostartEnabled: z.boolean().optional(),
+	/**
+	 * Global cap on simultaneously running agent sessions across all
+	 * workspaces; `0` means unlimited.
+	 */
+	maxConcurrentTaskSessions: z
+		.number()
+		.int()
+		.min(MIN_MAX_CONCURRENT_TASK_SESSIONS)
+		.max(MAX_MAX_CONCURRENT_TASK_SESSIONS)
+		.optional(),
+	/** How long a queued backlog start stays valid before it is dropped. */
+	queuedTaskStartMaxAgeHours: z
+		.number()
+		.int()
+		.min(MIN_QUEUED_TASK_START_MAX_AGE_HOURS)
+		.max(MAX_QUEUED_TASK_START_MAX_AGE_HOURS)
+		.optional(),
 	detectedCommands: z.array(z.string()),
 	agents: z.array(runtimeAgentDefinitionSchema),
 	shortcuts: z.array(runtimeProjectShortcutSchema),
@@ -1095,6 +1143,25 @@ export const runtimeConfigSaveRequestSchema = z.object({
 	readyForReviewNotificationsEnabled: z.boolean().optional(),
 	autoResumeInterruptedTasks: z.boolean().optional(),
 	dependencyHandoffContextEnabled: z.boolean().optional(),
+	/** Global off switch for starting linked backlog dependents automatically. */
+	linkedTaskAutostartEnabled: z.boolean().optional(),
+	/**
+	 * Global cap on simultaneously running agent sessions across all
+	 * workspaces; `0` means unlimited.
+	 */
+	maxConcurrentTaskSessions: z
+		.number()
+		.int()
+		.min(MIN_MAX_CONCURRENT_TASK_SESSIONS)
+		.max(MAX_MAX_CONCURRENT_TASK_SESSIONS)
+		.optional(),
+	/** How long a queued backlog start stays valid before it is dropped. */
+	queuedTaskStartMaxAgeHours: z
+		.number()
+		.int()
+		.min(MIN_QUEUED_TASK_START_MAX_AGE_HOURS)
+		.max(MAX_QUEUED_TASK_START_MAX_AGE_HOURS)
+		.optional(),
 	commitPromptTemplate: z.string().optional(),
 	openPrPromptTemplate: z.string().optional(),
 });
@@ -1150,15 +1217,78 @@ export const runtimeTaskSessionStartRequestSchema = z.object({
 	rows: z.number().int().positive().optional(),
 	agentId: runtimeAgentIdSchema.optional(),
 	clineSettings: runtimeTaskClineSettingsSchema.optional(),
+	/**
+	 * When the global session cap refuses this start, queue the task instead of
+	 * failing. Opt-in because only an explicit user start carries the intent to
+	 * run later; automatic starts (auto-resume, linked dependents) must not.
+	 */
+	queueWhenAtCapacity: z.boolean().optional(),
 });
 export type RuntimeTaskSessionStartRequest = z.infer<typeof runtimeTaskSessionStartRequestSchema>;
+
+/**
+ * Occupancy of the global task-session limit at the moment a start was refused.
+ * `running` is the task ids that already occupy a slot (running or just
+ * starting), so a caller can explain exactly what is holding the cap.
+ */
+export const runtimeTaskSessionCapacitySchema = z.object({
+	running: z.array(z.string()),
+	limit: z.number().int().positive(),
+});
+export type RuntimeTaskSessionCapacity = z.infer<typeof runtimeTaskSessionCapacitySchema>;
 
 export const runtimeTaskSessionStartResponseSchema = z.object({
 	ok: z.boolean(),
 	summary: runtimeTaskSessionSummarySchema.nullable(),
 	error: z.string().optional(),
+	/**
+	 * Present only when the start was refused because
+	 * `maxConcurrentTaskSessions` is already fully occupied. Always paired with
+	 * `ok: false`, never a partial start.
+	 */
+	capacity: runtimeTaskSessionCapacitySchema.nullable().optional(),
+	/** True when the task was queued instead of started (see `queueWhenAtCapacity`). */
+	queued: z.boolean().optional(),
 });
 export type RuntimeTaskSessionStartResponse = z.infer<typeof runtimeTaskSessionStartResponseSchema>;
+
+/**
+ * "Start all": the server starts what fits under the global session cap and
+ * queues the rest, so the decision (and the queue write) stays in one place.
+ */
+export const runtimeTaskSessionStartManyRequestSchema = z.object({
+	taskIds: z.array(z.string()),
+});
+export type RuntimeTaskSessionStartManyRequest = z.infer<typeof runtimeTaskSessionStartManyRequestSchema>;
+
+export const runtimeTaskSessionStartManyResponseSchema = z.object({
+	started: z.array(
+		z.object({
+			taskId: z.string(),
+			/** Worktree preparation warning, e.g. a dependency-mirror fallback. */
+			warning: z.string().optional(),
+		}),
+	),
+	/** Task ids queued because the cap was full; they start when a slot frees. */
+	queued: z.array(z.string()),
+	/** Cards that could not be started or queued (bad worktree, missing agent). */
+	failed: z.array(z.object({ taskId: z.string(), error: z.string() })),
+	capacity: runtimeTaskSessionCapacitySchema.nullable().optional(),
+});
+export type RuntimeTaskSessionStartManyResponse = z.infer<typeof runtimeTaskSessionStartManyResponseSchema>;
+
+/** Explicitly drop a task from the "start when a slot frees" queue. */
+export const runtimeQueuedTaskStartCancelRequestSchema = z.object({
+	taskId: z.string(),
+});
+export type RuntimeQueuedTaskStartCancelRequest = z.infer<typeof runtimeQueuedTaskStartCancelRequestSchema>;
+
+export const runtimeQueuedTaskStartCancelResponseSchema = z.object({
+	ok: z.boolean(),
+	/** Remaining queue, oldest first, so the caller can update its badges. */
+	queuedTaskStarts: z.array(z.string()),
+});
+export type RuntimeQueuedTaskStartCancelResponse = z.infer<typeof runtimeQueuedTaskStartCancelResponseSchema>;
 
 export const runtimeTaskSessionStopRequestSchema = z.object({
 	taskId: z.string(),

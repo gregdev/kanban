@@ -7,8 +7,14 @@ import { dirname, resolve } from "node:path";
 import { getRuntimeAgentCatalogEntry, isRuntimeAgentLaunchSupported } from "../core/agent-catalog";
 import {
 	DEFAULT_AGENT_COMMAND_TIMEOUT_SEC,
+	DEFAULT_MAX_CONCURRENT_TASK_SESSIONS,
+	DEFAULT_QUEUED_TASK_START_MAX_AGE_HOURS,
 	MAX_AGENT_COMMAND_TIMEOUT_SEC,
+	MAX_MAX_CONCURRENT_TASK_SESSIONS,
+	MAX_QUEUED_TASK_START_MAX_AGE_HOURS,
 	MIN_AGENT_COMMAND_TIMEOUT_SEC,
+	MIN_MAX_CONCURRENT_TASK_SESSIONS,
+	MIN_QUEUED_TASK_START_MAX_AGE_HOURS,
 	type RuntimeAgentId,
 	type RuntimeProjectShortcut,
 } from "../core/api-contract";
@@ -71,6 +77,21 @@ interface RuntimeGlobalConfigFileShape {
 	 */
 	dependencyHandoffContextEnabled?: boolean;
 	/**
+	 * Global off switch for linked-task auto-start. Defaults to on; when off, an
+	 * unblocked backlog dependent stays in backlog instead of being started.
+	 */
+	linkedTaskAutostartEnabled?: boolean;
+	/**
+	 * Global cap on simultaneously running agent sessions, counted across every
+	 * workspace. `0` (the default) means unlimited.
+	 */
+	maxConcurrentTaskSessions?: number;
+	/**
+	 * How long a queued "start when a slot frees" entry stays valid. The queue is
+	 * user intent for *now*, so a stale entry must not spawn an agent later.
+	 */
+	queuedTaskStartMaxAgeHours?: number;
+	/**
 	 * SDK-side context compaction for native Cline sessions. Only overrides are
 	 * persisted; absence means the defaults (enabled, `agentic`).
 	 */
@@ -115,6 +136,15 @@ export interface RuntimeConfigState {
 	autoResumeInterruptedTasks: boolean;
 	/** Gates the harness handoff note for auto-started linked dependents. */
 	dependencyHandoffContextEnabled: boolean;
+	/** Global off switch for starting linked backlog dependents automatically. */
+	linkedTaskAutostartEnabled: boolean;
+	/**
+	 * Global cap on simultaneously running agent sessions across every
+	 * workspace; `0` means unlimited.
+	 */
+	maxConcurrentTaskSessions: number;
+	/** Max age (hours) of a queued backlog start before it is dropped. */
+	queuedTaskStartMaxAgeHours: number;
 	/** SDK-side context compaction for native Cline task sessions. */
 	clineContextCompaction: RuntimeClineContextCompactionConfig;
 	/**
@@ -162,6 +192,15 @@ export interface RuntimeConfigUpdateInput {
 	agentPathPrepend?: string[];
 	autoResumeInterruptedTasks?: boolean;
 	dependencyHandoffContextEnabled?: boolean;
+	/** Global off switch for starting linked backlog dependents automatically. */
+	linkedTaskAutostartEnabled?: boolean;
+	/**
+	 * Global cap on simultaneously running agent sessions across every
+	 * workspace; `0` means unlimited.
+	 */
+	maxConcurrentTaskSessions?: number;
+	/** Max age (hours) of a queued backlog start before it is dropped. */
+	queuedTaskStartMaxAgeHours?: number;
 	/** Partial patch merged onto the current compaction settings. */
 	clineContextCompaction?: RuntimeClineContextCompactionConfigPatch;
 }
@@ -172,6 +211,7 @@ const DEFAULT_AGENT_AUTONOMOUS_MODE_ENABLED = true;
 const DEFAULT_READY_FOR_REVIEW_NOTIFICATIONS_ENABLED = true;
 const DEFAULT_AUTO_RESUME_INTERRUPTED_TASKS = false;
 const DEFAULT_DEPENDENCY_HANDOFF_CONTEXT_ENABLED = true;
+const DEFAULT_LINKED_TASK_AUTOSTART_ENABLED = true;
 const DEFAULT_COMMIT_PROMPT_TEMPLATE = `You are in a worktree on a detached HEAD. When you are finished with the task, commit the working changes onto {{base_ref}}.
 
 - Do not run destructive commands: git reset --hard, git clean -fdx, git worktree remove, rm/mv on repository paths.
@@ -304,6 +344,26 @@ function normalizeAgentCommandTimeoutSec(value: unknown): number {
 	return Math.min(MAX_AGENT_COMMAND_TIMEOUT_SEC, Math.max(MIN_AGENT_COMMAND_TIMEOUT_SEC, rounded));
 }
 
+/**
+ * Clamps the global session cap to the supported range. `0` is meaningful
+ * (unlimited), so only a value that is not a number at all falls back to it.
+ */
+function normalizeMaxConcurrentTaskSessions(value: unknown): number {
+	if (typeof value !== "number" || !Number.isFinite(value)) {
+		return DEFAULT_MAX_CONCURRENT_TASK_SESSIONS;
+	}
+	const rounded = Math.round(value);
+	return Math.min(MAX_MAX_CONCURRENT_TASK_SESSIONS, Math.max(MIN_MAX_CONCURRENT_TASK_SESSIONS, rounded));
+}
+
+function normalizeQueuedTaskStartMaxAgeHours(value: unknown): number {
+	if (typeof value !== "number" || !Number.isFinite(value)) {
+		return DEFAULT_QUEUED_TASK_START_MAX_AGE_HOURS;
+	}
+	const rounded = Math.round(value);
+	return Math.min(MAX_QUEUED_TASK_START_MAX_AGE_HOURS, Math.max(MIN_QUEUED_TASK_START_MAX_AGE_HOURS, rounded));
+}
+
 function normalizeShortcutLabel(value: unknown): string | null {
 	if (typeof value !== "string") {
 		return null;
@@ -413,6 +473,12 @@ function toRuntimeConfigState({
 			globalConfig?.dependencyHandoffContextEnabled,
 			DEFAULT_DEPENDENCY_HANDOFF_CONTEXT_ENABLED,
 		),
+		linkedTaskAutostartEnabled: normalizeBoolean(
+			globalConfig?.linkedTaskAutostartEnabled,
+			DEFAULT_LINKED_TASK_AUTOSTART_ENABLED,
+		),
+		maxConcurrentTaskSessions: normalizeMaxConcurrentTaskSessions(globalConfig?.maxConcurrentTaskSessions),
+		queuedTaskStartMaxAgeHours: normalizeQueuedTaskStartMaxAgeHours(globalConfig?.queuedTaskStartMaxAgeHours),
 		clineContextCompaction: normalizeRuntimeClineContextCompactionConfig(globalConfig?.clineContextCompaction),
 		// `null` keeps "this project has not stored task defaults yet" visible to
 		// the client, which is what drives the one-time localStorage migration.
@@ -445,6 +511,9 @@ async function writeRuntimeGlobalConfigFile(
 		agentPathPrepend?: string[];
 		autoResumeInterruptedTasks?: boolean;
 		dependencyHandoffContextEnabled?: boolean;
+		linkedTaskAutostartEnabled?: boolean;
+		maxConcurrentTaskSessions?: number;
+		queuedTaskStartMaxAgeHours?: number;
 		clineContextCompaction?: RuntimeClineContextCompactionConfig;
 	},
 ): Promise<void> {
@@ -481,6 +550,24 @@ async function writeRuntimeGlobalConfigFile(
 		config.dependencyHandoffContextEnabled === undefined
 			? normalizeBoolean(existing?.dependencyHandoffContextEnabled, DEFAULT_DEPENDENCY_HANDOFF_CONTEXT_ENABLED)
 			: normalizeBoolean(config.dependencyHandoffContextEnabled, DEFAULT_DEPENDENCY_HANDOFF_CONTEXT_ENABLED);
+	const linkedTaskAutostartEnabled =
+		config.linkedTaskAutostartEnabled === undefined
+			? normalizeBoolean(existing?.linkedTaskAutostartEnabled, DEFAULT_LINKED_TASK_AUTOSTART_ENABLED)
+			: normalizeBoolean(config.linkedTaskAutostartEnabled, DEFAULT_LINKED_TASK_AUTOSTART_ENABLED);
+	const existingMaxConcurrentTaskSessions = hasOwnKey(existing, "maxConcurrentTaskSessions")
+		? normalizeMaxConcurrentTaskSessions(existing?.maxConcurrentTaskSessions)
+		: DEFAULT_MAX_CONCURRENT_TASK_SESSIONS;
+	const maxConcurrentTaskSessions =
+		config.maxConcurrentTaskSessions === undefined
+			? existingMaxConcurrentTaskSessions
+			: normalizeMaxConcurrentTaskSessions(config.maxConcurrentTaskSessions);
+	const existingQueuedTaskStartMaxAgeHours = hasOwnKey(existing, "queuedTaskStartMaxAgeHours")
+		? normalizeQueuedTaskStartMaxAgeHours(existing?.queuedTaskStartMaxAgeHours)
+		: DEFAULT_QUEUED_TASK_START_MAX_AGE_HOURS;
+	const queuedTaskStartMaxAgeHours =
+		config.queuedTaskStartMaxAgeHours === undefined
+			? existingQueuedTaskStartMaxAgeHours
+			: normalizeQueuedTaskStartMaxAgeHours(config.queuedTaskStartMaxAgeHours);
 	const commitPromptTemplate =
 		config.commitPromptTemplate === undefined
 			? DEFAULT_COMMIT_PROMPT_TEMPLATE
@@ -538,6 +625,20 @@ async function writeRuntimeGlobalConfigFile(
 		dependencyHandoffContextEnabled !== DEFAULT_DEPENDENCY_HANDOFF_CONTEXT_ENABLED
 	) {
 		payload.dependencyHandoffContextEnabled = dependencyHandoffContextEnabled;
+	}
+	if (
+		hasOwnKey(existing, "linkedTaskAutostartEnabled") ||
+		linkedTaskAutostartEnabled !== DEFAULT_LINKED_TASK_AUTOSTART_ENABLED
+	) {
+		payload.linkedTaskAutostartEnabled = linkedTaskAutostartEnabled;
+	}
+	// Only persist a non-default cap so "unlimited" stays represented by the
+	// key's absence.
+	if (maxConcurrentTaskSessions !== DEFAULT_MAX_CONCURRENT_TASK_SESSIONS) {
+		payload.maxConcurrentTaskSessions = maxConcurrentTaskSessions;
+	}
+	if (queuedTaskStartMaxAgeHours !== DEFAULT_QUEUED_TASK_START_MAX_AGE_HOURS) {
+		payload.queuedTaskStartMaxAgeHours = queuedTaskStartMaxAgeHours;
 	}
 	if (hasOwnKey(existing, "commitPromptTemplate") || commitPromptTemplate !== DEFAULT_COMMIT_PROMPT_TEMPLATE) {
 		payload.commitPromptTemplate = commitPromptTemplate;
@@ -688,6 +789,9 @@ function createRuntimeConfigStateFromValues(input: {
 	agentPathPrepend?: string[];
 	autoResumeInterruptedTasks?: boolean;
 	dependencyHandoffContextEnabled?: boolean;
+	linkedTaskAutostartEnabled?: boolean;
+	maxConcurrentTaskSessions?: number;
+	queuedTaskStartMaxAgeHours?: number;
 	clineContextCompaction?: RuntimeClineContextCompactionConfig;
 	taskDefaults?: RuntimeTaskDefaults | null;
 	worktreeSetup?: RuntimeWorktreeSetup | null;
@@ -722,6 +826,12 @@ function createRuntimeConfigStateFromValues(input: {
 			input.dependencyHandoffContextEnabled,
 			DEFAULT_DEPENDENCY_HANDOFF_CONTEXT_ENABLED,
 		),
+		linkedTaskAutostartEnabled: normalizeBoolean(
+			input.linkedTaskAutostartEnabled,
+			DEFAULT_LINKED_TASK_AUTOSTART_ENABLED,
+		),
+		maxConcurrentTaskSessions: normalizeMaxConcurrentTaskSessions(input.maxConcurrentTaskSessions),
+		queuedTaskStartMaxAgeHours: normalizeQueuedTaskStartMaxAgeHours(input.queuedTaskStartMaxAgeHours),
 		clineContextCompaction: normalizeRuntimeClineContextCompactionConfig(input.clineContextCompaction),
 		taskDefaults: input.taskDefaults ? normalizeRuntimeTaskDefaults(input.taskDefaults) : null,
 		worktreeSetup: normalizeRuntimeWorktreeSetup(input.worktreeSetup),
@@ -749,6 +859,9 @@ export function toGlobalRuntimeConfigState(current: RuntimeConfigState): Runtime
 		agentPathPrepend: current.agentPathPrepend,
 		autoResumeInterruptedTasks: current.autoResumeInterruptedTasks,
 		dependencyHandoffContextEnabled: current.dependencyHandoffContextEnabled,
+		linkedTaskAutostartEnabled: current.linkedTaskAutostartEnabled,
+		maxConcurrentTaskSessions: current.maxConcurrentTaskSessions,
+		queuedTaskStartMaxAgeHours: current.queuedTaskStartMaxAgeHours,
 		clineContextCompaction: current.clineContextCompaction,
 	});
 }
@@ -790,6 +903,9 @@ export async function saveRuntimeConfig(
 		agentPathPrepend?: string[];
 		autoResumeInterruptedTasks: boolean;
 		dependencyHandoffContextEnabled?: boolean;
+		linkedTaskAutostartEnabled?: boolean;
+		maxConcurrentTaskSessions?: number;
+		queuedTaskStartMaxAgeHours?: number;
 		clineContextCompaction?: RuntimeClineContextCompactionConfig;
 		/** `undefined` leaves whatever the project config already stores. */
 		taskDefaults?: RuntimeTaskDefaults | null;
@@ -813,6 +929,9 @@ export async function saveRuntimeConfig(
 			agentPathPrepend: config.agentPathPrepend,
 			autoResumeInterruptedTasks: config.autoResumeInterruptedTasks,
 			dependencyHandoffContextEnabled: config.dependencyHandoffContextEnabled,
+			linkedTaskAutostartEnabled: config.linkedTaskAutostartEnabled,
+			maxConcurrentTaskSessions: config.maxConcurrentTaskSessions,
+			queuedTaskStartMaxAgeHours: config.queuedTaskStartMaxAgeHours,
 			clineContextCompaction: config.clineContextCompaction,
 		});
 		await writeRuntimeProjectConfigFile(projectConfigPath, {
@@ -836,6 +955,9 @@ export async function saveRuntimeConfig(
 			agentPathPrepend: config.agentPathPrepend,
 			autoResumeInterruptedTasks: config.autoResumeInterruptedTasks,
 			dependencyHandoffContextEnabled: config.dependencyHandoffContextEnabled,
+			linkedTaskAutostartEnabled: config.linkedTaskAutostartEnabled,
+			maxConcurrentTaskSessions: config.maxConcurrentTaskSessions,
+			queuedTaskStartMaxAgeHours: config.queuedTaskStartMaxAgeHours,
 			taskDefaults: config.taskDefaults ?? null,
 			worktreeSetup: config.worktreeSetup ?? null,
 			webhooks: config.webhooks,
@@ -885,6 +1007,15 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			autoResumeInterruptedTasks: updates.autoResumeInterruptedTasks ?? current.autoResumeInterruptedTasks,
 			dependencyHandoffContextEnabled:
 				updates.dependencyHandoffContextEnabled ?? current.dependencyHandoffContextEnabled,
+			linkedTaskAutostartEnabled: updates.linkedTaskAutostartEnabled ?? current.linkedTaskAutostartEnabled,
+			maxConcurrentTaskSessions:
+				updates.maxConcurrentTaskSessions === undefined
+					? current.maxConcurrentTaskSessions
+					: normalizeMaxConcurrentTaskSessions(updates.maxConcurrentTaskSessions),
+			queuedTaskStartMaxAgeHours:
+				updates.queuedTaskStartMaxAgeHours === undefined
+					? current.queuedTaskStartMaxAgeHours
+					: normalizeQueuedTaskStartMaxAgeHours(updates.queuedTaskStartMaxAgeHours),
 			clineContextCompaction:
 				updates.clineContextCompaction === undefined
 					? current.clineContextCompaction
@@ -926,6 +1057,9 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			!areAgentPathPrependValuesEqual(nextConfig.agentPathPrepend, current.agentPathPrepend) ||
 			nextConfig.autoResumeInterruptedTasks !== current.autoResumeInterruptedTasks ||
 			nextConfig.dependencyHandoffContextEnabled !== current.dependencyHandoffContextEnabled ||
+			nextConfig.linkedTaskAutostartEnabled !== current.linkedTaskAutostartEnabled ||
+			nextConfig.maxConcurrentTaskSessions !== current.maxConcurrentTaskSessions ||
+			nextConfig.queuedTaskStartMaxAgeHours !== current.queuedTaskStartMaxAgeHours ||
 			!areRuntimeClineContextCompactionConfigsEqual(
 				nextConfig.clineContextCompaction,
 				current.clineContextCompaction,
@@ -951,6 +1085,9 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			agentPathPrepend: nextConfig.agentPathPrepend,
 			autoResumeInterruptedTasks: nextConfig.autoResumeInterruptedTasks,
 			dependencyHandoffContextEnabled: nextConfig.dependencyHandoffContextEnabled,
+			linkedTaskAutostartEnabled: nextConfig.linkedTaskAutostartEnabled,
+			maxConcurrentTaskSessions: nextConfig.maxConcurrentTaskSessions,
+			queuedTaskStartMaxAgeHours: nextConfig.queuedTaskStartMaxAgeHours,
 			clineContextCompaction: nextConfig.clineContextCompaction,
 		});
 		await writeRuntimeProjectConfigFile(projectConfigPath, {
@@ -974,6 +1111,9 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			agentPathPrepend: nextConfig.agentPathPrepend,
 			autoResumeInterruptedTasks: nextConfig.autoResumeInterruptedTasks,
 			dependencyHandoffContextEnabled: nextConfig.dependencyHandoffContextEnabled,
+			linkedTaskAutostartEnabled: nextConfig.linkedTaskAutostartEnabled,
+			maxConcurrentTaskSessions: nextConfig.maxConcurrentTaskSessions,
+			queuedTaskStartMaxAgeHours: nextConfig.queuedTaskStartMaxAgeHours,
 			clineContextCompaction: nextConfig.clineContextCompaction,
 			taskDefaults: nextConfig.taskDefaults,
 			worktreeSetup: nextConfig.worktreeSetup,
@@ -1019,6 +1159,15 @@ export async function updateGlobalRuntimeConfig(
 				autoResumeInterruptedTasks: updates.autoResumeInterruptedTasks ?? current.autoResumeInterruptedTasks,
 				dependencyHandoffContextEnabled:
 					updates.dependencyHandoffContextEnabled ?? current.dependencyHandoffContextEnabled,
+				linkedTaskAutostartEnabled: updates.linkedTaskAutostartEnabled ?? current.linkedTaskAutostartEnabled,
+				maxConcurrentTaskSessions:
+					updates.maxConcurrentTaskSessions === undefined
+						? current.maxConcurrentTaskSessions
+						: normalizeMaxConcurrentTaskSessions(updates.maxConcurrentTaskSessions),
+				queuedTaskStartMaxAgeHours:
+					updates.queuedTaskStartMaxAgeHours === undefined
+						? current.queuedTaskStartMaxAgeHours
+						: normalizeQueuedTaskStartMaxAgeHours(updates.queuedTaskStartMaxAgeHours),
 				clineContextCompaction:
 					updates.clineContextCompaction === undefined
 						? current.clineContextCompaction
@@ -1040,6 +1189,9 @@ export async function updateGlobalRuntimeConfig(
 				!areAgentPathPrependValuesEqual(nextConfig.agentPathPrepend, current.agentPathPrepend) ||
 				nextConfig.autoResumeInterruptedTasks !== current.autoResumeInterruptedTasks ||
 				nextConfig.dependencyHandoffContextEnabled !== current.dependencyHandoffContextEnabled ||
+				nextConfig.linkedTaskAutostartEnabled !== current.linkedTaskAutostartEnabled ||
+				nextConfig.maxConcurrentTaskSessions !== current.maxConcurrentTaskSessions ||
+				nextConfig.queuedTaskStartMaxAgeHours !== current.queuedTaskStartMaxAgeHours ||
 				!areRuntimeClineContextCompactionConfigsEqual(
 					nextConfig.clineContextCompaction,
 					current.clineContextCompaction,
@@ -1061,6 +1213,9 @@ export async function updateGlobalRuntimeConfig(
 				agentPathPrepend: nextConfig.agentPathPrepend,
 				autoResumeInterruptedTasks: nextConfig.autoResumeInterruptedTasks,
 				dependencyHandoffContextEnabled: nextConfig.dependencyHandoffContextEnabled,
+				linkedTaskAutostartEnabled: nextConfig.linkedTaskAutostartEnabled,
+				maxConcurrentTaskSessions: nextConfig.maxConcurrentTaskSessions,
+				queuedTaskStartMaxAgeHours: nextConfig.queuedTaskStartMaxAgeHours,
 				clineContextCompaction: nextConfig.clineContextCompaction,
 			});
 
@@ -1079,6 +1234,9 @@ export async function updateGlobalRuntimeConfig(
 				agentPathPrepend: nextConfig.agentPathPrepend,
 				autoResumeInterruptedTasks: nextConfig.autoResumeInterruptedTasks,
 				dependencyHandoffContextEnabled: nextConfig.dependencyHandoffContextEnabled,
+				linkedTaskAutostartEnabled: nextConfig.linkedTaskAutostartEnabled,
+				maxConcurrentTaskSessions: nextConfig.maxConcurrentTaskSessions,
+				queuedTaskStartMaxAgeHours: nextConfig.queuedTaskStartMaxAgeHours,
 				clineContextCompaction: nextConfig.clineContextCompaction,
 				// Global saves never carry project-scoped settings; keep whatever the
 				// caller's state already had (normally null / empty).

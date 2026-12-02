@@ -11,6 +11,7 @@ import { estimateTaskSessionGeometry } from "@/runtime/task-session-geometry";
 import { getRuntimeTrpcClient } from "@/runtime/trpc-client";
 import type {
 	RuntimeTaskChatMessage,
+	RuntimeTaskSessionCapacity,
 	RuntimeTaskSessionMode,
 	RuntimeTaskSessionSummary,
 	RuntimeTaskWorkspaceInfoResponse,
@@ -42,16 +43,39 @@ interface SendTaskSessionInputResult {
 interface StartTaskSessionResult {
 	ok: boolean;
 	message?: string;
+	/**
+	 * Present when the runtime refused the start because the global session cap
+	 * is full. Lets a batch caller tell "too many agents are already running"
+	 * (the card can be started later) from "this task's start failed".
+	 */
+	capacity?: RuntimeTaskSessionCapacity | null;
+	/** True when the runtime queued the task instead of starting it. */
+	queued?: boolean;
 }
 
 interface StartTaskSessionOptions {
 	resumeFromTrash?: boolean;
 }
 
+export interface StartTaskSessionsResult {
+	started: Array<{ taskId: string; warning?: string }>;
+	/** Task ids the server queued because the cap was full. */
+	queued: string[];
+	failed: Array<{ taskId: string; error: string }>;
+	capacity?: RuntimeTaskSessionCapacity | null;
+}
+
 export interface UseTaskSessionsResult {
 	upsertSession: (summary: RuntimeTaskSessionSummary) => void;
 	ensureTaskWorkspace: (task: BoardCard) => Promise<EnsureTaskWorkspaceResult>;
 	startTaskSession: (task: BoardCard, options?: StartTaskSessionOptions) => Promise<StartTaskSessionResult>;
+	/**
+	 * "Start all": the runtime starts what the global session cap allows and
+	 * queues the rest, so the client never has to guess the budget.
+	 */
+	startTaskSessions: (taskIds: string[]) => Promise<StartTaskSessionsResult>;
+	/** Drops a task from the "start when a slot frees" queue. */
+	cancelQueuedTaskStart: (taskId: string) => Promise<string[]>;
 	stopTaskSession: (taskId: string) => Promise<void>;
 	sendTaskSessionInput: (
 		taskId: string,
@@ -168,11 +192,16 @@ export function useTaskSessions({ currentProjectId, setSessions }: UseTaskSessio
 					rows: geometry.rows,
 					agentId: task.agentId,
 					clineSettings: task.clineSettings,
+					// A start the user asked for explicitly may wait for a slot instead of
+					// failing; automatic starts never pass this.
+					queueWhenAtCapacity: true,
 				});
 				if (!payload.ok || !payload.summary) {
 					return {
 						ok: false,
 						message: payload.error ?? "Task session start failed.",
+						capacity: payload.capacity ?? null,
+						queued: payload.queued === true,
 					};
 				}
 				upsertSession(payload.summary);
@@ -186,6 +215,58 @@ export function useTaskSessions({ currentProjectId, setSessions }: UseTaskSessio
 			}
 		},
 		[currentProjectId, upsertSession],
+	);
+
+	/**
+	 * "Start all": one server request. The runtime starts what the global session
+	 * cap allows, queues the rest, and reports both lists - the client never has to
+	 * guess a budget or fan out one start per card.
+	 */
+	const startTaskSessions = useCallback(
+		async (taskIds: string[]): Promise<StartTaskSessionsResult> => {
+			const requestedTaskIds = [...new Set(taskIds.map((taskId) => taskId.trim()).filter(Boolean))];
+			if (!currentProjectId || requestedTaskIds.length === 0) {
+				return { started: [], queued: [], failed: [] };
+			}
+			try {
+				const trpcClient = getRuntimeTrpcClient(currentProjectId);
+				const payload = await trpcClient.runtime.startTaskSessions.mutate({
+					taskIds: requestedTaskIds,
+				});
+				return {
+					started: payload.started,
+					queued: payload.queued,
+					failed: payload.failed,
+					capacity: payload.capacity ?? null,
+				};
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				return {
+					started: [],
+					queued: [],
+					failed: requestedTaskIds.map((taskId) => ({ taskId, error: message })),
+				};
+			}
+		},
+		[currentProjectId],
+	);
+
+	const cancelQueuedTaskStart = useCallback(
+		async (taskId: string): Promise<string[]> => {
+			if (!currentProjectId) {
+				return [];
+			}
+			try {
+				const trpcClient = getRuntimeTrpcClient(currentProjectId);
+				const payload = await trpcClient.runtime.cancelQueuedTaskStart.mutate({ taskId });
+				return payload.queuedTaskStarts;
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				notifyError(`Could not cancel the queued start. ${message}`);
+				return [];
+			}
+		},
+		[currentProjectId],
 	);
 
 	const stopTaskSession = useCallback(
@@ -289,6 +370,8 @@ export function useTaskSessions({ currentProjectId, setSessions }: UseTaskSessio
 		upsertSession,
 		ensureTaskWorkspace,
 		startTaskSession,
+		startTaskSessions,
+		cancelQueuedTaskStart,
 		stopTaskSession,
 		sendTaskSessionInput,
 		sendTaskChatMessage,

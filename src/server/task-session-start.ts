@@ -3,10 +3,19 @@
 // Both the browser-facing runtime API and optional startup auto-resume need the
 // same agent resolution, worktree, Cline provider, and checkpoint behavior. Keep
 // it here so the two call sites cannot drift apart.
+//
+// This module is also the ONE place the global session cap is enforced: the UI
+// start action, CLI `task start`, linked-task auto-start, and startup
+// auto-resume all funnel through `startWorkspaceTaskSession`, so a new start
+// path that skips this function would silently bypass the limit.
 import { createClineProviderService } from "../cline-sdk/cline-provider-service";
 import type { ClineTaskSessionService } from "../cline-sdk/cline-task-session-service";
 import type { RuntimeConfigState } from "../config/runtime-config";
-import type { RuntimeTaskSessionStartRequest, RuntimeTaskSessionStartResponse } from "../core/api-contract";
+import type {
+	RuntimeTaskSessionCapacity,
+	RuntimeTaskSessionStartRequest,
+	RuntimeTaskSessionStartResponse,
+} from "../core/api-contract";
 import { isHomeAgentSessionId } from "../core/home-agent-session";
 import { resolveTaskTitle } from "../core/task-title.js";
 import { resolveAgentCommand } from "../terminal/agent-registry";
@@ -14,11 +23,45 @@ import type { TerminalSessionManager } from "../terminal/session-manager";
 import type { RuntimeTrpcWorkspaceScope } from "../trpc/app-router";
 import { resolveTaskCwd } from "../workspace/task-worktree";
 import { captureTaskTurnCheckpoint } from "../workspace/turn-checkpoints";
+import { describeTaskSessionCapacityLimit, evaluateTaskSessionCapacity } from "./task-session-capacity";
+
+/**
+ * Starts this runtime process has already committed to. Registered
+ * synchronously, in the same tick as the capacity evaluation, so two
+ * simultaneous starts cannot both claim the last free slot.
+ *
+ * This is deliberately separate from the linked-task auto-start in-flight set:
+ * that one dedupes "the same dependent twice" per workspace, while this one
+ * counts every workspace's in-progress start toward the global cap.
+ */
+const startingTaskSessionKeys = new Set<string>();
+
+function createStartingTaskSessionKey(workspaceId: string, taskId: string): string {
+	return `${workspaceId}\u0000${taskId}`;
+}
+
+function listStartingTaskSessionIds(): string[] {
+	const taskIds: string[] = [];
+	for (const key of startingTaskSessionKeys) {
+		const separatorIndex = key.indexOf("\u0000");
+		if (separatorIndex >= 0) {
+			taskIds.push(key.slice(separatorIndex + 1));
+		}
+	}
+	return taskIds;
+}
 
 export interface StartWorkspaceTaskSessionDependencies {
 	getScopedTerminalManager: (scope: RuntimeTrpcWorkspaceScope) => Promise<TerminalSessionManager>;
 	getScopedClineTaskSessionService: (scope: RuntimeTrpcWorkspaceScope) => Promise<ClineTaskSessionService>;
 	loadScopedRuntimeConfig: (scope: RuntimeTrpcWorkspaceScope) => Promise<RuntimeConfigState>;
+	/**
+	 * Task ids that already own a running agent session in *any* workspace.
+	 * The cap protects one shared machine, so the count must never be
+	 * workspace-local. Read synchronously so the capacity decision and the
+	 * in-flight reservation below happen in a single atomic tick.
+	 */
+	listRunningTaskSessionIds?: () => readonly string[];
 	broadcastTaskChatCleared?: (workspaceId: string, taskId: string) => void;
 	clineProviderService?: ReturnType<typeof createClineProviderService>;
 }
@@ -59,68 +102,43 @@ export async function startWorkspaceTaskSession(
 	body: RuntimeTaskSessionStartRequest,
 ): Promise<RuntimeTaskSessionStartResponse> {
 	try {
-		if (body.resumeFromTrash) {
-			deps.broadcastTaskChatCleared?.(workspaceScope.workspaceId, body.taskId);
-		}
 		const requestedClineTaskMode = body.mode ?? "act";
 		const scopedRuntimeConfig = await deps.loadScopedRuntimeConfig(workspaceScope);
-		const taskCwd = isHomeAgentSessionId(body.taskId)
-			? workspaceScope.workspacePath
-			: await resolveExistingTaskCwdOrEnsure({
-					cwd: workspaceScope.workspacePath,
-					taskId: body.taskId,
-					baseRef: body.baseRef,
-					worktreeSetup: scopedRuntimeConfig.worktreeSetup,
-				});
-		const shouldCaptureTurnCheckpoint = !body.resumeFromTrash && !isHomeAgentSessionId(body.taskId);
 
-		// Per-task config source-of-truth precedence:
-		//
-		// agentId resolution (which agent runtime to use):
-		//   1. previousTerminalAgentId — persisted in the terminal session summary from
-		//      the last run; ensures trash-restore resumes with the same agent runtime.
-		//   2. body.agentId — the card's current per-task agent override.
-		//   3. scopedRuntimeConfig.selectedAgentId — the workspace-level default.
-		//
-		// clineSettings (which LLM model and reasoning profile the Cline agent uses):
-		//   Always taken from the card's current override object. There is no
-		//   session-level persistence for these;
-		//   if the user changes the model on the card, the next session launch
-		//   (including trash-restore) uses the updated values.
-		const terminalManager = await deps.getScopedTerminalManager(workspaceScope);
-		const previousTerminalAgentId = body.resumeFromTrash
-			? (terminalManager.getSummary(body.taskId)?.agentId ?? null)
-			: null;
-		const effectiveAgentId = previousTerminalAgentId ?? body.agentId ?? scopedRuntimeConfig.selectedAgentId;
-		let useClinePath = effectiveAgentId === "cline";
-		const shouldProbePersistedClineSession =
-			body.resumeFromTrash && !useClinePath && previousTerminalAgentId === null;
-		if (shouldProbePersistedClineSession) {
-			// If the terminal summary already has a concrete non-Cline agentId,
-			// skip Cline persisted-session probing. That probe can cold-start the
-			// Cline session host and adds multi-second latency to Codex restores.
-			const clineSessionService = await deps.getScopedClineTaskSessionService(workspaceScope);
-			const persistedSession = await clineSessionService.rebindPersistedTaskSession(body.taskId).catch(() => null);
-			if (persistedSession) {
-				useClinePath = true;
-			}
-		}
-
-		if (useClinePath) {
-			return await startClineTaskSession(deps, workspaceScope, body, {
-				taskCwd,
-				requestedClineTaskMode,
-				shouldCaptureTurnCheckpoint,
-				agentCommandTimeoutSec: scopedRuntimeConfig.agentCommandTimeoutSec,
-				clineContextCompaction: scopedRuntimeConfig.clineContextCompaction,
-			});
-		}
-
-		return await startTerminalTaskSession(workspaceScope, body, scopedRuntimeConfig, terminalManager, {
-			taskCwd,
-			effectiveAgentId,
-			shouldCaptureTurnCheckpoint,
+		// Global session cap. The requested task is excluded from the count, so
+		// restarting a task that already occupies a slot (resume, retry after
+		// abort, a stale "Start" on a running card) replaces its own slot instead
+		// of competing for a new one.
+		const capacity = evaluateTaskSessionCapacity({
+			runningSessionIds: deps.listRunningTaskSessionIds?.() ?? [],
+			startingSessionIds: listStartingTaskSessionIds(),
+			requestedTaskId: body.taskId,
+			limit: scopedRuntimeConfig.maxConcurrentTaskSessions,
 		});
+		if (!capacity.allowed) {
+			const details: RuntimeTaskSessionCapacity = {
+				running: capacity.runningTaskIds,
+				limit: capacity.limit,
+			};
+			return {
+				ok: false,
+				summary: null,
+				error: describeTaskSessionCapacityLimit(details),
+				capacity: details,
+			};
+		}
+
+		// Reserve before the first await so a concurrent start sees this slot.
+		const startingKey = createStartingTaskSessionKey(workspaceScope.workspaceId, body.taskId);
+		startingTaskSessionKeys.add(startingKey);
+		try {
+			return await startReservedTaskSession(deps, workspaceScope, body, {
+				scopedRuntimeConfig,
+				requestedClineTaskMode,
+			});
+		} finally {
+			startingTaskSessionKeys.delete(startingKey);
+		}
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		return {
@@ -129,6 +147,77 @@ export async function startWorkspaceTaskSession(
 			error: message,
 		};
 	}
+}
+
+async function startReservedTaskSession(
+	deps: StartWorkspaceTaskSessionDependencies,
+	workspaceScope: RuntimeTrpcWorkspaceScope,
+	body: RuntimeTaskSessionStartRequest,
+	context: {
+		scopedRuntimeConfig: RuntimeConfigState;
+		requestedClineTaskMode: "act" | "plan";
+	},
+): Promise<RuntimeTaskSessionStartResponse> {
+	if (body.resumeFromTrash) {
+		deps.broadcastTaskChatCleared?.(workspaceScope.workspaceId, body.taskId);
+	}
+	const { scopedRuntimeConfig, requestedClineTaskMode } = context;
+	const taskCwd = isHomeAgentSessionId(body.taskId)
+		? workspaceScope.workspacePath
+		: await resolveExistingTaskCwdOrEnsure({
+				cwd: workspaceScope.workspacePath,
+				taskId: body.taskId,
+				baseRef: body.baseRef,
+				worktreeSetup: scopedRuntimeConfig.worktreeSetup,
+			});
+	const shouldCaptureTurnCheckpoint = !body.resumeFromTrash && !isHomeAgentSessionId(body.taskId);
+
+	// Per-task config source-of-truth precedence:
+	//
+	// agentId resolution (which agent runtime to use):
+	//   1. previousTerminalAgentId — persisted in the terminal session summary from
+	//      the last run; ensures trash-restore resumes with the same agent runtime.
+	//   2. body.agentId — the card's current per-task agent override.
+	//   3. scopedRuntimeConfig.selectedAgentId — the workspace-level default.
+	//
+	// clineSettings (which LLM model and reasoning profile the Cline agent uses):
+	//   Always taken from the card's current override object. There is no
+	//   session-level persistence for these;
+	//   if the user changes the model on the card, the next session launch
+	//   (including trash-restore) uses the updated values.
+	const terminalManager = await deps.getScopedTerminalManager(workspaceScope);
+	const previousTerminalAgentId = body.resumeFromTrash
+		? (terminalManager.getSummary(body.taskId)?.agentId ?? null)
+		: null;
+	const effectiveAgentId = previousTerminalAgentId ?? body.agentId ?? scopedRuntimeConfig.selectedAgentId;
+	let useClinePath = effectiveAgentId === "cline";
+	const shouldProbePersistedClineSession = body.resumeFromTrash && !useClinePath && previousTerminalAgentId === null;
+	if (shouldProbePersistedClineSession) {
+		// If the terminal summary already has a concrete non-Cline agentId,
+		// skip Cline persisted-session probing. That probe can cold-start the
+		// Cline session host and adds multi-second latency to Codex restores.
+		const clineSessionService = await deps.getScopedClineTaskSessionService(workspaceScope);
+		const persistedSession = await clineSessionService.rebindPersistedTaskSession(body.taskId).catch(() => null);
+		if (persistedSession) {
+			useClinePath = true;
+		}
+	}
+
+	if (useClinePath) {
+		return await startClineTaskSession(deps, workspaceScope, body, {
+			taskCwd,
+			requestedClineTaskMode,
+			shouldCaptureTurnCheckpoint,
+			agentCommandTimeoutSec: scopedRuntimeConfig.agentCommandTimeoutSec,
+			clineContextCompaction: scopedRuntimeConfig.clineContextCompaction,
+		});
+	}
+
+	return await startTerminalTaskSession(workspaceScope, body, scopedRuntimeConfig, terminalManager, {
+		taskCwd,
+		effectiveAgentId,
+		shouldCaptureTurnCheckpoint,
+	});
 }
 
 async function startClineTaskSession(

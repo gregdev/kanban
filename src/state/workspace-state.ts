@@ -19,6 +19,7 @@ import {
 import { createGitProcessEnv } from "../core/git-process-env";
 import { updateTaskDependencies } from "../core/task-board-mutations";
 import { type LockRequest, lockedFileSystem } from "../fs/locked-file-system";
+import { getQueuedTaskStartIdList, readQueuedTaskStarts } from "./workspace-task-start-queue";
 
 const RUNTIME_HOME_PARENT_DIR = ".cline";
 const RUNTIME_HOME_DIR = "kanban";
@@ -210,7 +211,7 @@ function getWorkspaceIndexLockRequest(): LockRequest {
 	};
 }
 
-function getWorkspaceDirectoryLockRequest(workspaceId: string): LockRequest {
+export function getWorkspaceDirectoryLockRequest(workspaceId: string): LockRequest {
 	return {
 		path: getWorkspaceDirectoryPath(workspaceId),
 		type: "directory",
@@ -540,6 +541,7 @@ function toWorkspaceStateResponse(
 	board: RuntimeBoardData,
 	sessions: Record<string, RuntimeTaskSessionSummary>,
 	revision: number,
+	queuedTaskStarts: string[] = [],
 ): RuntimeWorkspaceStateResponse {
 	return {
 		repoPath: context.repoPath,
@@ -548,7 +550,13 @@ function toWorkspaceStateResponse(
 		board,
 		sessions,
 		revision,
+		queuedTaskStarts,
 	};
+}
+
+/** Task ids waiting for a free session slot, oldest first. */
+async function readQueuedTaskStartIds(workspaceId: string): Promise<string[]> {
+	return getQueuedTaskStartIdList(await readQueuedTaskStarts(workspaceId));
 }
 
 export class WorkspaceStateConflictError extends Error {
@@ -701,7 +709,13 @@ export async function loadWorkspaceState(cwd: string): Promise<RuntimeWorkspaceS
 	const board = await readWorkspaceBoard(context.workspaceId);
 	const sessions = await readWorkspaceSessions(context.workspaceId);
 	const meta = await readWorkspaceMeta(context.workspaceId);
-	return toWorkspaceStateResponse(context, board, sessions, meta.revision);
+	return toWorkspaceStateResponse(
+		context,
+		board,
+		sessions,
+		meta.revision,
+		await readQueuedTaskStartIds(context.workspaceId),
+	);
 }
 
 export async function saveWorkspaceState(
@@ -740,7 +754,13 @@ export async function saveWorkspaceState(
 			lock: null,
 		});
 
-		return toWorkspaceStateResponse(context, board, sessions, nextRevision);
+		return toWorkspaceStateResponse(
+			context,
+			board,
+			sessions,
+			nextRevision,
+			await readQueuedTaskStartIds(context.workspaceId),
+		);
 	});
 }
 
@@ -766,7 +786,14 @@ export async function mutateWorkspaceState<T>(
 		const currentBoard = await readWorkspaceBoard(context.workspaceId);
 		const currentSessions = await readWorkspaceSessions(context.workspaceId);
 		const currentMeta = await readWorkspaceMeta(context.workspaceId);
-		const currentState = toWorkspaceStateResponse(context, currentBoard, currentSessions, currentMeta.revision);
+		const currentQueuedTaskStarts = await readQueuedTaskStartIds(context.workspaceId);
+		const currentState = toWorkspaceStateResponse(
+			context,
+			currentBoard,
+			currentSessions,
+			currentMeta.revision,
+			currentQueuedTaskStarts,
+		);
 
 		const mutation = mutate(currentState);
 		if (mutation.save === false) {
@@ -797,7 +824,7 @@ export async function mutateWorkspaceState<T>(
 
 		return {
 			value: mutation.value,
-			state: toWorkspaceStateResponse(context, nextBoard, nextSessions, nextRevision),
+			state: toWorkspaceStateResponse(context, nextBoard, nextSessions, nextRevision, currentQueuedTaskStarts),
 			saved: true,
 		};
 	});

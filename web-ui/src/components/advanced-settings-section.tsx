@@ -4,6 +4,14 @@
 // The dialog owns the draft state; this module only renders the controls and
 // keeps their local affordances (masked values, reordering) together.
 import {
+	DEFAULT_MAX_CONCURRENT_TASK_SESSIONS,
+	DEFAULT_QUEUED_TASK_START_MAX_AGE_HOURS,
+	MAX_MAX_CONCURRENT_TASK_SESSIONS,
+	MAX_QUEUED_TASK_START_MAX_AGE_HOURS,
+	MIN_MAX_CONCURRENT_TASK_SESSIONS,
+	MIN_QUEUED_TASK_START_MAX_AGE_HOURS,
+} from "@runtime-contract";
+import {
 	MAX_CLINE_CONTEXT_COMPACTION_PRESERVE_RECENT_TOKENS,
 	MAX_CLINE_CONTEXT_COMPACTION_RESERVE_TOKENS,
 	MIN_CLINE_CONTEXT_COMPACTION_PRESERVE_RECENT_TOKENS,
@@ -305,17 +313,79 @@ export function AdvancedSettingsSection({
 			</div>
 
 			<div className="rounded-lg border border-border bg-surface-0 px-4 py-3 mb-4">
+				<h6 className="text-[12px] font-semibold uppercase tracking-wider text-text-secondary m-0 mb-1">
+					Concurrent agent sessions
+				</h6>
+				<label
+					htmlFor="runtime-settings-max-concurrent-task-sessions"
+					className="block text-[13px] text-text-primary mb-1"
+				>
+					Max concurrent task sessions
+				</label>
+				<input
+					id="runtime-settings-max-concurrent-task-sessions"
+					type="number"
+					min={MIN_MAX_CONCURRENT_TASK_SESSIONS}
+					max={MAX_MAX_CONCURRENT_TASK_SESSIONS}
+					step={1}
+					value={draft.maxConcurrentTaskSessions}
+					placeholder={String(DEFAULT_MAX_CONCURRENT_TASK_SESSIONS)}
+					onChange={(event) => onChange({ maxConcurrentTaskSessions: event.target.value })}
+					disabled={disabled}
+					className={cn(FIELD_CLASS_NAME, "w-20")}
+				/>
+				<p className={cn(HELP_CLASS_NAME, "mt-1")}>
+					{`0 means unlimited, which is the default. This cap is counted across ALL projects, not per project: it exists to protect the CPU and memory of the machine running Kanban, so two agents in one project and two in another still add up to four. Starting a task that would exceed the cap queues it: it starts automatically as running sessions finish.`}
+				</p>
+				<div className="mt-3">
+					<label
+						htmlFor="runtime-settings-queued-task-start-max-age-hours"
+						className="block text-[13px] text-text-primary mb-1"
+					>
+						Queued start expires after (hours)
+					</label>
+					<input
+						id="runtime-settings-queued-task-start-max-age-hours"
+						type="number"
+						min={MIN_QUEUED_TASK_START_MAX_AGE_HOURS}
+						max={MAX_QUEUED_TASK_START_MAX_AGE_HOURS}
+						step={1}
+						value={draft.queuedTaskStartMaxAgeHours}
+						placeholder={String(DEFAULT_QUEUED_TASK_START_MAX_AGE_HOURS)}
+						onChange={(event) => onChange({ queuedTaskStartMaxAgeHours: event.target.value })}
+						disabled={disabled}
+						className={cn(FIELD_CLASS_NAME, "w-20")}
+					/>
+					<p className={cn(HELP_CLASS_NAME, "mt-1")}>
+						{`Default ${DEFAULT_QUEUED_TASK_START_MAX_AGE_HOURS}h. A queued start is the user asking for the task now, so an entry that could not run within this window is dropped instead of spawning an agent unattended later. A queued card shows a badge on the board and can be removed from the queue from its menu.`}
+					</p>
+				</div>
+			</div>
+
+			<div className="rounded-lg border border-border bg-surface-0 px-4 py-3 mb-4">
 				<SettingsSwitch
-					label="Send handoff context to linked tasks"
-					checked={draft.dependencyHandoffContextEnabled}
-					onCheckedChange={(dependencyHandoffContextEnabled) => onChange({ dependencyHandoffContextEnabled })}
+					label="Start linked tasks automatically"
+					checked={draft.linkedTaskAutostartEnabled}
+					onCheckedChange={(linkedTaskAutostartEnabled) => onChange({ linkedTaskAutostartEnabled })}
 					disabled={disabled}
 				/>
 				<p className="text-text-secondary text-[13px] ml-11 mt-1 mb-0">
-					When a task in Review or Done unblocks a backlog task that depends on it, the auto-started agent gets a
-					short note naming that prerequisite task and the commit it landed on. The note is added to that first
-					prompt only and is never written back to the card.
+					When a task leaves Review for Done, start the backlog tasks that depend on it. Turn this off to keep
+					those dependents in backlog and start them yourself; nothing else about linking changes.
 				</p>
+				<div className="mt-3">
+					<SettingsSwitch
+						label="Send handoff context to linked tasks"
+						checked={draft.dependencyHandoffContextEnabled}
+						onCheckedChange={(dependencyHandoffContextEnabled) => onChange({ dependencyHandoffContextEnabled })}
+						disabled={disabled}
+					/>
+					<p className="text-text-secondary text-[13px] ml-11 mt-1 mb-0">
+						When a task in Review or Done unblocks a backlog task that depends on it, the auto-started agent gets
+						a short note naming that prerequisite task and the commit it landed on. The note is added to that
+						first prompt only and is never written back to the card.
+					</p>
+				</div>
 			</div>
 
 			{showCompactionTuning ? (

@@ -4,6 +4,15 @@
 // stay editable, token budgets stay strings so an empty field can mean "no
 // override"). Everything that converts a draft into persisted values lives
 // here so it can be unit tested without mounting the dialog.
+import {
+	DEFAULT_MAX_CONCURRENT_TASK_SESSIONS,
+	DEFAULT_QUEUED_TASK_START_MAX_AGE_HOURS,
+	MAX_MAX_CONCURRENT_TASK_SESSIONS,
+	MAX_QUEUED_TASK_START_MAX_AGE_HOURS,
+	MIN_MAX_CONCURRENT_TASK_SESSIONS,
+	MIN_QUEUED_TASK_START_MAX_AGE_HOURS,
+} from "@runtime-contract";
+
 import type { RuntimeConfigResponse } from "@/runtime/types";
 
 export interface AgentEnvDraftRow {
@@ -15,6 +24,14 @@ export interface AdvancedSettingsDraft {
 	agentPathPrepend: string[];
 	agentEnv: AgentEnvDraftRow[];
 	dependencyHandoffContextEnabled: boolean;
+	linkedTaskAutostartEnabled: boolean;
+	/**
+	 * Global cap on running agent sessions, as draft text. Empty means "no
+	 * value typed yet", which saves as the default (`0`, unlimited).
+	 */
+	maxConcurrentTaskSessions: string;
+	/** Max age (hours) of a queued backlog start before it is dropped. */
+	queuedTaskStartMaxAgeHours: string;
 	/** Empty string means "keep the SDK default" and persists as `null`. */
 	compactionReserveTokens: string;
 	/** Empty string means "keep the SDK default" and persists as `null`. */
@@ -26,6 +43,9 @@ export function createEmptyAdvancedSettingsDraft(): AdvancedSettingsDraft {
 		agentPathPrepend: [],
 		agentEnv: [],
 		dependencyHandoffContextEnabled: true,
+		linkedTaskAutostartEnabled: true,
+		maxConcurrentTaskSessions: String(DEFAULT_MAX_CONCURRENT_TASK_SESSIONS),
+		queuedTaskStartMaxAgeHours: String(DEFAULT_QUEUED_TASK_START_MAX_AGE_HOURS),
 		compactionReserveTokens: "",
 		compactionPreserveRecentTokens: "",
 	};
@@ -48,9 +68,30 @@ export function createAdvancedSettingsDraft(config: RuntimeConfigResponse | null
 		agentPathPrepend: [...(config?.agentPathPrepend ?? [])],
 		agentEnv: agentEnvRecordToRows(config?.agentEnv),
 		dependencyHandoffContextEnabled: config?.dependencyHandoffContextEnabled ?? true,
+		linkedTaskAutostartEnabled: config?.linkedTaskAutostartEnabled ?? true,
+		maxConcurrentTaskSessions: String(config?.maxConcurrentTaskSessions ?? DEFAULT_MAX_CONCURRENT_TASK_SESSIONS),
+		queuedTaskStartMaxAgeHours: String(config?.queuedTaskStartMaxAgeHours ?? DEFAULT_QUEUED_TASK_START_MAX_AGE_HOURS),
 		compactionReserveTokens: compactionTokensToDraft(config?.clineContextCompaction?.reserveTokens),
 		compactionPreserveRecentTokens: compactionTokensToDraft(config?.clineContextCompaction?.preserveRecentTokens),
 	};
+}
+
+/**
+ * Parse the session-cap draft. The runtime is the source of truth for clamping,
+ * but the dialog compares drafts to decide whether the form is dirty, so it has
+ * to agree with the runtime: an empty/blank field means the default (`0`,
+ * unlimited) and out-of-range values clamp to the supported window.
+ */
+export function parseMaxConcurrentTaskSessionsDraft(draft: string): number {
+	const trimmed = draft.trim();
+	if (!trimmed) {
+		return DEFAULT_MAX_CONCURRENT_TASK_SESSIONS;
+	}
+	const parsed = Number(trimmed);
+	if (!Number.isFinite(parsed)) {
+		return DEFAULT_MAX_CONCURRENT_TASK_SESSIONS;
+	}
+	return Math.min(MAX_MAX_CONCURRENT_TASK_SESSIONS, Math.max(MIN_MAX_CONCURRENT_TASK_SESSIONS, Math.round(parsed)));
 }
 
 /**
@@ -58,6 +99,25 @@ export function createAdvancedSettingsDraft(config: RuntimeConfigResponse | null
  * it becomes `null` rather than `0` (which the runtime would clamp up to its
  * minimum on the way in).
  */
+/**
+ * Parse the queued-start max-age draft. Like the session cap, the runtime clamps
+ * the value; the dialog only needs to agree with it so the dirty flag is right.
+ */
+export function parseQueuedTaskStartMaxAgeHoursDraft(draft: string): number {
+	const trimmed = draft.trim();
+	if (!trimmed) {
+		return DEFAULT_QUEUED_TASK_START_MAX_AGE_HOURS;
+	}
+	const parsed = Number(trimmed);
+	if (!Number.isFinite(parsed)) {
+		return DEFAULT_QUEUED_TASK_START_MAX_AGE_HOURS;
+	}
+	return Math.min(
+		MAX_QUEUED_TASK_START_MAX_AGE_HOURS,
+		Math.max(MIN_QUEUED_TASK_START_MAX_AGE_HOURS, Math.round(parsed)),
+	);
+}
+
 export function parseCompactionTokenDraft(draft: string): number | null {
 	const trimmed = draft.trim();
 	if (!trimmed) {

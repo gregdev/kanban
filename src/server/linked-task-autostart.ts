@@ -39,8 +39,20 @@ import {
 import { mutateWorkspaceState, type RuntimeWorkspaceAtomicMutationResponse } from "../state/workspace-state";
 import type { RuntimeTrpcWorkspaceScope } from "../trpc/app-router";
 import { resolveDependencyHandoffCommit } from "../workspace/dependency-handoff-commit";
+import { describeTaskSessionCapacityLimit } from "./task-session-capacity";
 
-export type ReadyDependentTaskSkipReason = "not_backlog" | "session_running" | "already_starting" | "missing_card";
+export type ReadyDependentTaskSkipReason =
+	| "not_backlog"
+	| "session_running"
+	| "already_starting"
+	| "missing_card"
+	/** The global auto-start switch is off, so the dependent stays in backlog. */
+	| "autostart_disabled"
+	/**
+	 * The global session cap is full. Auto-start defers instead of failing: the
+	 * dependent stays in backlog for a later manual start (or a later save).
+	 */
+	| "session_capacity";
 
 export interface SkippedReadyDependentTask {
 	taskId: string;
@@ -109,13 +121,30 @@ export interface StartReadyDependentTasksDependencies {
 	/** Optional live check; the persisted session snapshot is checked regardless. */
 	isTaskSessionRunning?: (workspaceScope: RuntimeTrpcWorkspaceScope, taskId: string) => boolean | Promise<boolean>;
 	/**
-	 * Reads the global `dependencyHandoffContextEnabled` gate. Defaults to the
-	 * persisted runtime config so both the CLI and the runtime server behave
-	 * identically without either caller wiring the setting through.
+	 * Reads the global automation gates. Defaults to the persisted runtime
+	 * config, read once for both flags so the CLI and the runtime server cannot
+	 * drift and cannot observe a half-updated config.
 	 */
-	isDependencyHandoffContextEnabled?: () => boolean | Promise<boolean>;
+	loadAutomationGates?: () => LinkedTaskAutomationGates | Promise<LinkedTaskAutomationGates>;
 	warn?: (message: string) => void;
 }
+
+/**
+ * The two global switches that govern linked-task automation. They are read
+ * together, in one `loadGlobalRuntimeConfig` call, so enabling one can never
+ * leave the other unread.
+ */
+export interface LinkedTaskAutomationGates {
+	/** Adds the harness handoff note to the dependent's kickoff prompt. */
+	dependencyHandoffContextEnabled: boolean;
+	/** Whether an unblocked backlog dependent may be started automatically. */
+	linkedTaskAutostartEnabled: boolean;
+}
+
+const DEFAULT_AUTOMATION_GATES: LinkedTaskAutomationGates = {
+	dependencyHandoffContextEnabled: true,
+	linkedTaskAutostartEnabled: true,
+};
 
 function buildColumnIdByTaskId(board: RuntimeBoardData): Map<string, RuntimeBoardColumnId> {
 	const columnIdByTaskId = new Map<string, RuntimeBoardColumnId>();
@@ -307,18 +336,24 @@ function createTaskSessionStartRequest(card: RuntimeBoardCard, handoffNote: stri
 	};
 }
 
-const DEFAULT_DEPENDENCY_HANDOFF_CONTEXT_ENABLED = true;
-
-async function isDependencyHandoffContextEnabled(deps: StartReadyDependentTasksDependencies): Promise<boolean> {
+/**
+ * Both automation switches come from one config read, right here, so the CLI,
+ * the runtime `saveState` handler and the auto-start service cannot disagree
+ * about which flags are on.
+ */
+async function loadAutomationGates(deps: StartReadyDependentTasksDependencies): Promise<LinkedTaskAutomationGates> {
 	try {
-		if (deps.isDependencyHandoffContextEnabled) {
-			return await deps.isDependencyHandoffContextEnabled();
+		if (deps.loadAutomationGates) {
+			return await deps.loadAutomationGates();
 		}
 		const runtimeConfig = await loadGlobalRuntimeConfig();
-		return runtimeConfig.dependencyHandoffContextEnabled;
+		return {
+			dependencyHandoffContextEnabled: runtimeConfig.dependencyHandoffContextEnabled,
+			linkedTaskAutostartEnabled: runtimeConfig.linkedTaskAutostartEnabled,
+		};
 	} catch {
-		// A config read failure must never block an auto-start; keep the default.
-		return DEFAULT_DEPENDENCY_HANDOFF_CONTEXT_ENABLED;
+		// A config read failure must never block an auto-start; keep the defaults.
+		return DEFAULT_AUTOMATION_GATES;
 	}
 }
 
@@ -370,7 +405,23 @@ export async function startReadyDependentTasks(
 	if (planned.readyTaskIds.length === 0) {
 		return result;
 	}
-	const handoffContextEnabled = await isDependencyHandoffContextEnabled(deps);
+	// Both gates are read together, and only once something is actually ready to
+	// start, so an ordinary board save still costs no config read.
+	const gates = await loadAutomationGates(deps);
+	if (!gates.linkedTaskAutostartEnabled) {
+		for (const taskId of planned.readyTaskIds) {
+			result.skipped.push({
+				taskId,
+				reason: "autostart_disabled",
+				message: `Linked task "${taskId}" stays in backlog because linked-task auto-start is turned off in settings.`,
+			});
+		}
+		deps.warn?.(
+			`Linked-task auto-start is turned off in settings. ${planned.readyTaskIds.length} unblocked linked task(s) stay in backlog.`,
+		);
+		return result;
+	}
+	const handoffContextEnabled = gates.dependencyHandoffContextEnabled;
 
 	for (const taskId of planned.readyTaskIds) {
 		const inFlightKey = createInFlightTaskKey(workspaceScope.workspaceId, taskId);
@@ -416,6 +467,20 @@ export async function startReadyDependentTasks(
 					: "";
 			const response = await deps.startTaskSession(workspaceScope, createTaskSessionStartRequest(card, handoffNote));
 			if (!response.ok || !response.summary) {
+				// A full global session cap is a deferral, not a failure: the
+				// dependent stays in backlog, no slot was consumed, and the
+				// prerequisite transition already happened, so nothing here is
+				// half-applied. It can be started later by hand or by a later save.
+				if (response.capacity) {
+					const message = `Linked task "${taskId}" stays in backlog: ${describeTaskSessionCapacityLimit(response.capacity)}`;
+					result.skipped.push({
+						taskId,
+						reason: "session_capacity",
+						message,
+					});
+					deps.warn?.(message);
+					continue;
+				}
 				const error = response.error ?? "Could not start task session.";
 				deps.warn?.(`Could not auto-start linked task "${taskId}". ${error}`);
 				result.started.push({

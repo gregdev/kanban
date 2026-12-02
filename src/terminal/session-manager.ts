@@ -301,6 +301,25 @@ export class TerminalSessionManager implements TerminalSessionService {
 		return Array.from(this.entries.values()).map((entry) => cloneSummary(entry.summary));
 	}
 
+	/**
+	 * Task ids with a running agent session in this workspace, for the global
+	 * concurrency cap. Shell terminals are not task sessions and are excluded:
+	 * counting a hand-opened shell would refuse card starts for no reason.
+	 */
+	listRunningTaskSessionIds(): string[] {
+		const taskIds: string[] = [];
+		for (const entry of this.entries.values()) {
+			if (entry.restartRequest?.kind === "shell") {
+				continue;
+			}
+			if (entry.summary.state !== "running") {
+				continue;
+			}
+			taskIds.push(entry.summary.taskId);
+		}
+		return taskIds;
+	}
+
 	attach(taskId: string, listener: TerminalSessionListener): (() => void) | null {
 		const entry = this.ensureEntry(taskId);
 

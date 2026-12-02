@@ -79,6 +79,10 @@ import type {
 	RuntimeTaskChatSendResponse,
 	RuntimeTaskSessionInputRequest,
 	RuntimeTaskSessionInputResponse,
+	RuntimeQueuedTaskStartCancelRequest,
+	RuntimeQueuedTaskStartCancelResponse,
+	RuntimeTaskSessionStartManyRequest,
+	RuntimeTaskSessionStartManyResponse,
 	RuntimeTaskSessionStartRequest,
 	RuntimeTaskSessionStartResponse,
 	RuntimeTaskSessionStopRequest,
@@ -175,6 +179,10 @@ import {
 	runtimeTaskChatSendResponseSchema,
 	runtimeTaskSessionInputRequestSchema,
 	runtimeTaskSessionInputResponseSchema,
+	runtimeQueuedTaskStartCancelRequestSchema,
+	runtimeQueuedTaskStartCancelResponseSchema,
+	runtimeTaskSessionStartManyRequestSchema,
+	runtimeTaskSessionStartManyResponseSchema,
 	runtimeTaskSessionStartRequestSchema,
 	runtimeTaskSessionStartResponseSchema,
 	runtimeTaskSessionStopRequestSchema,
@@ -235,6 +243,16 @@ export interface RuntimeTrpcContext {
 			scope: RuntimeTrpcWorkspaceScope,
 			input: RuntimeTaskSessionStartRequest,
 		) => Promise<RuntimeTaskSessionStartResponse>;
+		/** "Start all": the server starts what fits and queues the rest. */
+		startTaskSessions: (
+			scope: RuntimeTrpcWorkspaceScope,
+			input: RuntimeTaskSessionStartManyRequest,
+		) => Promise<RuntimeTaskSessionStartManyResponse>;
+		/** Drops a task from the "start when a slot frees" queue. */
+		cancelQueuedTaskStart: (
+			scope: RuntimeTrpcWorkspaceScope,
+			input: RuntimeQueuedTaskStartCancelRequest,
+		) => Promise<RuntimeQueuedTaskStartCancelResponse>;
 		stopTaskSession: (
 			scope: RuntimeTrpcWorkspaceScope,
 			input: RuntimeTaskSessionStopRequest,
@@ -490,6 +508,18 @@ export const runtimeAppRouter = t.router({
 			.output(runtimeTaskSessionStartResponseSchema)
 			.mutation(async ({ ctx, input }) => {
 				return await ctx.runtimeApi.startTaskSession(ctx.workspaceScope, input);
+			}),
+		startTaskSessions: workspaceProcedure
+			.input(runtimeTaskSessionStartManyRequestSchema)
+			.output(runtimeTaskSessionStartManyResponseSchema)
+			.mutation(async ({ ctx, input }) => {
+				return await ctx.runtimeApi.startTaskSessions(ctx.workspaceScope, input);
+			}),
+		cancelQueuedTaskStart: workspaceProcedure
+			.input(runtimeQueuedTaskStartCancelRequestSchema)
+			.output(runtimeQueuedTaskStartCancelResponseSchema)
+			.mutation(async ({ ctx, input }) => {
+				return await ctx.runtimeApi.cancelQueuedTaskStart(ctx.workspaceScope, input);
 			}),
 		stopTaskSession: workspaceProcedure
 			.input(runtimeTaskSessionStopRequestSchema)

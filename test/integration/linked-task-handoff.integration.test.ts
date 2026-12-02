@@ -173,7 +173,7 @@ describe("linked-task dependency handoff integration", () => {
 						firstUserMessages.push(request);
 						return { ok: true, summary: createRunningSummary(request.taskId) };
 					},
-					isDependencyHandoffContextEnabled: () => true,
+					loadAutomationGates: () => ({ dependencyHandoffContextEnabled: true, linkedTaskAutostartEnabled: true }),
 				},
 				{
 					workspaceScope: { workspaceId, workspacePath },
