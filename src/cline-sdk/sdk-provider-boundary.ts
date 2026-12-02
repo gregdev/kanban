@@ -372,6 +372,35 @@ async function listRefreshedCatalogProviderModels(
 	);
 }
 
+/**
+ * Context window for one provider model, read from the installed SDK's model
+ * catalog.
+ *
+ * This is deliberately the catalog the SDK itself uses (no local model table,
+ * no per-model constant): if the catalog has no entry the window is unknown and
+ * callers must fall back to showing raw token counts instead of a percentage.
+ * `getModelsForProvider` is an in-memory registry lookup, so this is safe to
+ * await on the task-start path.
+ */
+export async function resolveSdkModelContextWindowTokens(input: {
+	providerId: string;
+	modelId: string;
+}): Promise<number | null> {
+	const providerId = input.providerId.trim().toLowerCase();
+	const modelId = input.modelId.trim();
+	if (!providerId || !modelId) {
+		return null;
+	}
+	const models = await ClineCore.Llms.getModelsForProvider(providerId).catch(
+		() => ({}) as Record<string, { contextWindow?: number }>,
+	);
+	const contextWindow = models[modelId]?.contextWindow;
+	if (typeof contextWindow !== "number" || !Number.isFinite(contextWindow) || contextWindow <= 0) {
+		return null;
+	}
+	return Math.trunc(contextWindow);
+}
+
 export async function listSdkProviderModels(providerId: string): Promise<SdkProviderModel[]> {
 	const config = providerManager.getProviderConfig(providerId);
 	const [localModels, refreshedModels] = await Promise.all([

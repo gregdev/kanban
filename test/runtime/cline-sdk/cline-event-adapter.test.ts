@@ -30,6 +30,7 @@ function applyEvent(input: {
 	const summaries: RuntimeTaskSessionSummary[] = [];
 	const messages: ClineTaskMessage[] = [];
 	const pendingTurnCancelTaskIds = input.pendingTurnCancelTaskIds ?? new Set<string>();
+	const usageUpdates: string[] = [];
 
 	applyClineSessionEvent({
 		event: input.event,
@@ -43,6 +44,9 @@ function applyEvent(input: {
 		emitMessage: (_taskId, message) => {
 			messages.push(message);
 		},
+		onUsageUpdated: (updatedTaskId) => {
+			usageUpdates.push(updatedTaskId);
+		},
 	});
 
 	return {
@@ -50,6 +54,26 @@ function applyEvent(input: {
 		summaries,
 		messages,
 		pendingTurnCancelTaskIds,
+		usageUpdates,
+	};
+}
+
+function usageAgentEvent(usage: {
+	inputTokens?: number;
+	outputTokens?: number;
+	cacheReadTokens?: number;
+	cacheWriteTokens?: number;
+	cost?: number;
+}) {
+	return {
+		type: "agent_event",
+		payload: {
+			sessionId: "session-1",
+			event: {
+				type: "usage",
+				...usage,
+			},
+		},
 	};
 }
 
@@ -950,5 +974,84 @@ describe("applyClineSessionEvent pending prompts", () => {
 
 		expect(result.messages).toHaveLength(0);
 		expect(result.summaries).toHaveLength(0);
+	});
+});
+
+describe("applyClineSessionEvent usage", () => {
+	it("accumulates per-request SDK usage onto the session summary", () => {
+		const entry = createEntry("task-1");
+		entry.summary.usage = {
+			inputTokens: 0,
+			outputTokens: 0,
+			cacheReadTokens: 0,
+			cacheWriteTokens: 0,
+			totalCost: 0,
+			contextTokens: null,
+			contextWindowTokens: 200_000,
+		};
+
+		applyEvent({
+			entry,
+			event: usageAgentEvent({
+				inputTokens: 12_000,
+				outputTokens: 800,
+				cacheReadTokens: 4_000,
+				cacheWriteTokens: 500,
+				cost: 0.0125,
+			}),
+		});
+		const second = applyEvent({
+			entry,
+			event: usageAgentEvent({ inputTokens: 15_000, outputTokens: 200, cacheReadTokens: 8_000, cost: 0.02 }),
+		});
+
+		expect(entry.summary.usage).toEqual({
+			inputTokens: 27_000,
+			outputTokens: 1_000,
+			cacheReadTokens: 12_000,
+			cacheWriteTokens: 500,
+			totalCost: 0.0325,
+			// Context size is the latest request's prompt, not the running total.
+			contextTokens: 15_000,
+			contextWindowTokens: 200_000,
+		});
+		// Usage is not a review transition, so it must not emit a state summary:
+		// the caller decides the cadence through `onUsageUpdated`.
+		expect(second.summaries).toHaveLength(0);
+		expect(second.usageUpdates).toEqual(["task-1"]);
+	});
+
+	it("keeps the previous context size when a request reports no input tokens", () => {
+		const entry = createEntry("task-1");
+		applyEvent({ entry, event: usageAgentEvent({ inputTokens: 9_000, outputTokens: 100 }) });
+		applyEvent({ entry, event: usageAgentEvent({ inputTokens: 0, outputTokens: 250 }) });
+
+		expect(entry.summary.usage?.contextTokens).toBe(9_000);
+		expect(entry.summary.usage?.outputTokens).toBe(350);
+	});
+
+	it("works without a pre-seeded usage record and leaves the window unknown", () => {
+		const entry = createEntry("task-1");
+
+		applyEvent({ entry, event: usageAgentEvent({ inputTokens: 500, outputTokens: 20 }) });
+
+		expect(entry.summary.usage).toEqual({
+			inputTokens: 500,
+			outputTokens: 20,
+			cacheReadTokens: 0,
+			cacheWriteTokens: 0,
+			totalCost: 0,
+			contextTokens: 500,
+			contextWindowTokens: null,
+		});
+	});
+
+	it("ignores negative deltas instead of subtracting tokens", () => {
+		const entry = createEntry("task-1");
+		applyEvent({ entry, event: usageAgentEvent({ inputTokens: 1_000, outputTokens: 100 }) });
+		applyEvent({ entry, event: usageAgentEvent({ inputTokens: -4_000, outputTokens: 50 }) });
+
+		expect(entry.summary.usage?.inputTokens).toBe(1_000);
+		expect(entry.summary.usage?.outputTokens).toBe(150);
 	});
 });

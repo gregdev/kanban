@@ -1,16 +1,59 @@
 import { type BeforeCapture, DragDropContext, Droppable, type DropResult } from "@hello-pangea/dnd";
-import { ChevronDown, ChevronRight, Play, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, Gauge, Play, Trash2 } from "lucide-react";
 import type { ReactNode } from "react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { BoardCard } from "@/components/board-card";
 import { NeedsInputCountBadge } from "@/components/needs-input-badge";
 import { Button } from "@/components/ui/button";
 import { ColumnIndicator } from "@/components/ui/column-indicator";
+import { Tooltip } from "@/components/ui/tooltip";
 import type { RuntimeTaskSessionSummary } from "@/runtime/types";
 import { findCardColumnId, isCardDropDisabled } from "@/state/drag-rules";
 import type { BoardCard as BoardCardModel, BoardColumn, BoardColumnId, CardSelection } from "@/types";
 import { isTaskAwaitingUserInput } from "@/utils/task-attention";
+import { formatTokenCount, formatUsageCost, sumTaskUsage } from "@/utils/task-usage";
+
+/**
+ * Summed token/cost usage for the cards in one column.
+ *
+ * Rendered in the column header so a whole column's spend is readable without
+ * opening a card; the per-card breakdown stays on the card badge.
+ */
+function ColumnUsageTotals({ totals }: { totals: ReturnType<typeof sumTaskUsage> }): React.ReactElement | null {
+	const cost = formatUsageCost(totals.totalCost);
+	const totalTokens = totals.inputTokens + totals.outputTokens;
+	if (totalTokens <= 0) {
+		return null;
+	}
+	return (
+		<Tooltip
+			content={
+				<div className="space-y-0.5 tabular-nums">
+					<div className="font-medium">Column totals</div>
+					<div>Input: {formatTokenCount(totals.inputTokens)}</div>
+					<div>Output: {formatTokenCount(totals.outputTokens)}</div>
+					<div>Cache read: {formatTokenCount(totals.cacheReadTokens)}</div>
+					<div>Cache write: {formatTokenCount(totals.cacheWriteTokens)}</div>
+					{/* `totalCost === 0` means "unresolved", so never print $0.00. */}
+					{cost ? <div>Cost: {cost}</div> : null}
+				</div>
+			}
+		>
+			<span
+				// Focusable so the breakdown tooltip is reachable without a mouse.
+				tabIndex={0}
+				className="inline-flex shrink-0 items-center gap-1 text-text-tertiary tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+				style={{ fontSize: 11 }}
+				aria-label={`Column usage ${formatTokenCount(totalTokens)} tokens`}
+			>
+				<Gauge size={11} className="shrink-0" />
+				{formatTokenCount(totalTokens)}
+				{cost ? ` · ${cost}` : ""}
+			</span>
+		</Tooltip>
+	);
+}
 
 function ColumnSection({
 	column,
@@ -69,6 +112,10 @@ function ColumnSection({
 		column.id === "review"
 			? column.cards.reduce((count, card) => count + (isTaskAwaitingUserInput(taskSessions[card.id]) ? 1 : 0), 0)
 			: 0;
+	const usageTotals = useMemo(
+		() => sumTaskUsage(column.cards.map((card) => taskSessions[card.id]?.usage)),
+		[column.cards, taskSessions],
+	);
 	const cardDropType = "CARD";
 	const isDropDisabled = isCardDropDisabled(column.id, activeDragSourceColumnId ?? null);
 
@@ -120,6 +167,7 @@ function ColumnSection({
 							{column.cards.length}
 						</span>
 						<NeedsInputCountBadge count={needsInputCount} />
+						<ColumnUsageTotals totals={usageTotals} />
 					</span>
 				</button>
 				{canStartAllTasks ? (

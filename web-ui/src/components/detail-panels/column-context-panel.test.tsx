@@ -4,6 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ColumnContextPanel } from "@/components/detail-panels/column-context-panel";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import type { RuntimeTaskSessionSummary } from "@/runtime/types";
 import type { BoardColumn, CardSelection } from "@/types";
 
 vi.mock("@/components/board-card", () => ({
@@ -44,6 +46,24 @@ function createCard(id: string, prompt: string) {
 		baseRef: "main",
 		createdAt: 1,
 		updatedAt: 1,
+	};
+}
+
+function createSummary(taskId: string, usage: RuntimeTaskSessionSummary["usage"]): RuntimeTaskSessionSummary {
+	return {
+		taskId,
+		state: "awaiting_review",
+		agentId: "cline",
+		workspacePath: `/tmp/${taskId}`,
+		pid: null,
+		startedAt: 1,
+		updatedAt: 1,
+		lastOutputAt: 1,
+		reviewReason: null,
+		exitCode: null,
+		lastHookAt: null,
+		latestHookActivity: null,
+		usage,
 	};
 }
 
@@ -141,5 +161,57 @@ describe("ColumnContextPanel", () => {
 			block: "center",
 			inline: "nearest",
 		});
+	});
+
+	it("sums the usage of the cards in each column", async () => {
+		const columns: BoardColumn[] = [
+			{ id: "backlog", title: "Backlog", cards: [createCard("task-1", "Backlog task")] },
+			{
+				id: "in_progress",
+				title: "In Progress",
+				cards: [createCard("task-2", "Running task"), createCard("task-3", "Another task")],
+			},
+			{ id: "review", title: "Review", cards: [] },
+			{ id: "trash", title: "Done", cards: [] },
+		];
+
+		await act(async () => {
+			root.render(
+				<TooltipProvider>
+					<ColumnContextPanel
+						selection={createSelection(columns, "task-2")}
+						onCardSelect={() => {}}
+						taskSessions={{
+							"task-2": createSummary("task-2", {
+								inputTokens: 2_000,
+								outputTokens: 1_000,
+								cacheReadTokens: 0,
+								cacheWriteTokens: 0,
+								totalCost: 0.25,
+								contextTokens: 2_000,
+								contextWindowTokens: 200_000,
+							}),
+							"task-3": createSummary("task-3", {
+								inputTokens: 1_000,
+								outputTokens: 0,
+								cacheReadTokens: 0,
+								cacheWriteTokens: 0,
+								// 0 is the SDK's "unresolved cost" sentinel.
+								totalCost: 0,
+								contextTokens: 1_000,
+								contextWindowTokens: null,
+							}),
+						}}
+						onTaskDragEnd={() => {}}
+					/>
+				</TooltipProvider>,
+			);
+		});
+
+		// 3,000 + 1,000 tokens in the running column, and the resolved cost.
+		expect(container.textContent).toContain("4k");
+		expect(container.textContent).toContain("$0.25");
+		// Columns with no usage stay clean.
+		expect(container.textContent).not.toContain("Backlog0");
 	});
 });

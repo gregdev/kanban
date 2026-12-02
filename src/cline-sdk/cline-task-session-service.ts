@@ -25,6 +25,8 @@ import {
 	createTaskEntryFromPersistedSession,
 } from "./cline-message-repository";
 import { createClineProviderService, type ResolvedClineLaunchConfig } from "./cline-provider-service";
+import { createInitialSessionUsage } from "./cline-session-usage";
+import { type ClineUsageEmitThrottle, createClineUsageEmitThrottle } from "./cline-usage-emit-throttle";
 import { type ClineRuntimeSetup, createClineRuntimeSetup } from "./cline-runtime-setup";
 import { ClineSessionConfigUnavailableError } from "./cline-session-errors";
 import type { ClineRestartLaunchContext, ClineRestartLaunchContextRequest } from "./cline-session-launch-config";
@@ -59,7 +61,11 @@ import {
 	type ClineWatcherRegistry,
 	createClineWatcherRegistry,
 } from "./cline-watcher-registry";
-import { SDK_DEFAULT_MODEL_ID, SDK_DEFAULT_PROVIDER_ID } from "./sdk-provider-boundary";
+import {
+	resolveSdkModelContextWindowTokens,
+	SDK_DEFAULT_MODEL_ID,
+	SDK_DEFAULT_PROVIDER_ID,
+} from "./sdk-provider-boundary";
 import {
 	type ClineSdkPersistedMessage,
 	type ClineSdkSlashCommand,
@@ -216,6 +222,12 @@ export class InMemoryClineTaskSessionService implements ClineTaskSessionService 
 	private readonly watcherRegistry: ClineWatcherRegistry;
 	private readonly providerConfigResolver: ClineTaskSessionProviderConfigResolver;
 	private readonly runtimeSetupLeaseByWorkspacePath = new Map<string, Promise<ClineRuntimeSetupLease>>();
+	/**
+	 * Usage events fire per model request; this keeps the resulting summary
+	 * broadcasts at most once per second per task (plus a trailing flush) so a
+	 * fast tool loop cannot re-render the board card at request rate.
+	 */
+	private readonly usageEmitThrottle: ClineUsageEmitThrottle = createClineUsageEmitThrottle();
 
 	constructor(options: CreateInMemoryClineTaskSessionServiceOptions = {}) {
 		const createSessionRuntime = options.createSessionRuntime ?? createInMemoryClineSessionRuntime;
@@ -474,6 +486,17 @@ export class InMemoryClineTaskSessionService implements ClineTaskSessionService 
 					toolMessageIdByToolCallId: new Map<string, string>(),
 					toolInputByToolCallId: new Map<string, unknown>(),
 				} satisfies ClineTaskSessionEntry);
+		// Seed the context window from the installed SDK model catalog so the
+		// board can show a percentage. An unknown model keeps it `null`, which
+		// makes the UI fall back to a plain token count instead of guessing.
+		const contextWindowTokens = await resolveSdkModelContextWindowTokens({ providerId, modelId }).catch(() => null);
+		if (contextWindowTokens !== null || !entry.summary.usage) {
+			updateSummary(entry, {
+				usage: entry.summary.usage
+					? { ...entry.summary.usage, contextWindowTokens: contextWindowTokens ?? null }
+					: createInitialSessionUsage(contextWindowTokens),
+			});
+		}
 		this.messageRepository.setTaskEntry(request.taskId, entry);
 		this.pendingTurnCancelTaskIds.delete(request.taskId);
 
@@ -1148,6 +1171,7 @@ export class InMemoryClineTaskSessionService implements ClineTaskSessionService 
 
 	async dispose(): Promise<void> {
 		await this.sessionRuntime.dispose();
+		this.usageEmitThrottle.dispose();
 		this.pendingTurnCancelTaskIds.clear();
 		for (const leasePromise of this.runtimeSetupLeaseByWorkspacePath.values()) {
 			try {
@@ -1162,7 +1186,27 @@ export class InMemoryClineTaskSessionService implements ClineTaskSessionService 
 	}
 
 	private emitSummary(summary: RuntimeTaskSessionSummary): void {
+		// A full summary always carries the current usage, so it supersedes any
+		// usage-only frame still waiting on the throttle.
+		this.usageEmitThrottle.cancel(summary.taskId);
 		this.messageRepository.emitSummary(summary);
+	}
+
+	/**
+	 * Broadcast a usage-only summary at most once per second per task.
+	 *
+	 * The flush re-reads the live entry instead of closing over the summary that
+	 * triggered it, so the frame carries the newest totals even if several usage
+	 * events landed inside the interval.
+	 */
+	private emitUsageSummaryThrottled(taskId: string): void {
+		this.usageEmitThrottle.request(taskId, () => {
+			const entry = this.messageRepository.getTaskEntry(taskId);
+			if (!entry) {
+				return;
+			}
+			this.messageRepository.emitSummary(cloneSummary(entry.summary));
+		});
 	}
 
 	private emitMessage(taskId: string, message: ClineTaskMessage): void {
@@ -1284,6 +1328,9 @@ export class InMemoryClineTaskSessionService implements ClineTaskSessionService 
 			},
 			emitMessage: (taskIdFromEvent: string, message: ClineTaskMessage) => {
 				this.emitMessage(taskIdFromEvent, message);
+			},
+			onUsageUpdated: (taskIdFromEvent: string) => {
+				this.emitUsageSummaryThrottled(taskIdFromEvent);
 			},
 		});
 		const shouldAbortForCreditLimit =

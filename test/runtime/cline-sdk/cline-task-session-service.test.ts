@@ -2,6 +2,7 @@ import type { ToolApprovalRequest, ToolApprovalResult } from "@clinebot/core";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { ClineRuntimeSetup } from "../../../src/cline-sdk/cline-runtime-setup";
 import { ClineSessionConfigUnavailableError } from "../../../src/cline-sdk/cline-session-errors";
+import { CLINE_USAGE_EMIT_INTERVAL_MS } from "../../../src/cline-sdk/cline-usage-emit-throttle";
 import { readPersistedClineStartConfig } from "../../../src/cline-sdk/cline-session-launch-config";
 import type {
 	ClinePersistedTaskSessionSnapshot,
@@ -15,12 +16,17 @@ import { createSessionId } from "../../../src/cline-sdk/cline-session-state";
 import type { ClineTaskSessionService } from "../../../src/cline-sdk/cline-task-session-service";
 import { createInMemoryClineTaskSessionService } from "../../../src/cline-sdk/cline-task-session-service";
 import { createClineWatcherRegistry } from "../../../src/cline-sdk/cline-watcher-registry";
+import { resolveSdkModelContextWindowTokens, SDK_DEFAULT_MODEL_ID } from "../../../src/cline-sdk/sdk-provider-boundary";
 import type {
 	ClineSdkPersistedMessage,
 	ClineSdkSessionRecord,
 	ClineSdkStartSessionInput,
 } from "../../../src/cline-sdk/sdk-runtime-boundary";
-import type { RuntimeTaskImage, RuntimeTaskSessionMode } from "../../../src/core/api-contract";
+import type {
+	RuntimeTaskImage,
+	RuntimeTaskSessionMode,
+	RuntimeTaskSessionSummary,
+} from "../../../src/core/api-contract";
 
 const originalArgv = [...process.argv];
 const originalExecArgv = [...process.execArgv];
@@ -1553,6 +1559,76 @@ describe("InMemoryClineTaskSessionService", () => {
 			.map((message) => message.content);
 
 		expect(assistantMessages).toEqual(["Hello world"]);
+	});
+
+	it("seeds the context window from the SDK model catalog at session start", async () => {
+		const { service } = createTrackedService();
+
+		const summary = await service.startTaskSession({
+			taskId: "task-1",
+			cwd: "/tmp/worktree",
+			prompt: "",
+		});
+
+		// No local model table: the seeded window is whatever the installed
+		// catalog reports for the default cline model, and an unknown model
+		// would leave it null so the UI shows tokens only.
+		const expectedWindow = await resolveSdkModelContextWindowTokens({
+			providerId: "cline",
+			modelId: SDK_DEFAULT_MODEL_ID,
+		});
+		expect(summary.usage?.contextWindowTokens).toBe(expectedWindow);
+		expect(summary.usage?.inputTokens).toBe(0);
+	});
+
+	it("throttles usage-driven summary broadcasts to one frame per window", async () => {
+		const { service, runtime } = createTrackedService();
+		await service.startTaskSession({
+			taskId: "task-1",
+			cwd: "/tmp/worktree",
+			prompt: "",
+		});
+		const sessionId = await waitForTaskSessionId(runtime, "task-1");
+
+		const usageFrames: RuntimeTaskSessionSummary[] = [];
+		service.onSummary((summary) => {
+			if (summary.usage) {
+				usageFrames.push(summary);
+			}
+		});
+
+		vi.useFakeTimers();
+		try {
+			// 20 model requests land back-to-back inside one throttle window.
+			for (let index = 0; index < 20; index += 1) {
+				runtime.emitAgentEvent(sessionId, {
+					type: "usage",
+					inputTokens: 1_000 + index,
+					outputTokens: 10,
+					cost: 0.001,
+				});
+			}
+			expect(usageFrames).toHaveLength(0);
+
+			vi.advanceTimersByTime(CLINE_USAGE_EMIT_INTERVAL_MS);
+
+			// One trailing flush, carrying the accumulated totals rather than the
+			// first event's numbers.
+			expect(usageFrames).toHaveLength(1);
+			expect(usageFrames[0]?.usage?.inputTokens).toBe(20_190);
+			expect(usageFrames[0]?.usage?.outputTokens).toBe(200);
+			expect(usageFrames[0]?.usage?.contextTokens).toBe(1_019);
+
+			// A full window after that flush, the next event is broadcast at once.
+			vi.advanceTimersByTime(CLINE_USAGE_EMIT_INTERVAL_MS);
+			runtime.emitAgentEvent(sessionId, { type: "usage", inputTokens: 5, outputTokens: 1 });
+			expect(usageFrames).toHaveLength(2);
+		} finally {
+			vi.useRealTimers();
+		}
+
+		// Nothing was dropped from the accumulated totals either way.
+		expect(service.getSummary("task-1")?.usage?.inputTokens).toBe(20_195);
 	});
 
 	it("shows assistant text when the SDK only emits the full response at content_end", async () => {

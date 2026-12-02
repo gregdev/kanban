@@ -23,6 +23,7 @@ import {
 	startToolCallMessage,
 	updateSummary,
 } from "./cline-session-state";
+import { applyClineUsageAgentEvent, type ClineSdkUsageAgentEvent } from "./cline-session-usage";
 import { summarizeClineRecoverableError } from "./cline-retry-notice";
 import { formatClineToolCallLabel, getClineToolCallDisplay } from "./cline-tool-call-display";
 import type { ClineSdkAgentEvent, ClineSdkSessionEvent } from "./sdk-runtime-boundary";
@@ -51,6 +52,12 @@ export interface ApplyClineSessionEventInput {
 	isClineProvider: boolean;
 	emitSummary: (summary: RuntimeTaskSessionSummary) => void;
 	emitMessage: (taskId: string, message: ClineTaskMessage) => void;
+	/**
+	 * Fires after the task's accumulated usage changed. The caller owns the emit
+	 * cadence: usage events arrive once per model request, so broadcasting a
+	 * summary for each one would re-render the board at request rate.
+	 */
+	onUsageUpdated: (taskId: string) => void;
 }
 
 type ClineSdkChunkEvent = Extract<ClineSdkSessionEvent, { type: "chunk" }>;
@@ -307,6 +314,11 @@ export function applyClineSessionEvent(input: ApplyClineSessionEventInput): void
 				},
 			});
 		}
+		return;
+	}
+
+	if (agentEvent?.type === "usage") {
+		applyUsageAgentEvent(input, agentEvent);
 		return;
 	}
 
@@ -864,6 +876,31 @@ export function applyClineSessionEvent(input: ApplyClineSessionEventInput): void
 
 function emitSummary(input: ApplyClineSessionEventInput, patch: Partial<RuntimeTaskSessionSummary>): void {
 	input.emitSummary(updateSummary(input.entry, patch));
+}
+
+/**
+ * Fold one SDK `usage` agent event into the task summary.
+ *
+ * The summary is updated eagerly (it is cheap, in-memory state) and the caller
+ * decides when to broadcast it, because a usage event fires per model request.
+ * Nothing here resolves the model's context window: that is seeded once at
+ * session start from the SDK model catalog.
+ */
+function applyUsageAgentEvent(input: ApplyClineSessionEventInput, event: RawClineSdkAgentEvent): void {
+	const record = asRecord(event);
+	if (!record) {
+		return;
+	}
+	const usageEvent: ClineSdkUsageAgentEvent = {
+		inputTokens: typeof record.inputTokens === "number" ? record.inputTokens : undefined,
+		outputTokens: typeof record.outputTokens === "number" ? record.outputTokens : undefined,
+		cacheReadTokens: typeof record.cacheReadTokens === "number" ? record.cacheReadTokens : undefined,
+		cacheWriteTokens: typeof record.cacheWriteTokens === "number" ? record.cacheWriteTokens : undefined,
+		cost: typeof record.cost === "number" ? record.cost : undefined,
+	};
+	const usage = applyClineUsageAgentEvent(input.entry.summary.usage, usageEvent);
+	updateSummary(input.entry, { usage });
+	input.onUsageUpdated(input.taskId);
 }
 
 function emitTurnCanceled(input: ApplyClineSessionEventInput): void {

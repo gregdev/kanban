@@ -36,6 +36,7 @@ import {
 import { InterruptedSessionBadge } from "@/components/interrupted-session-badge";
 import { SessionColumnMismatchBadge } from "@/components/session-column-mismatch-badge";
 import { QueuedTaskStartBadge } from "@/components/queued-task-start-badge";
+import { TaskUsageBadge } from "@/components/task-usage-badge";
 import { NeedsInputBadge } from "@/components/needs-input-badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/components/ui/cn";
@@ -51,6 +52,7 @@ import { formatPathForDisplay } from "@/utils/path-display";
 import { useMeasure } from "@/utils/react-use";
 import { getTaskUserAttentionPrompt, isTaskAwaitingUserInput } from "@/utils/task-attention";
 import { clampTextWithInlineSuffix, getTaskDisplayTitle, getTaskPromptDescription } from "@/utils/task-prompt";
+import { hasRecordedTaskUsage } from "@/utils/task-usage";
 import { DEFAULT_TEXT_MEASURE_FONT, measureTextWidth, readElementFontShorthand } from "@/utils/text-measure";
 
 interface CardSessionActivity {
@@ -965,6 +967,11 @@ export const BoardCard = memo(function BoardCard({
 										<Bot size={12} className="shrink-0" />
 										<span className="truncate">{taskAgentSettingsLabel}</span>
 									</span>
+								</div>
+							) : null}
+							{hasRecordedTaskUsage(sessionSummary?.usage) ? (
+								<div className="mt-1">
+									<TaskUsageBadge usage={sessionSummary?.usage} />
 								</div>
 							) : null}
 							{sessionActivity ? (

@@ -1364,4 +1364,44 @@ describe("BoardCard", () => {
 		await openTaskActionsMenu(container);
 		expect(getMenuItemLabels()).toContain("Resume interrupted session");
 	});
+
+	it("shows a compact context-usage badge for a session that reported usage", async () => {
+		await act(async () => {
+			renderCard(
+				<BoardCard
+					card={createCard()}
+					index={0}
+					columnId="review"
+					sessionSummary={createSummary("awaiting_review", {
+						usage: {
+							inputTokens: 40_000,
+							outputTokens: 120,
+							cacheReadTokens: 8_000,
+							cacheWriteTokens: 0,
+							totalCost: 0,
+							contextTokens: 40_000,
+							contextWindowTokens: 200_000,
+						},
+					})}
+				/>,
+			);
+		});
+
+		expect(container.querySelector("[aria-label='Context usage 20%']")).toBeTruthy();
+	});
+
+	it("omits the context-usage badge when the session has no recorded usage", async () => {
+		await act(async () => {
+			renderCard(
+				<BoardCard
+					card={createCard()}
+					index={0}
+					columnId="review"
+					sessionSummary={createSummary("awaiting_review")}
+				/>,
+			);
+		});
+
+		expect(container.querySelector("[aria-label^='Context usage']")).toBeNull();
+	});
 });

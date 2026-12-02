@@ -326,6 +326,37 @@ export const runtimeTaskTurnCheckpointSchema = z.object({
 });
 export type RuntimeTaskTurnCheckpoint = z.infer<typeof runtimeTaskTurnCheckpointSchema>;
 
+/**
+ * Accumulated token and cost usage for one task session.
+ *
+ * Owned by the runtime, not the board: it lives on the session summary (the
+ * `sessions.json` record the Cline session service already persists next to
+ * state and mode) and is projected into the board snapshot for display. Token
+ * totals come from the SDK's `usage` agent events through the SDK's own
+ * `accumulateUsageTotals`; `totalCost` is the SDK-normalized USD cost and stays
+ * `0` for providers where the SDK cannot resolve one.
+ */
+export const runtimeTaskSessionUsageSchema = z.object({
+	inputTokens: z.number().int().nonnegative().default(0),
+	outputTokens: z.number().int().nonnegative().default(0),
+	cacheReadTokens: z.number().int().nonnegative().default(0),
+	cacheWriteTokens: z.number().int().nonnegative().default(0),
+	/** USD cost accumulated from the SDK. `0` means "not resolved", so never render it as $0.00. */
+	totalCost: z.number().nonnegative().default(0),
+	/**
+	 * Prompt size of the most recent model request. `null` until a request has
+	 * reported usage.
+	 */
+	contextTokens: z.number().int().nonnegative().nullable().default(null),
+	/**
+	 * Model context window resolved from the installed SDK model catalog.
+	 * `null` when the catalog has no entry for the model: the UI then shows
+	 * tokens instead of a percentage rather than guessing a window.
+	 */
+	contextWindowTokens: z.number().int().positive().nullable().default(null),
+});
+export type RuntimeTaskSessionUsage = z.infer<typeof runtimeTaskSessionUsageSchema>;
+
 export const runtimeTaskSessionSummarySchema = z.object({
 	taskId: z.string(),
 	state: runtimeTaskSessionStateSchema,
@@ -348,6 +379,12 @@ export const runtimeTaskSessionSummarySchema = z.object({
 	 * Older persisted summaries do not carry it, so it stays optional.
 	 */
 	interruption: runtimeTaskSessionInterruptionSchema.nullable().optional(),
+	/**
+	 * Accumulated tokens/cost for this task session. Runtime-owned: written with
+	 * `sessions.json`, never from board state, so a UI or CLI save cannot race
+	 * or overwrite it with a stale card value. Older summaries omit it.
+	 */
+	usage: runtimeTaskSessionUsageSchema.nullable().optional(),
 });
 export type RuntimeTaskSessionSummary = z.infer<typeof runtimeTaskSessionSummarySchema>;
 
