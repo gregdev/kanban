@@ -1,6 +1,11 @@
 // Service worker for the Kanban PWA.
 // Catches navigation failures (server not running / crashed) and serves a
 // branded fallback page that auto-refreshes once the server is reachable.
+//
+// There is deliberately no precache/cache list here, and /manifest.json must
+// never be added to one. Behind a Cloudflare Access tunnel an unauthenticated
+// manifest request is answered with an Access login page, so a precached copy
+// of that HTML would poison installs until the service worker is unregistered.
 
 const FALLBACK_HTML = `<!doctype html>
 <html lang="en">

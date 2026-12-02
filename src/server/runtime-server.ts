@@ -450,7 +450,7 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 			const asset = await readAsset(webUiDir, pathname);
 			res.writeHead(200, {
 				"Content-Type": asset.contentType,
-				"Cache-Control": "no-store",
+				"Cache-Control": asset.cacheControl,
 			});
 			res.end(asset.content);
 		} catch {

@@ -3,6 +3,7 @@ import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { buildFaviconIco } from "../../../scripts/make-favicon.mjs";
+import { readLinkTagAttributes } from "./index-html-links";
 
 const WEB_UI_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const PUBLIC_DIR = resolve(WEB_UI_ROOT, "public");
@@ -16,9 +17,6 @@ const PNG_IHDR_CHUNK = 0x49484452;
 const ICONDIR_SIZE = 6;
 const ICONDIRENTRY_SIZE = 16;
 const ICON_TYPE_ICON = 1;
-
-const LINK_TAG_PATTERN = /<link\b[^>]*>/g;
-const ATTRIBUTE_PATTERN = /([a-zA-Z-]+)=["']([^"']*)["']/g;
 
 interface IcoEntry {
 	width: number;
@@ -39,19 +37,7 @@ interface IconLink {
 }
 
 function readIconLinks(indexHtml: string): IconLink[] {
-	// The inline-SVG icon embeds `>` characters inside its data URI, so this
-	// simple tag scan only yields fully quoted links (the file-based icons).
-	return (indexHtml.match(LINK_TAG_PATTERN) ?? [])
-		.map((tag) => {
-			const attributes: Record<string, string> = {};
-			for (const match of tag.matchAll(ATTRIBUTE_PATTERN)) {
-				const [, name, value] = match;
-				if (name !== undefined && value !== undefined) {
-					attributes[name.toLowerCase()] = value;
-				}
-			}
-			return attributes;
-		})
+	return readLinkTagAttributes(indexHtml)
 		.filter((attributes) => attributes.rel === "icon" && attributes.href !== undefined)
 		.map((attributes) => ({ href: attributes.href ?? "", type: attributes.type, sizes: attributes.sizes }));
 }

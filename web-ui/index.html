@@ -11,7 +11,26 @@
 		     above (Android Chrome/Brave build shortcut icons from the favicon). -->
 		<link rel="icon" href="/favicon.ico" sizes="any" />
 		<link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png" />
-		<link rel="manifest" href="/manifest.json" />
+		<!-- `crossorigin="use-credentials"` makes the manifest fetch a
+		     credentials-mode request, so the Cloudflare Access cookie
+		     (CF_Authorization) rides along when Kanban is served through an
+		     Access-protected tunnel. Without it the fetch is same-origin but
+		     credential-less, Access answers with its login page, and the
+		     browser reports a manifest parse error instead of offering
+		     install.
+
+		     Caveat: this only helps once the browser already holds an Access
+		     session. An installability check that runs with no session still
+		     gets a redirect to cloudflareaccess.com. The durable fix is an
+		     Access bypass policy for /manifest.json, /favicon.ico, /sw.js and
+		     the icon files - see docs/deployment.md.
+
+		     Caveat: if this ever points at a different origin (a CDN), the
+		     credentials mode additionally requires
+		     `Access-Control-Allow-Credentials: true` plus an explicit
+		     `Access-Control-Allow-Origin` value. Same-origin serving, which
+		     the runtime does, needs neither. -->
+		<link rel="manifest" href="/manifest.json" crossorigin="use-credentials" />
 		<meta name="theme-color" content="#24292E" />
 		<title>Kanban</title>
 	</head>

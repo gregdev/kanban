@@ -1,12 +1,17 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { readLinkTagAttributes } from "./index-html-links";
 
 const WEB_UI_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const PUBLIC_DIR = resolve(WEB_UI_ROOT, "public");
 const MANIFEST_PATH = resolve(PUBLIC_DIR, "manifest.json");
+const SERVICE_WORKER_PATH = resolve(PUBLIC_DIR, "sw.js");
 const INDEX_HTML_PATH = resolve(WEB_UI_ROOT, "index.html");
+
+/** Where `index.html` says the manifest lives, and where the runtime serves it. */
+const MANIFEST_URL_PATH = "/manifest.json";
 
 // W3C Web App Manifest: orientation and icon `purpose` keywords. Keep these
 // lists small on purpose - they exist to catch typos, not to model every value
@@ -122,16 +127,45 @@ describe("PWA manifest", () => {
 		expect(manifest.name).toBe("Kanban");
 		expect(manifest.short_name).toBe("Kanban");
 
-		const indexHtml = readFileSync(INDEX_HTML_PATH, "utf8");
-		expect(indexHtml).toMatch(/<title>\s*Kanban\s*<\/title>/);
-		expect(indexHtml).toContain('rel="manifest"');
+		expect(readFileSync(INDEX_HTML_PATH, "utf8")).toMatch(/<title>\s*Kanban\s*<\/title>/);
+	});
+
+	it("loads the manifest in credentials mode so an Access cookie is attached", () => {
+		const manifestLink = readLinkTagAttributes(readFileSync(INDEX_HTML_PATH, "utf8")).find(
+			(attributes) => attributes.rel === "manifest",
+		);
+		expect(manifestLink, "index.html declares a <link rel=manifest>").toBeDefined();
+		expect(manifestLink?.href).toBe(MANIFEST_URL_PATH);
+
+		// Cloudflare Access answers a credential-less manifest fetch with its
+		// login page, which the browser cannot parse as a manifest, so install
+		// is never offered. Credentials mode attaches CF_Authorization.
+		expect(manifestLink?.crossorigin, "the manifest fetch sends credentials").toBe("use-credentials");
+
+		const manifestFile = resolvePublicAsset(MANIFEST_URL_PATH);
+		expect(relative(PUBLIC_DIR, manifestFile).startsWith(".."), "the manifest ships under web-ui/public").toBe(false);
+		expect(existsSync(manifestFile), `${MANIFEST_URL_PATH} exists on disk`).toBe(true);
+	});
+
+	it("keeps the manifest out of the service worker's cache", () => {
+		// A precached Access login page would stand in for the manifest until
+		// the service worker is unregistered, so no cache list may reference it.
+		// Only comment lines mention it (the rationale in sw.js), so scan code.
+		const serviceWorkerSource = readFileSync(SERVICE_WORKER_PATH, "utf8");
+		const serviceWorkerCode = serviceWorkerSource
+			.split("\n")
+			.filter((line) => !line.trim().startsWith("//"))
+			.join("\n");
+
+		expect(serviceWorkerCode).not.toContain("manifest.json");
+		expect(serviceWorkerSource, "the service worker records why it is absent").toMatch(/precache/i);
 	});
 
 	it("brands the offline wait page as Kanban", () => {
 		// The service worker's fallback page is what an installed app shows when
 		// the runtime is stopped, so it has to use the same app name as the
 		// manifest rather than the agent brand.
-		const serviceWorkerSource = readFileSync(resolve(PUBLIC_DIR, "sw.js"), "utf8");
+		const serviceWorkerSource = readFileSync(SERVICE_WORKER_PATH, "utf8");
 		expect(serviceWorkerSource).toContain("<title>Kanban</title>");
 		expect(serviceWorkerSource).toContain("Waiting for Kanban");
 		expect(serviceWorkerSource).not.toContain("Cline");
