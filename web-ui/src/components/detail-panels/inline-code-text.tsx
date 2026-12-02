@@ -23,7 +23,7 @@ export function InlineCodeText({ content }: { content: string }): ReactElement {
 			{segments.map((segment, index) =>
 				segment.type === "code" ? (
 					// `not-italic` keeps the chip upright inside italic reasoning text.
-					<code key={index} className={cn(INLINE_CODE_CLASS_NAME, "not-italic")}>
+					<code key={index} className={cn(INLINE_CODE_CLASS_NAME, "not-italic text-text-secondary!")}>
 						{segment.value}
 					</code>
 				) : (
