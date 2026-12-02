@@ -25,6 +25,7 @@ import {
 	hasPromptedForBrowserNotificationPermission,
 	requestBrowserNotificationPermission,
 } from "@/utils/notification-permission";
+import { useLatestRef } from "@/utils/react-use";
 
 // Clearing the Done column fires stopTaskSession + cleanupTaskWorkspace per task.
 // The tRPC client batches same-tick calls into one request, so an unbounded
@@ -117,6 +118,13 @@ export function useBoardInteractions({
 		Record<string, PendingProgrammaticStartMoveCompletion>
 	>({});
 	const [moveToTrashLoadingById, setMoveToTrashLoadingById] = useState<Record<string, boolean>>({});
+	// Handlers below are passed down to every board card, so they must keep their
+	// identity across board changes or `React.memo` on the card is defeated and
+	// all ~50 cards re-render on every state update. They read the latest board
+	// (and selection) from refs instead of closing over it.
+	const latestBoardRef = useLatestRef(board);
+	const latestSelectedCardRef = useLatestRef(selectedCard);
+	const latestSelectedTaskIdRef = useLatestRef(selectedTaskId);
 	const {
 		handleProgrammaticCardMoveReady,
 		setRequestMoveTaskToTrashHandler,
@@ -309,7 +317,7 @@ export function useBoardInteractions({
 					timeout: 7000,
 				});
 			}
-			if (selectedTaskId === taskId) {
+			if (latestSelectedTaskIdRef.current === taskId) {
 				if (ensured.response) {
 					setTaskWorkspaceInfo({
 						taskId,
@@ -353,12 +361,12 @@ export function useBoardInteractions({
 			}
 			return true;
 		},
-		[ensureTaskWorkspace, fetchTaskWorkspaceInfo, selectedTaskId, setBoard, startTaskSession],
+		[ensureTaskWorkspace, fetchTaskWorkspaceInfo, latestSelectedTaskIdRef, setBoard, startTaskSession],
 	);
 
 	const startBacklogTaskImmediately = useCallback(
 		async (task: BoardCard): Promise<boolean> => {
-			const selection = findCardSelection(board, task.id);
+			const selection = findCardSelection(latestBoardRef.current, task.id);
 			if (!selection || selection.column.id !== "backlog") {
 				return false;
 			}
@@ -376,12 +384,12 @@ export function useBoardInteractions({
 				optimisticMove: true,
 			});
 		},
-		[board, kickoffTaskInProgress, setBoard],
+		[kickoffTaskInProgress, latestBoardRef, setBoard],
 	);
 
 	const startBacklogTaskWithAnimation = useCallback(
 		async (task: BoardCard): Promise<boolean> => {
-			if (selectedCard) {
+			if (latestSelectedCardRef.current) {
 				return startBacklogTaskImmediately(task);
 			}
 
@@ -417,7 +425,7 @@ export function useBoardInteractions({
 		[
 			kickoffTaskInProgress,
 			resolvePendingProgrammaticStartMove,
-			selectedCard,
+			latestSelectedCardRef,
 			startBacklogTaskImmediately,
 			tryProgrammaticCardMove,
 			waitForBacklogCardHeightToSettle,
@@ -543,7 +551,7 @@ export function useBoardInteractions({
 				result.draggableId,
 			);
 
-			const applied = applyDragResult(board, result, { programmaticCardMoveInFlight });
+			const applied = applyDragResult(latestBoardRef.current, result, { programmaticCardMoveInFlight });
 
 			const moveEvent = applied.moveEvent;
 			if (!moveEvent) {
@@ -603,9 +611,9 @@ export function useBoardInteractions({
 			resolvePendingProgrammaticStartMove(moveEvent.taskId, false);
 		},
 		[
-			board,
 			consumeProgrammaticCardMove,
 			kickoffTaskInProgress,
+			latestBoardRef,
 			maybeRequestNotificationPermissionForTaskStart,
 			requestMoveTaskToTrash,
 			resumeTaskSession,
@@ -618,25 +626,27 @@ export function useBoardInteractions({
 
 	const handleStartTask = useCallback(
 		(taskId: string) => {
-			const selection = findCardSelection(board, taskId);
+			const selection = findCardSelection(latestBoardRef.current, taskId);
 			if (!selection || selection.column.id !== "backlog") {
 				return;
 			}
 			maybeRequestNotificationPermissionForTaskStart();
 			void startBacklogTaskWithAnimation(selection.card);
 		},
-		[board, maybeRequestNotificationPermissionForTaskStart, startBacklogTaskWithAnimation],
+		[latestBoardRef, maybeRequestNotificationPermissionForTaskStart, startBacklogTaskWithAnimation],
 	);
 
 	const handleStartAllBacklogTasks = useCallback(
 		(taskIds?: string[]) => {
 			const requestedTaskIds =
-				taskIds ?? board.columns.find((column) => column.id === "backlog")?.cards.map((card) => card.id) ?? [];
+				taskIds ??
+				latestBoardRef.current.columns.find((column) => column.id === "backlog")?.cards.map((card) => card.id) ??
+				[];
 			if (requestedTaskIds.length === 0) {
 				return;
 			}
 
-			let nextBoard = board;
+			let nextBoard = latestBoardRef.current;
 			const pendingStarts: BoardCard[] = [];
 			const startedTaskIds = new Set<string>();
 
@@ -671,7 +681,7 @@ export function useBoardInteractions({
 				void kickoffTaskInProgress(task, task.id, "backlog");
 			}
 		},
-		[board, kickoffTaskInProgress, maybeRequestNotificationPermissionForTaskStart, setBoard],
+		[kickoffTaskInProgress, latestBoardRef, maybeRequestNotificationPermissionForTaskStart, setBoard],
 	);
 
 	const handleDetailTaskDragEnd = useCallback(
@@ -683,14 +693,14 @@ export function useBoardInteractions({
 
 	const handleCardSelect = useCallback(
 		(taskId: string) => {
-			const selection = findCardSelection(board, taskId);
+			const selection = findCardSelection(latestBoardRef.current, taskId);
 			if (!selection) {
 				return;
 			}
 			setSelectedTaskId(taskId);
 			setIsGitHistoryOpen(false);
 		},
-		[board, setIsGitHistoryOpen, setSelectedTaskId],
+		[latestBoardRef, setIsGitHistoryOpen, setSelectedTaskId],
 	);
 
 	const handleMoveToTrash = useCallback(() => {
@@ -711,7 +721,7 @@ export function useBoardInteractions({
 			if (moveToTrashLoadingByIdRef.current[taskId]) {
 				return;
 			}
-			const columnId = getTaskColumnId(board, taskId);
+			const columnId = getTaskColumnId(latestBoardRef.current, taskId);
 			if (!columnId || columnId === "trash") {
 				return;
 			}
@@ -720,12 +730,12 @@ export function useBoardInteractions({
 				setTaskMoveToTrashLoading(taskId, false);
 			});
 		},
-		[board, requestMoveTaskToTrashWithAnimation, setTaskMoveToTrashLoading],
+		[latestBoardRef, requestMoveTaskToTrashWithAnimation, setTaskMoveToTrashLoading],
 	);
 
 	const handleResumeTaskSession = useCallback(
 		(taskId: string) => {
-			const selection = findCardSelection(board, taskId);
+			const selection = findCardSelection(latestBoardRef.current, taskId);
 			if (!selection) {
 				return;
 			}
@@ -743,7 +753,7 @@ export function useBoardInteractions({
 				return;
 			}
 
-			const moved = moveTaskToColumn(board, taskId, "review", { insertAtTop: true });
+			const moved = moveTaskToColumn(latestBoardRef.current, taskId, "review", { insertAtTop: true });
 			if (!moved.moved) {
 				return;
 			}
@@ -754,7 +764,7 @@ export function useBoardInteractions({
 			}
 			void resumeTaskSession(movedSelection.card, taskId, { restoreFromTrash: true });
 		},
-		[board, resumeTaskSession, setBoard, tryProgrammaticCardMove],
+		[latestBoardRef, resumeTaskSession, setBoard, tryProgrammaticCardMove],
 	);
 
 	const handleCancelAutomaticTaskAction = useCallback(

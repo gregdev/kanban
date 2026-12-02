@@ -19,7 +19,7 @@ import {
 	Trash2,
 } from "lucide-react";
 import type { KeyboardEvent, MouseEvent } from "react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { BoardCardOverflowMenu } from "@/components/board-card-overflow-menu";
 import { ContextMenuArea } from "@/components/ui/context-menu";
@@ -235,7 +235,16 @@ function getCardSessionActivity(summary: RuntimeTaskSessionSummary | undefined):
 	return null;
 }
 
-export function BoardCard({
+/**
+ * One board card. Every prop is a scalar, a reference that only changes when
+ * that card changes (`card`, `sessionSummary`, `nextUpTasks`, `waitingOnTasks`),
+ * or a stable handler, so the default shallow memo comparison is enough to skip
+ * a re-render when the board re-renders for another card, a session tick, or an
+ * unrelated loading flag. Call sites must keep those inputs stable - see
+ * `board-column.tsx` for the per-card click handler and `kanban-board.tsx` for
+ * the "Up next" / "Waiting on" lists.
+ */
+export const BoardCard = memo(function BoardCard({
 	card,
 	index,
 	columnId,
@@ -270,7 +279,11 @@ export function BoardCard({
 	columnId: BoardColumnId;
 	sessionSummary?: RuntimeTaskSessionSummary;
 	selected?: boolean;
-	onClick?: () => void;
+	/**
+	 * Receives the card so a parent can hand one stable handler to every card
+	 * instead of allocating a closure per card per render.
+	 */
+	onClick?: (card: BoardCardModel) => void;
 	onStart?: (taskId: string) => void;
 	onMoveToTrash?: (taskId: string) => void;
 	onResumeSession?: (taskId: string) => void;
@@ -540,7 +553,7 @@ export function BoardCard({
 				// the way into the card detail view (prompt, base ref, agent).
 				label: columnId === "backlog" ? "Edit task details" : "Open details",
 				icon: columnId === "backlog" ? SquarePen : ExternalLink,
-				onSelect: onClick,
+				onSelect: () => onClick(card),
 			});
 		}
 		if (onSaveTitle) {
@@ -635,8 +648,7 @@ export function BoardCard({
 	}, [
 		canBeginDependencyLink,
 		cancelAutomaticActionLabel,
-		card.id,
-		card.title,
+		card,
 		columnId,
 		isAnyGitActionLoading,
 		isInterruptedSession,
@@ -705,7 +717,7 @@ export function BoardCard({
 								return;
 							}
 							if (!snapshot.isDragging && onClick) {
-								onClick();
+								onClick(card);
 							}
 						}}
 						style={{
@@ -1044,4 +1056,4 @@ export function BoardCard({
 			}}
 		</Draggable>
 	);
-}
+});

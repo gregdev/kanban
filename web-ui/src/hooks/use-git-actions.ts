@@ -19,6 +19,7 @@ import {
 import type { SendTerminalInputOptions } from "@/terminal/terminal-input";
 import type { BoardCard, BoardData, CardSelection } from "@/types";
 import { isPendingGitActionStale } from "@/types";
+import { useLatestRef } from "@/utils/react-use";
 
 type TaskGitActionSource = "card" | "agent";
 
@@ -106,6 +107,10 @@ export function useGitActions({
 		message: string;
 		output: string;
 	} | null>(null);
+	// `handleCommitTask` / `handleOpenPrTask` are card props, so they must keep
+	// their identity across board and loading-state changes; read both from refs.
+	const latestBoardRef = useLatestRef(board);
+	const latestTaskGitActionLoadingRef = useLatestRef(taskGitActionLoadingByTaskId);
 	const homeGitSummary = useHomeGitSummaryValue();
 	const homeGitStateVersion = useHomeGitStateVersionValue();
 	const selectedTaskWorkspaceSnapshot = useTaskWorkspaceSnapshotValue(selectedCard?.card.id ?? null);
@@ -220,20 +225,20 @@ export function useGitActions({
 
 	const runTaskGitAction = useCallback(
 		async (taskId: string, action: TaskGitAction, source: TaskGitActionSource) => {
-			const taskLoadingState = taskGitActionLoadingByTaskId[taskId];
+			const taskLoadingState = latestTaskGitActionLoadingRef.current[taskId];
 			const actionInFlightSource = action === "commit" ? taskLoadingState?.commitSource : taskLoadingState?.prSource;
 			if (actionInFlightSource !== null && actionInFlightSource !== undefined) {
 				return false;
 			}
 			// Cross-tab/runtime lock: refuse a manual git action while another one is
 			// armed on the card. The arming state is server-side, so every actor sees it.
-			const pendingGitAction = findCardSelection(board, taskId)?.card.pendingGitAction ?? null;
+			const pendingGitAction = findCardSelection(latestBoardRef.current, taskId)?.card.pendingGitAction ?? null;
 			if (pendingGitAction && !isPendingGitActionStale(pendingGitAction)) {
 				return false;
 			}
 			setTaskGitActionLoading(taskId, action, source);
 			try {
-				const selection = findCardSelection(board, taskId);
+				const selection = findCardSelection(latestBoardRef.current, taskId);
 				if (!selection) {
 					showAppToast({
 						intent: "danger",
@@ -334,14 +339,14 @@ export function useGitActions({
 			}
 		},
 		[
-			board,
 			fetchTaskWorkspaceInfo,
+			latestBoardRef,
+			latestTaskGitActionLoadingRef,
 			runtimeProjectConfig,
 			sendTaskChatMessage,
 			sendTaskSessionInput,
 			setTaskGitActionLoading,
 			shouldUseClineChatForTaskGitActions,
-			taskGitActionLoadingByTaskId,
 		],
 	);
 

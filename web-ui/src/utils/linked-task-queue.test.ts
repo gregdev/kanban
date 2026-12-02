@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { BoardCard, BoardColumnId, BoardData } from "@/types";
-import { getLinkedTaskQueue, type WaitingOnTask } from "@/utils/linked-task-queue";
+import { getLinkedTaskQueue, reuseUnchangedLinkedTaskQueue, type WaitingOnTask } from "@/utils/linked-task-queue";
 
 const COLUMN_ORDER: BoardColumnId[] = ["backlog", "in_progress", "review", "trash"];
 
@@ -279,5 +279,61 @@ describe("getLinkedTaskQueue waiting-on direction", () => {
 		});
 
 		expect(getLinkedTaskQueue(board).waitingOnTasksByTaskId.size).toBe(0);
+	});
+});
+
+describe("reuseUnchangedLinkedTaskQueue", () => {
+	function createQueueBoard(): BoardData {
+		return createBoard({
+			tasksByColumn: {
+				backlog: ["waiting-task"],
+				review: ["gating-task"],
+			},
+			dependencies: [["waiting-task", "gating-task"]],
+		});
+	}
+
+	it("keeps both list directions when the board is rebuilt unchanged", () => {
+		const board = createQueueBoard();
+		const previous = getLinkedTaskQueue(board);
+		const rebuilt = getLinkedTaskQueue(board);
+
+		// Fresh lists from the rebuilt board would look like changed props to a
+		// memoized card, even though the queued and waited-on cards are the same.
+		expect(rebuilt.nextUpTasksByTaskId.get("gating-task")).not.toBe(previous.nextUpTasksByTaskId.get("gating-task"));
+		expect(rebuilt.waitingOnTasksByTaskId.get("waiting-task")).not.toBe(
+			previous.waitingOnTasksByTaskId.get("waiting-task"),
+		);
+
+		const stable = reuseUnchangedLinkedTaskQueue(previous, rebuilt);
+
+		expect(stable.nextUpTasksByTaskId.get("gating-task")).toBe(previous.nextUpTasksByTaskId.get("gating-task"));
+		expect(stable.waitingOnTasksByTaskId.get("waiting-task")).toBe(
+			previous.waitingOnTasksByTaskId.get("waiting-task"),
+		);
+	});
+
+	it("replaces a list whose cards changed", () => {
+		const board = createQueueBoard();
+		const previous = getLinkedTaskQueue(board);
+		// Renaming a queued task keeps it in the same place but gives it a new card
+		// object, so the gating card has to re-render with the new title.
+		const renamedBoard = createBoard({
+			tasksByColumn: {
+				backlog: ["waiting-task"],
+				review: ["gating-task"],
+			},
+			dependencies: [["waiting-task", "gating-task"]],
+		});
+		const backlogCard = renamedBoard.columns[0]?.cards[0];
+		if (!backlogCard) {
+			throw new Error("Expected a backlog card.");
+		}
+		backlogCard.title = "Renamed";
+
+		const next = reuseUnchangedLinkedTaskQueue(previous, getLinkedTaskQueue(renamedBoard));
+
+		expect(next.nextUpTasksByTaskId.get("gating-task")).not.toBe(previous.nextUpTasksByTaskId.get("gating-task"));
+		expect(taskIds(next.nextUpTasksByTaskId.get("gating-task"))).toEqual(["waiting-task"]);
 	});
 });

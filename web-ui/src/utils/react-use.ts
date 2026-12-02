@@ -1,10 +1,11 @@
 import type { DependencyList, Dispatch, SetStateAction } from "react";
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import {
 	useCopyToClipboard as useReactUseCopyToClipboard,
 	useDebounce as useReactUseDebounce,
 	useEvent as useReactUseEvent,
 	useInterval as useReactUseInterval,
+	useLatest as useReactUseLatest,
 	useLocalStorage as useReactUseLocalStorage,
 	useMeasure as useReactUseMeasure,
 	useMedia as useReactUseMedia,
@@ -118,4 +119,32 @@ export function useUnmount(fn: () => void): void {
 
 export function useMedia(query: string, defaultState?: boolean): boolean {
 	return useReactUseMedia(query, defaultState);
+}
+
+/**
+ * A ref that always holds the latest committed value. Use it to read current
+ * state inside a callback that must not be recreated when that state changes
+ * (a board-derived handler, for example), instead of adding it to the
+ * callback's dependency list.
+ */
+export function useLatestRef<T>(value: T): { readonly current: T } {
+	return useReactUseLatest(value);
+}
+
+/**
+ * A callback with a stable identity that always runs the latest render's
+ * closure. `useCallback` cannot do this: its identity changes with every
+ * dependency, which defeats `React.memo` on the children receiving it. Event
+ * handlers are invoked after commit, so the ref always holds the current
+ * callback by the time it runs.
+ */
+export function useStableCallback<T extends (...args: never[]) => unknown>(callback: T): T {
+	const callbackRef = useLatestRef(callback);
+	const stableRef = useRef<T | null>(null);
+	if (stableRef.current === null) {
+		// `Parameters`/`ReturnType` erase the generic's rest parameter, so the
+		// forwarding function has to be asserted back to the original type.
+		stableRef.current = ((...args: Parameters<T>) => callbackRef.current(...args)) as unknown as T;
+	}
+	return stableRef.current;
 }

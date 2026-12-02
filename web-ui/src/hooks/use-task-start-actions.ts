@@ -5,6 +5,7 @@ import { showAppToast } from "@/components/app-toaster";
 import { findCardSelection } from "@/state/board-state";
 import type { BoardData } from "@/types";
 import { getLinkedTaskQueue, type WaitingOnTask } from "@/utils/linked-task-queue";
+import { useLatestRef } from "@/utils/react-use";
 import { getTaskDisplayTitle } from "@/utils/task-prompt";
 
 interface UseTaskStartActionsInput {
@@ -116,11 +117,14 @@ export function useTaskStartActions({
 	setSelectedTaskId,
 }: UseTaskStartActionsInput): UseTaskStartActionsResult {
 	const [pendingTaskStartAfterCreateIds, setPendingTaskStartAfterCreateIds] = useState<string[] | null>(null);
+	// These handlers are card props, so they read the board from a ref: closing
+	// over it would give every card a new `onStart` on each board change.
+	const latestBoardRef = useLatestRef(board);
 
 	const startBacklogTasks = useCallback(
 		(taskIds: string[]) => {
 			const backlogTaskIds = [...new Set(taskIds.filter((taskId) => taskId.trim().length > 0))].filter((taskId) => {
-				const selection = findCardSelection(board, taskId);
+				const selection = findCardSelection(latestBoardRef.current, taskId);
 				return selection?.column.id === "backlog";
 			});
 
@@ -138,30 +142,30 @@ export function useTaskStartActions({
 			}
 			handleStartAllBacklogTasks(backlogTaskIds);
 		},
-		[board, handleStartAllBacklogTasks, handleStartTask],
+		[handleStartAllBacklogTasks, handleStartTask, latestBoardRef],
 	);
 
 	const handleStartTaskFromBoard = useCallback(
 		(taskId: string) => {
-			const selection = findCardSelection(board, taskId);
+			const selection = findCardSelection(latestBoardRef.current, taskId);
 			if (!selection || selection.column.id !== "backlog") {
 				handleStartTask(taskId);
 				return;
 			}
 			// Starting a queued dependent by hand is legitimate, but it pre-empts
 			// the auto-start and nothing else on screen says the task was waiting.
-			const waitingOnTasks = getLinkedTaskQueue(board).waitingOnTasksByTaskId.get(taskId) ?? [];
+			const waitingOnTasks = getLinkedTaskQueue(latestBoardRef.current).waitingOnTasksByTaskId.get(taskId) ?? [];
 			startBacklogTasks([taskId]);
 			const message = formatDependencyPreemptedMessage(waitingOnTasks);
 			if (message) {
 				showAppToast({ message, timeout: 6000 });
 			}
 		},
-		[board, handleStartTask, startBacklogTasks],
+		[handleStartTask, latestBoardRef, startBacklogTasks],
 	);
 
 	const handleStartAllBacklogTasksFromBoard = useCallback(() => {
-		const plan = getBacklogStartPlan(board);
+		const plan = getBacklogStartPlan(latestBoardRef.current);
 		if (plan.startableTaskIds.length > 0) {
 			startBacklogTasks(plan.startableTaskIds);
 		}
@@ -172,7 +176,7 @@ export function useTaskStartActions({
 		if (message) {
 			showAppToast({ message, timeout: 6000 });
 		}
-	}, [board, startBacklogTasks]);
+	}, [latestBoardRef, startBacklogTasks]);
 
 	const handleCreateAndStartTask = useCallback(
 		(options?: { keepDialogOpen?: boolean }): string | null => {

@@ -93,3 +93,57 @@ export function getLinkedTaskQueue(board: BoardData): LinkedTaskQueue {
 
 	return queue;
 }
+
+function areSameLists<T>(
+	previousTasks: T[],
+	nextTasks: T[],
+	isSameTask: (previousTask: T, nextTask: T) => boolean,
+): boolean {
+	if (previousTasks.length !== nextTasks.length) {
+		return false;
+	}
+	for (let index = 0; index < previousTasks.length; index += 1) {
+		const previousTask = previousTasks[index];
+		const nextTask = nextTasks[index];
+		if (previousTask === undefined || nextTask === undefined || !isSameTask(previousTask, nextTask)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+function reuseUnchangedLists<T>(
+	previous: ReadonlyMap<string, T[]>,
+	next: ReadonlyMap<string, T[]>,
+	isSameTask: (previousTask: T, nextTask: T) => boolean,
+): Map<string, T[]> {
+	const stable = new Map<string, T[]>();
+	for (const [taskId, tasks] of next) {
+		const reusable = previous.get(taskId);
+		stable.set(taskId, reusable && areSameLists(reusable, tasks, isSameTask) ? reusable : tasks);
+	}
+	return stable;
+}
+
+/**
+ * `getLinkedTaskQueue` rebuilds both list directions on every board change, so a
+ * card that gates linked backlog tasks (`nextUpTasks`) or waits on one
+ * (`waitingOnTasks`) would look changed to `React.memo` even when nothing about
+ * it changed. Keep the previous array whenever it still holds the same cards:
+ * board mutations preserve the identity of untouched cards, so a queued task
+ * whose title changed still produces a fresh list.
+ */
+export function reuseUnchangedLinkedTaskQueue(previous: LinkedTaskQueue, next: LinkedTaskQueue): LinkedTaskQueue {
+	return {
+		nextUpTasksByTaskId: reuseUnchangedLists(
+			previous.nextUpTasksByTaskId,
+			next.nextUpTasksByTaskId,
+			(previousTask, nextTask) => previousTask === nextTask,
+		),
+		waitingOnTasksByTaskId: reuseUnchangedLists(
+			previous.waitingOnTasksByTaskId,
+			next.waitingOnTasksByTaskId,
+			(previousTask, nextTask) => previousTask.card === nextTask.card && previousTask.columnId === nextTask.columnId,
+		),
+	};
+}

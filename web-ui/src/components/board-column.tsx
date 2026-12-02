@@ -10,6 +10,7 @@ import type { RuntimeTaskSessionSummary } from "@/runtime/types";
 import { isCardDropDisabled, type ProgrammaticCardMoveInFlight } from "@/state/drag-rules";
 import type { BoardCard as BoardCardModel, BoardColumnId, BoardColumn as BoardColumnModel } from "@/types";
 import type { WaitingOnTask } from "@/utils/linked-task-queue";
+import { useStableCallback } from "@/utils/react-use";
 import { isTaskAwaitingUserInput } from "@/utils/task-attention";
 
 export function BoardColumn({
@@ -94,6 +95,16 @@ export function BoardColumn({
 	const isDropDisabled = isCardDropDisabled(column.id, activeDragSourceColumnId ?? null, {
 		activeDragTaskId,
 		programmaticCardMoveInFlight,
+	});
+	// Every card in this column shares this handler, so a memoized card's
+	// `onClick` prop keeps its identity until the column really changes. The
+	// card passes itself back rather than being captured per card.
+	const handleCardClick = useStableCallback((card: BoardCardModel) => {
+		if (column.id === "backlog") {
+			onEditTask?.(card);
+			return;
+		}
+		onCardClick?.(card);
 	});
 	const createTaskButtonText = (
 		<span className="inline-flex items-center gap-1.5">
@@ -212,13 +223,7 @@ export function BoardColumn({
 											nextUpTasks={nextUpTasksByTaskId?.get(card.id)}
 											waitingOnTasks={waitingOnTasksByTaskId?.get(card.id)}
 											onSaveTitle={onSaveTitle}
-											onClick={() => {
-												if (column.id === "backlog") {
-													onEditTask?.(card);
-													return;
-												}
-												onCardClick?.(card);
-											}}
+											onClick={handleCardClick}
 										/>,
 									);
 									draggableIndex += 1;

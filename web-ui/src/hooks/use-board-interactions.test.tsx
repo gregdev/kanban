@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useBoardInteractions } from "@/hooks/use-board-interactions";
+import { updateTaskTitle } from "@/state/board-state";
 import type { UseTaskSessionsResult } from "@/hooks/use-task-sessions";
 import type { RuntimeTaskSessionSummary } from "@/runtime/types";
 import type { BoardCard, BoardData } from "@/types";
@@ -63,7 +64,9 @@ const NOOP_SEND_TASK_INPUT = async (): Promise<{ ok: boolean }> => ({ ok: true }
 interface HookSnapshot {
 	handleResumeTaskSession: (taskId: string) => void;
 	handleStartTask: (taskId: string) => void;
+	handleStartAllBacklogTasks: (taskIds?: string[]) => void;
 	handleCardSelect: (taskId: string) => void;
+	handleMoveCardToTrash: (taskId: string) => void;
 	handleConfirmClearTrash: () => void;
 }
 
@@ -133,13 +136,17 @@ function HookHarness({
 		onSnapshot?.({
 			handleResumeTaskSession: actions.handleResumeTaskSession,
 			handleStartTask: actions.handleStartTask,
+			handleStartAllBacklogTasks: actions.handleStartAllBacklogTasks,
 			handleCardSelect: actions.handleCardSelect,
+			handleMoveCardToTrash: actions.handleMoveCardToTrash,
 			handleConfirmClearTrash: actions.handleConfirmClearTrash,
 		});
 	}, [
 		actions.handleCardSelect,
 		actions.handleConfirmClearTrash,
+		actions.handleMoveCardToTrash,
 		actions.handleResumeTaskSession,
+		actions.handleStartAllBacklogTasks,
 		actions.handleStartTask,
 		onSnapshot,
 	]);
@@ -846,5 +853,62 @@ describe("useBoardInteractions", () => {
 		expect(nextBoard?.columns.find((column) => column.id === "trash")?.cards).toEqual([]);
 		expect(stopTaskSession).not.toHaveBeenCalled();
 		expect(cleanupTaskWorkspace).not.toHaveBeenCalled();
+	});
+
+	it("keeps the handlers it passes to cards stable when the board changes", async () => {
+		useProgrammaticCardMovesMock.mockReturnValue({
+			handleProgrammaticCardMoveReady: () => {},
+			setRequestMoveTaskToTrashHandler: () => {},
+			tryProgrammaticCardMove: () => "unavailable" as const,
+			consumeProgrammaticCardMove: () => ({}),
+			resolvePendingProgrammaticTrashMove: () => {},
+			waitForProgrammaticCardMoveAvailability: async () => {},
+			resetProgrammaticCardMoves: () => {},
+			requestMoveTaskToTrashWithAnimation: async () => {},
+			programmaticCardMoveCycle: 0,
+		});
+		useLinkedBacklogTaskActionsMock.mockReturnValue({
+			handleCreateDependency: () => {},
+			handleDeleteDependency: () => {},
+			confirmMoveTaskToTrash: async () => {},
+			requestMoveTaskToTrash: async () => {},
+		});
+
+		const setBoard = vi.fn<Dispatch<SetStateAction<BoardData>>>(() => {});
+		const ensureTaskWorkspace = vi.fn(async () => ({ ok: true as const }));
+		const startTaskSession = vi.fn(async () => ({ ok: true as const }));
+		const snapshots: HookSnapshot[] = [];
+		const renderHarness = async (board: BoardData): Promise<void> => {
+			await act(async () => {
+				root.render(
+					<HookHarness
+						board={board}
+						setBoard={setBoard}
+						ensureTaskWorkspace={ensureTaskWorkspace}
+						startTaskSession={startTaskSession}
+						onSnapshot={(snapshot) => {
+							snapshots.push(snapshot);
+						}}
+					/>,
+				);
+			});
+		};
+
+		await renderHarness(createBoard());
+		const firstSnapshot = snapshots.at(-1);
+		if (!firstSnapshot) {
+			throw new Error("Expected a hook snapshot.");
+		}
+
+		await renderHarness(updateTaskTitle(createBoard(), "task-1", "Renamed task").board);
+		expect(snapshots.length).toBeGreaterThan(1);
+
+		for (const snapshot of snapshots) {
+			expect(snapshot.handleStartTask).toBe(firstSnapshot.handleStartTask);
+			expect(snapshot.handleStartAllBacklogTasks).toBe(firstSnapshot.handleStartAllBacklogTasks);
+			expect(snapshot.handleCardSelect).toBe(firstSnapshot.handleCardSelect);
+			expect(snapshot.handleMoveCardToTrash).toBe(firstSnapshot.handleMoveCardToTrash);
+			expect(snapshot.handleResumeTaskSession).toBe(firstSnapshot.handleResumeTaskSession);
+		}
 	});
 });
