@@ -25,6 +25,7 @@ import { BoardCardOverflowMenu } from "@/components/board-card-overflow-menu";
 import { ContextMenuArea } from "@/components/ui/context-menu";
 import { type MenuItemSpec, type MenuSectionSpec } from "@/components/ui/menu-sections";
 import { NextUpTasksBadge } from "@/components/dependencies/next-up-tasks-badge";
+import { WaitingOnTasksBadge } from "@/components/dependencies/waiting-on-tasks-badge";
 import {
 	formatClineReasoningEffortLabel,
 	formatClineSelectedModelButtonText,
@@ -40,6 +41,7 @@ import type { RuntimeTaskSessionSummary } from "@/runtime/types";
 import { useTaskWorkspaceSnapshotValue } from "@/stores/workspace-metadata-store";
 import type { BoardCard as BoardCardModel, BoardColumnId } from "@/types";
 import { getTaskAutoReviewCancelButtonLabel } from "@/types";
+import type { WaitingOnTask } from "@/utils/linked-task-queue";
 import { formatPathForDisplay } from "@/utils/path-display";
 import { useMeasure } from "@/utils/react-use";
 import { getTaskUserAttentionPrompt, isTaskAwaitingUserInput } from "@/utils/task-attention";
@@ -261,6 +263,7 @@ export function BoardCard({
 	workspacePath,
 	defaultClineModelId = null,
 	nextUpTasks,
+	waitingOnTasks,
 }: {
 	card: BoardCardModel;
 	index: number;
@@ -292,6 +295,7 @@ export function BoardCard({
 	workspacePath?: string | null;
 	defaultClineModelId?: string | null;
 	nextUpTasks?: BoardCardModel[];
+	waitingOnTasks?: WaitingOnTask[];
 }): React.ReactElement {
 	const [isHovered, setIsHovered] = useState(false);
 	const [isEditingTitle, setIsEditingTitle] = useState(false);
@@ -824,6 +828,11 @@ export function BoardCard({
 							{isInterruptedSession ? (
 								<div className="mt-1.5">
 									<InterruptedSessionBadge interruption={sessionSummary?.interruption} />
+								</div>
+							) : null}
+							{waitingOnTasks && waitingOnTasks.length > 0 ? (
+								<div className="mt-1.5">
+									<WaitingOnTasksBadge tasks={waitingOnTasks} />
 								</div>
 							) : null}
 							{nextUpTasks && nextUpTasks.length > 0 ? (

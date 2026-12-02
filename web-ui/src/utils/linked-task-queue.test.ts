@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { BoardCard, BoardColumnId, BoardData } from "@/types";
-import { getNextUpTasksByTaskId } from "@/utils/linked-task-queue";
+import { getLinkedTaskQueue, type WaitingOnTask } from "@/utils/linked-task-queue";
 
 const COLUMN_ORDER: BoardColumnId[] = ["backlog", "in_progress", "review", "trash"];
 
@@ -40,7 +40,11 @@ function taskIds(tasks: BoardCard[] | undefined): string[] {
 	return (tasks ?? []).map((task) => task.id);
 }
 
-describe("getNextUpTasksByTaskId", () => {
+function waitingOnSummaries(tasks: WaitingOnTask[] | undefined): string[] {
+	return (tasks ?? []).map((task) => `${task.card.id}:${task.columnId}`);
+}
+
+describe("getLinkedTaskQueue next-up direction", () => {
 	it("queues backlog tasks behind a review task that gates them", () => {
 		const board = createBoard({
 			tasksByColumn: {
@@ -53,7 +57,7 @@ describe("getNextUpTasksByTaskId", () => {
 			],
 		});
 
-		const nextUpTasksByTaskId = getNextUpTasksByTaskId(board);
+		const { nextUpTasksByTaskId } = getLinkedTaskQueue(board);
 
 		expect(taskIds(nextUpTasksByTaskId.get("task-a"))).toEqual(["task-b", "task-c"]);
 	});
@@ -67,7 +71,7 @@ describe("getNextUpTasksByTaskId", () => {
 			dependencies: [["task-b", "task-a"]],
 		});
 
-		expect(taskIds(getNextUpTasksByTaskId(board).get("task-a"))).toEqual(["task-b"]);
+		expect(taskIds(getLinkedTaskQueue(board).nextUpTasksByTaskId.get("task-a"))).toEqual(["task-b"]);
 	});
 
 	it("preserves backlog order rather than dependency creation order", () => {
@@ -82,7 +86,7 @@ describe("getNextUpTasksByTaskId", () => {
 			],
 		});
 
-		expect(taskIds(getNextUpTasksByTaskId(board).get("task-a"))).toEqual(["task-c", "task-b"]);
+		expect(taskIds(getLinkedTaskQueue(board).nextUpTasksByTaskId.get("task-a"))).toEqual(["task-c", "task-b"]);
 	});
 
 	it("ignores links between two backlog tasks", () => {
@@ -93,7 +97,7 @@ describe("getNextUpTasksByTaskId", () => {
 			dependencies: [["task-b", "task-a"]],
 		});
 
-		expect(getNextUpTasksByTaskId(board).size).toBe(0);
+		expect(getLinkedTaskQueue(board).nextUpTasksByTaskId.size).toBe(0);
 	});
 
 	it("ignores links to done tasks and non-backlog waiting tasks", () => {
@@ -110,7 +114,7 @@ describe("getNextUpTasksByTaskId", () => {
 			],
 		});
 
-		expect(getNextUpTasksByTaskId(board).size).toBe(0);
+		expect(getLinkedTaskQueue(board).nextUpTasksByTaskId.size).toBe(0);
 	});
 
 	it("ignores dependencies that reference missing tasks", () => {
@@ -121,7 +125,7 @@ describe("getNextUpTasksByTaskId", () => {
 			dependencies: [["missing-task", "task-a"]],
 		});
 
-		expect(getNextUpTasksByTaskId(board).size).toBe(0);
+		expect(getLinkedTaskQueue(board).nextUpTasksByTaskId.size).toBe(0);
 	});
 
 	it("attributes queued tasks to each gating task independently", () => {
@@ -136,9 +140,144 @@ describe("getNextUpTasksByTaskId", () => {
 			],
 		});
 
-		const nextUpTasksByTaskId = getNextUpTasksByTaskId(board);
+		const { nextUpTasksByTaskId } = getLinkedTaskQueue(board);
 
 		expect(taskIds(nextUpTasksByTaskId.get("task-a"))).toEqual(["task-b"]);
 		expect(taskIds(nextUpTasksByTaskId.get("task-d"))).toEqual(["task-c"]);
+	});
+});
+
+describe("getLinkedTaskQueue waiting-on direction", () => {
+	it("reports the prerequisite queueing a backlog task, with its column", () => {
+		// The reported case: a backlog task queued behind an in-progress task.
+		const board = createBoard({
+			tasksByColumn: {
+				backlog: ["waiting-task"],
+				in_progress: ["running-task"],
+			},
+			dependencies: [["waiting-task", "running-task"]],
+		});
+
+		const { waitingOnTasksByTaskId } = getLinkedTaskQueue(board);
+
+		expect(waitingOnSummaries(waitingOnTasksByTaskId.get("waiting-task"))).toEqual(["running-task:in_progress"]);
+		expect(waitingOnTasksByTaskId.has("running-task")).toBe(false);
+	});
+
+	it("states the column of a prerequisite in each blocking column", () => {
+		const board = createBoard({
+			tasksByColumn: {
+				backlog: ["waiting-b", "waiting-i", "waiting-r", "backlog-prerequisite"],
+				in_progress: ["in-progress-prerequisite"],
+				review: ["review-prerequisite"],
+			},
+			dependencies: [
+				["waiting-b", "backlog-prerequisite"],
+				["waiting-i", "in-progress-prerequisite"],
+				["waiting-r", "review-prerequisite"],
+			],
+		});
+
+		const { waitingOnTasksByTaskId } = getLinkedTaskQueue(board);
+
+		expect(waitingOnSummaries(waitingOnTasksByTaskId.get("waiting-b"))).toEqual(["backlog-prerequisite:backlog"]);
+		expect(waitingOnSummaries(waitingOnTasksByTaskId.get("waiting-i"))).toEqual([
+			"in-progress-prerequisite:in_progress",
+		]);
+		expect(waitingOnSummaries(waitingOnTasksByTaskId.get("waiting-r"))).toEqual(["review-prerequisite:review"]);
+	});
+
+	it("lists every unfinished prerequisite in dependency order", () => {
+		const board = createBoard({
+			tasksByColumn: {
+				backlog: ["waiting-task", "backlog-prerequisite"],
+				review: ["review-prerequisite"],
+			},
+			dependencies: [
+				["waiting-task", "backlog-prerequisite"],
+				["waiting-task", "review-prerequisite"],
+			],
+		});
+
+		const { waitingOnTasksByTaskId } = getLinkedTaskQueue(board);
+
+		expect(waitingOnSummaries(waitingOnTasksByTaskId.get("waiting-task"))).toEqual([
+			"backlog-prerequisite:backlog",
+			"review-prerequisite:review",
+		]);
+	});
+
+	it("ignores a prerequisite that was already marked done", () => {
+		const board = createBoard({
+			tasksByColumn: {
+				backlog: ["waiting-task"],
+				trash: ["done-prerequisite"],
+			},
+			dependencies: [["waiting-task", "done-prerequisite"]],
+		});
+
+		expect(getLinkedTaskQueue(board).waitingOnTasksByTaskId.size).toBe(0);
+	});
+
+	it("keeps only the still-blocking prerequisites of a task", () => {
+		const board = createBoard({
+			tasksByColumn: {
+				backlog: ["waiting-task"],
+				in_progress: ["running-prerequisite"],
+				trash: ["done-prerequisite"],
+			},
+			dependencies: [
+				["waiting-task", "done-prerequisite"],
+				["waiting-task", "running-prerequisite"],
+			],
+		});
+
+		expect(waitingOnSummaries(getLinkedTaskQueue(board).waitingOnTasksByTaskId.get("waiting-task"))).toEqual([
+			"running-prerequisite:in_progress",
+		]);
+	});
+
+	it("has no entries without dependencies", () => {
+		const board = createBoard({
+			tasksByColumn: {
+				backlog: ["waiting-task"],
+				in_progress: ["running-task"],
+			},
+		});
+
+		const { nextUpTasksByTaskId, waitingOnTasksByTaskId } = getLinkedTaskQueue(board);
+
+		expect(nextUpTasksByTaskId.size).toBe(0);
+		expect(waitingOnTasksByTaskId.size).toBe(0);
+	});
+
+	it("only keys backlog tasks, because only they can be queued", () => {
+		const board = createBoard({
+			tasksByColumn: {
+				backlog: ["backlog-task"],
+				in_progress: ["running-task"],
+				review: ["review-task"],
+			},
+			dependencies: [
+				["backlog-task", "running-task"],
+				["running-task", "review-task"],
+			],
+		});
+
+		const { waitingOnTasksByTaskId } = getLinkedTaskQueue(board);
+
+		expect([...waitingOnTasksByTaskId.keys()]).toEqual(["backlog-task"]);
+		expect(waitingOnSummaries(waitingOnTasksByTaskId.get("backlog-task"))).toEqual(["running-task:in_progress"]);
+	});
+
+	it("ignores dependencies whose prerequisite is no longer on the board", () => {
+		const board = createBoard({
+			tasksByColumn: {
+				backlog: ["waiting-task"],
+			},
+			dependencies: [["waiting-task", "missing-task"]],
+		});
+
+		expect(getLinkedTaskQueue(board).waitingOnTasksByTaskId.size).toBe(0);
 	});
 });

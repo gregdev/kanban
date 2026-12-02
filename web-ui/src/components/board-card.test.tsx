@@ -288,6 +288,30 @@ describe("BoardCard", () => {
 		expect(container.textContent).toContain("Follow-up task");
 	});
 
+	it("shows what a queued backlog card is waiting on", async () => {
+		await act(async () => {
+			root.render(
+				<TooltipProvider>
+					<BoardCard
+						card={createCard()}
+						index={0}
+						columnId="backlog"
+						waitingOnTasks={[
+							{
+								card: createCard({ id: "task-2", title: "Prerequisite task", prompt: "Prerequisite task" }),
+								columnId: "in_progress",
+							},
+						]}
+					/>
+				</TooltipProvider>,
+			);
+		});
+
+		expect(container.textContent).toContain("Waiting on");
+		expect(container.textContent).toContain("Prerequisite task");
+		expect(container.textContent).toContain("(running)");
+	});
+
 	it("shows inline see more and less controls for long descriptions", async () => {
 		const description =
 			"Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau final hidden segment";

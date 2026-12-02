@@ -1,57 +1,95 @@
 import type { BoardCard, BoardColumnId, BoardData } from "@/types";
 
+/** Columns where a gating task is already running, so its dependents auto-start once it is done. */
 const AUTO_START_SOURCE_COLUMN_IDS: ReadonlySet<BoardColumnId> = new Set(["in_progress", "review"]);
 
+/** Columns where a prerequisite still blocks its dependent, because it has not finished yet. */
+const BLOCKING_COLUMN_IDS: ReadonlySet<BoardColumnId> = new Set(["backlog", "in_progress", "review"]);
+
+/** A prerequisite a backlog task is still waiting on, together with the column it sits in. */
+export interface WaitingOnTask {
+	card: BoardCard;
+	columnId: BoardColumnId;
+}
+
+export interface LinkedTaskQueue {
+	/** Gating task id -> backlog tasks queued to start once it is marked done. */
+	nextUpTasksByTaskId: Map<string, BoardCard[]>;
+	/** Waiting backlog task id -> the prerequisites it is still waiting on. */
+	waitingOnTasksByTaskId: Map<string, WaitingOnTask[]>;
+}
+
+function appendToMapValue<T>(map: Map<string, T[]>, key: string, value: T): void {
+	const values = map.get(key);
+	if (values) {
+		values.push(value);
+		return;
+	}
+	map.set(key, [value]);
+}
+
 /**
- * Groups the backlog tasks that are waiting on another task into the task that
- * gates them. When the gating task (the dependency `toTaskId`) is in progress or
- * review, the backlog task (the dependency `fromTaskId`) is queued to start as
- * soon as the gating task is moved to done.
+ * Derives both directions of the linked-task queue from a single pass over the
+ * board:
  *
- * Results are keyed by the gating task id and preserve backlog card order so the
- * UI can render a stable "Up next" list.
+ * - `nextUpTasksByTaskId` is keyed by the gating task (the dependency
+ *   `toTaskId`) and lists the backlog tasks that start once it is marked done.
+ *   Only gating tasks that are already running (`in_progress`/`review`) can
+ *   auto-start anything.
+ * - `waitingOnTasksByTaskId` is keyed by the waiting backlog task (the
+ *   dependency `fromTaskId`) and lists the prerequisites it is still waiting
+ *   on. Every prerequisite that has not finished yet (`backlog`,
+ *   `in_progress`, `review`) belongs here, because each one keeps the
+ *   dependent from auto-starting.
+ *
+ * Backlog card order is preserved for the gating direction and dependency
+ * order is preserved for the waiting direction, so the UI renders stably.
  */
-export function getNextUpTasksByTaskId(board: BoardData): Map<string, BoardCard[]> {
+export function getLinkedTaskQueue(board: BoardData): LinkedTaskQueue {
+	const nextUpTasksByTaskId = new Map<string, BoardCard[]>();
+	const waitingOnTasksByTaskId = new Map<string, WaitingOnTask[]>();
+	const queue: LinkedTaskQueue = { nextUpTasksByTaskId, waitingOnTasksByTaskId };
+
 	if (board.dependencies.length === 0) {
-		return new Map();
+		return queue;
 	}
 	const backlogColumn = board.columns.find((column) => column.id === "backlog");
 	if (!backlogColumn || backlogColumn.cards.length === 0) {
-		return new Map();
+		return queue;
 	}
 
+	const cardByTaskId = new Map<string, BoardCard>();
 	const columnIdByTaskId = new Map<string, BoardColumnId>();
 	for (const column of board.columns) {
 		for (const card of column.cards) {
+			cardByTaskId.set(card.id, card);
 			columnIdByTaskId.set(card.id, column.id);
 		}
 	}
 
 	const gatingTaskIdsByWaitingTaskId = new Map<string, string[]>();
 	for (const dependency of board.dependencies) {
-		const gatingTaskIds = gatingTaskIdsByWaitingTaskId.get(dependency.fromTaskId);
-		if (gatingTaskIds) {
-			gatingTaskIds.push(dependency.toTaskId);
-		} else {
-			gatingTaskIdsByWaitingTaskId.set(dependency.fromTaskId, [dependency.toTaskId]);
-		}
+		appendToMapValue(gatingTaskIdsByWaitingTaskId, dependency.fromTaskId, dependency.toTaskId);
 	}
 
-	const nextUpTasksByTaskId = new Map<string, BoardCard[]>();
 	for (const waitingTask of backlogColumn.cards) {
 		for (const gatingTaskId of gatingTaskIdsByWaitingTaskId.get(waitingTask.id) ?? []) {
+			const gatingCard = cardByTaskId.get(gatingTaskId);
 			const gatingColumnId = columnIdByTaskId.get(gatingTaskId);
-			if (!gatingColumnId || !AUTO_START_SOURCE_COLUMN_IDS.has(gatingColumnId)) {
+			if (!gatingCard || !gatingColumnId) {
 				continue;
 			}
-			const nextUpTasks = nextUpTasksByTaskId.get(gatingTaskId);
-			if (nextUpTasks) {
-				nextUpTasks.push(waitingTask);
-			} else {
-				nextUpTasksByTaskId.set(gatingTaskId, [waitingTask]);
+			if (AUTO_START_SOURCE_COLUMN_IDS.has(gatingColumnId)) {
+				appendToMapValue(nextUpTasksByTaskId, gatingTaskId, waitingTask);
+			}
+			if (BLOCKING_COLUMN_IDS.has(gatingColumnId)) {
+				appendToMapValue(waitingOnTasksByTaskId, waitingTask.id, {
+					card: gatingCard,
+					columnId: gatingColumnId,
+				});
 			}
 		}
 	}
 
-	return nextUpTasksByTaskId;
+	return queue;
 }

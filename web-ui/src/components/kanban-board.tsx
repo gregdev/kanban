@@ -18,7 +18,7 @@ import type { RuntimeTaskSessionSummary } from "@/runtime/types";
 import { canCreateTaskDependency } from "@/state/board-state";
 import { findCardColumnId, type ProgrammaticCardMoveInFlight } from "@/state/drag-rules";
 import type { BoardCard, BoardColumnId, BoardData, BoardDependency } from "@/types";
-import { getNextUpTasksByTaskId } from "@/utils/linked-task-queue";
+import { getLinkedTaskQueue } from "@/utils/linked-task-queue";
 
 const BOARD_COLUMN_ORDER: BoardColumnId[] = ["backlog", "in_progress", "review", "trash"];
 
@@ -97,7 +97,9 @@ export function KanbanBoard({
 		canLinkTasks: (fromTaskId, toTaskId) => canCreateTaskDependency(data, fromTaskId, toTaskId),
 		onCreateDependency,
 	});
-	const nextUpTasksByTaskId = useMemo(() => getNextUpTasksByTaskId(data), [data]);
+	// Both directions of the linked-task queue come from one pass so the gating
+	// card ("Up next") and the waiting card ("Waiting on") can never disagree.
+	const { nextUpTasksByTaskId, waitingOnTasksByTaskId } = useMemo(() => getLinkedTaskQueue(data), [data]);
 	// A card may offer "Link to Task" only when at least one other card on the
 	// board would be an acceptable link. Reuse the same predicate that gates
 	// modifier-drag linking so menu and drag cannot disagree.
@@ -430,6 +432,7 @@ export function KanbanBoard({
 						workspacePath={workspacePath}
 						defaultClineModelId={defaultClineModelId}
 						nextUpTasksByTaskId={nextUpTasksByTaskId}
+						waitingOnTasksByTaskId={waitingOnTasksByTaskId}
 						onCardClick={(card) => {
 							if (!dragOccurredRef.current) {
 								onCardSelect(card.id);

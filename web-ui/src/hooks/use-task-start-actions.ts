@@ -1,8 +1,11 @@
 import type { Dispatch, SetStateAction } from "react";
 import { useCallback, useEffect, useState } from "react";
 
+import { showAppToast } from "@/components/app-toaster";
 import { findCardSelection } from "@/state/board-state";
 import type { BoardData } from "@/types";
+import { getLinkedTaskQueue, type WaitingOnTask } from "@/utils/linked-task-queue";
+import { getTaskDisplayTitle } from "@/utils/task-prompt";
 
 interface UseTaskStartActionsInput {
 	board: BoardData;
@@ -21,32 +24,87 @@ export interface UseTaskStartActionsResult {
 	handleStartAllBacklogTasksFromBoard: () => void;
 }
 
-export function getStartableBacklogTaskIds(board: BoardData): string[] {
-	const allBacklogTasks = new Set<string>();
-	const allInProgressTasks = new Set<string>();
-	const startableTaskIds: string[] = [];
+export interface BacklogStartPlan {
+	/** Backlog tasks whose prerequisites do not block them, so they can start now. */
+	startableTaskIds: string[];
+	/** Backlog tasks held back because a prerequisite is still in backlog or in progress. */
+	waitingOnDependencyTaskIds: string[];
+}
 
-	const backlogCards = board.columns.find((column) => column.id === "backlog")?.cards;
-	const inProgressTasks = board.columns.find((column) => column.id === "in_progress")?.cards;
+/**
+ * Splits the backlog into the tasks "Start all" may start and the dependents it
+ * has to skip. A prerequisite in backlog or in progress has not run yet, so
+ * starting its dependent now would pre-empt the linked-task queue; a
+ * prerequisite in review is about to be marked done and does not block.
+ *
+ * Every dependency of a card is checked, not just the first one: a task with two
+ * prerequisites is only startable when none of them still blocks it.
+ */
+export function getBacklogStartPlan(board: BoardData): BacklogStartPlan {
+	const backlogCards = board.columns.find((column) => column.id === "backlog")?.cards ?? [];
+	const backlogTaskIds = new Set(backlogCards.map((card) => card.id));
+	const inProgressTaskIds = new Set(
+		board.columns.find((column) => column.id === "in_progress")?.cards.map((card) => card.id) ?? [],
+	);
+	const plan: BacklogStartPlan = { startableTaskIds: [], waitingOnDependencyTaskIds: [] };
 
-	backlogCards?.forEach((card) => {
-		allBacklogTasks.add(card.id);
-	});
-	inProgressTasks?.forEach((card) => {
-		allInProgressTasks.add(card.id);
-	});
-
-	backlogCards?.forEach((card) => {
-		const dependency = board.dependencies.find((d) => d.fromTaskId === card.id);
-		const isChildTaskInBacklog = dependency && allBacklogTasks.has(dependency.toTaskId);
-		const isChildTaskInProgress = dependency && allInProgressTasks.has(dependency.toTaskId);
-
-		if (!isChildTaskInBacklog && !isChildTaskInProgress) {
-			startableTaskIds.push(card.id);
+	for (const card of backlogCards) {
+		const isWaitingOnDependency = board.dependencies.some(
+			(dependency) =>
+				dependency.fromTaskId === card.id &&
+				(backlogTaskIds.has(dependency.toTaskId) || inProgressTaskIds.has(dependency.toTaskId)),
+		);
+		if (isWaitingOnDependency) {
+			plan.waitingOnDependencyTaskIds.push(card.id);
+		} else {
+			plan.startableTaskIds.push(card.id);
 		}
-	});
+	}
 
-	return startableTaskIds;
+	return plan;
+}
+
+function formatTaskCount(count: number): string {
+	return `${count} task${count === 1 ? "" : "s"}`;
+}
+
+/**
+ * Explains a manual start that pre-empts the linked-task queue: the task would
+ * otherwise have started automatically once its prerequisite was marked done.
+ * Returns null when the task is not waiting on anything.
+ */
+export function formatDependencyPreemptedMessage(waitingOnTasks: WaitingOnTask[]): string | null {
+	const primaryTask = waitingOnTasks[0];
+	if (!primaryTask) {
+		return null;
+	}
+	const primaryTitle = getTaskDisplayTitle(primaryTask.card);
+	const otherTaskCount = waitingOnTasks.length - 1;
+	if (otherTaskCount === 0) {
+		return `Started now instead of when "${primaryTitle}" is marked done.`;
+	}
+	return `Started now instead of when "${primaryTitle}" and ${formatTaskCount(otherTaskCount)} are marked done.`;
+}
+
+/**
+ * Reports the "Start all" split so skipped dependents are never silent.
+ * Returns null when nothing was skipped.
+ */
+export function formatStartAllBacklogMessage({
+	startedCount,
+	waitingCount,
+}: {
+	startedCount: number;
+	waitingCount: number;
+}): string | null {
+	if (waitingCount === 0) {
+		return null;
+	}
+	const waiting = `${waitingCount} waiting on dependencies`;
+	if (startedCount === 0) {
+		return `Nothing started · ${waiting}`;
+	}
+	return `Started ${formatTaskCount(startedCount)} · ${waiting}`;
 }
 
 export function useTaskStartActions({
@@ -90,18 +148,30 @@ export function useTaskStartActions({
 				handleStartTask(taskId);
 				return;
 			}
+			// Starting a queued dependent by hand is legitimate, but it pre-empts
+			// the auto-start and nothing else on screen says the task was waiting.
+			const waitingOnTasks = getLinkedTaskQueue(board).waitingOnTasksByTaskId.get(taskId) ?? [];
 			startBacklogTasks([taskId]);
+			const message = formatDependencyPreemptedMessage(waitingOnTasks);
+			if (message) {
+				showAppToast({ message, timeout: 6000 });
+			}
 		},
 		[board, handleStartTask, startBacklogTasks],
 	);
 
 	const handleStartAllBacklogTasksFromBoard = useCallback(() => {
-		const backlogTaskIds = getStartableBacklogTaskIds(board);
-
-		if (backlogTaskIds.length === 0) {
-			return;
+		const plan = getBacklogStartPlan(board);
+		if (plan.startableTaskIds.length > 0) {
+			startBacklogTasks(plan.startableTaskIds);
 		}
-		startBacklogTasks(backlogTaskIds);
+		const message = formatStartAllBacklogMessage({
+			startedCount: plan.startableTaskIds.length,
+			waitingCount: plan.waitingOnDependencyTaskIds.length,
+		});
+		if (message) {
+			showAppToast({ message, timeout: 6000 });
+		}
 	}, [board, startBacklogTasks]);
 
 	const handleCreateAndStartTask = useCallback(

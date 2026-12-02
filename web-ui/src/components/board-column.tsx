@@ -9,6 +9,7 @@ import { ColumnIndicator } from "@/components/ui/column-indicator";
 import type { RuntimeTaskSessionSummary } from "@/runtime/types";
 import { isCardDropDisabled, type ProgrammaticCardMoveInFlight } from "@/state/drag-rules";
 import type { BoardCard as BoardCardModel, BoardColumnId, BoardColumn as BoardColumnModel } from "@/types";
+import type { WaitingOnTask } from "@/utils/linked-task-queue";
 import { isTaskAwaitingUserInput } from "@/utils/task-attention";
 
 export function BoardColumn({
@@ -45,6 +46,7 @@ export function BoardColumn({
 	workspacePath,
 	defaultClineModelId,
 	nextUpTasksByTaskId,
+	waitingOnTasksByTaskId,
 }: {
 	column: BoardColumnModel;
 	taskSessions: Record<string, RuntimeTaskSessionSummary>;
@@ -79,6 +81,7 @@ export function BoardColumn({
 	workspacePath?: string | null;
 	defaultClineModelId?: string | null;
 	nextUpTasksByTaskId?: Map<string, BoardCardModel[]>;
+	waitingOnTasksByTaskId?: Map<string, WaitingOnTask[]>;
 }): React.ReactElement {
 	const canCreate = column.id === "backlog" && onCreateTask;
 	const canStartAllTasks = column.id === "backlog" && onStartAllTasks;
@@ -207,6 +210,7 @@ export function BoardColumn({
 											workspacePath={workspacePath}
 											defaultClineModelId={defaultClineModelId}
 											nextUpTasks={nextUpTasksByTaskId?.get(card.id)}
+											waitingOnTasks={waitingOnTasksByTaskId?.get(card.id)}
 											onSaveTitle={onSaveTitle}
 											onClick={() => {
 												if (column.id === "backlog") {
