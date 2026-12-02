@@ -143,6 +143,67 @@ describe("ClineMarkdownContent fenced code", () => {
 		expect(code?.querySelectorAll("span.token").length).toBe(0);
 		expect(code?.textContent).toBe("a ?? b");
 	});
+
+	it("renders exactly one pre per code block, labelled or not", () => {
+		renderMarkdown(
+			[fence("ts", "const a: number = 1;"), "```", "unlabelled fence", "```", "", "    indented code block"].join(
+				"\n",
+			),
+		);
+
+		// react-markdown's default `pre` used to wrap the renderer's own `<pre>`,
+		// which pushed the scroll container one level deeper and left the outer
+		// element reporting `overflow: visible`.
+		expect(container.querySelector("pre pre")).toBeNull();
+
+		const pres = Array.from(container.querySelectorAll("pre"));
+		expect(pres).toHaveLength(3);
+		expect(pres.map((pre) => pre.textContent)).toEqual([
+			"const a: number = 1;",
+			"unlabelled fence",
+			"indented code block",
+		]);
+		for (const pre of pres) {
+			// The element that actually scrolls has to be the one carrying the
+			// styles, so every block keeps both classes.
+			expect(pre.classList.contains("kb-markdown-code")).toBe(true);
+			expect(pre.classList.contains("overflow-x-auto")).toBe(true);
+		}
+	});
+
+	it("keeps an unlabelled fence and an indented block as plain block code", () => {
+		renderMarkdown(["```", "unlabelled fence", "```", "", "    indented code block"].join("\n"));
+
+		const codes = Array.from(container.querySelectorAll("pre.kb-markdown-code > code"));
+		expect(codes.map((code) => code.textContent)).toEqual(["unlabelled fence", "indented code block"]);
+		// Neither block has a language, so neither may fall back to the inline chip
+		// (which wraps and pads like a code span instead of scrolling as a block).
+		for (const code of codes) {
+			expect(code.className).toBe("font-mono");
+		}
+	});
+
+	it("does not leak react-markdown's node prop onto rendered elements", () => {
+		renderMarkdown(
+			[
+				"# Title",
+				"## Subtitle",
+				"### Section",
+				"Paragraph with `inline code` and [a link](https://example.com).",
+				"- bullet",
+				"1. numbered",
+				"> quote",
+				"---",
+				"| a | b |",
+				"| --- | --- |",
+				"| 1 | 2 |",
+				fence("ts", "const a: number = 1;"),
+			].join("\n\n"),
+		);
+
+		const leaking = Array.from(container.querySelectorAll("*")).filter((element) => element.hasAttribute("node"));
+		expect(leaking).toHaveLength(0);
+	});
 });
 
 // Assistant content is re-sent in full on every streamed delta, so two properties
