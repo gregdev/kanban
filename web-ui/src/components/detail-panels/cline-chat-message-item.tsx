@@ -227,10 +227,13 @@ export const ClineChatMessageItem = React.memo(function ClineChatMessageItem({
 		const deliveryState = message.meta?.deliveryState ?? null;
 		const isPending = deliveryState === "pending";
 		const isCanceled = deliveryState === "canceled";
+		// A block-level box that shrinks to its content: `w-fit` keeps a short message tight,
+		// `max-w-[85%]` still caps and wraps a long one, and `ml-auto` right-aligns it without
+		// needing the transcript row to become a flex container.
 		return (
 			<div
 				className={cn(
-					"ml-auto max-w-[85%] rounded-md border px-3 py-2 text-sm text-text-primary transition-opacity duration-300",
+					"ml-auto w-fit max-w-[85%] rounded-md border px-3 py-2 text-sm text-text-primary transition-opacity duration-300",
 					isPending && "border-border bg-surface-3/50 opacity-50",
 					isCanceled && "border-border bg-surface-2 opacity-60",
 					!isPending && !isCanceled && "border-accent/20 bg-accent/10",
@@ -264,8 +267,9 @@ export const ClineChatMessageItem = React.memo(function ClineChatMessageItem({
 		);
 	}
 	const label = message.role === "status" ? "Status" : "System";
+	// Same shrink-to-content rule as the user bubble: status notices are usually one line.
 	return (
-		<div className="max-w-[85%] rounded-md border border-border bg-surface-3/70 px-3 py-2 text-sm whitespace-pre-wrap break-all text-text-secondary">
+		<div className="w-fit max-w-[85%] rounded-md border border-border bg-surface-3/70 px-3 py-2 text-sm whitespace-pre-wrap break-all text-text-secondary">
 			<div className="mb-1 text-xs uppercase tracking-wide text-text-tertiary">{label}</div>
 			<InlineCodeText content={message.content} />
 		</div>

@@ -48,6 +48,16 @@ import type { TaskImage } from "@/types";
 
 const CLINE_BUY_CREDITS_URL = "https://app.cline.bot/";
 
+/**
+ * The wrapper every transcript row is rendered in. It must stay a block-level,
+ * non-flex container: bubbles size themselves (`w-fit` + `max-w-[85%]`), and a
+ * flex parent would turn them into shrink-refusing flex items so a wide code
+ * block inside a message pushes the whole transcript sideways instead of
+ * scrolling inside its own `<pre>`.
+ */
+export const CLINE_CHAT_TRANSCRIPT_ROW_CLASS =
+	"animate-[kb-message-enter_150ms_ease-out] px-2 py-1 motion-reduce:animate-none!";
+
 const ClineCreditLimitNotice = React.memo(function ClineCreditLimitNotice() {
 	return (
 		<div className="mx-1 flex items-start gap-2 rounded-md border border-status-orange/40 bg-status-orange/10 px-3 py-2 text-xs text-status-orange">
@@ -449,7 +459,7 @@ export const ClineAgentChatPanel = React.forwardRef<ClineAgentChatPanelHandle, C
 							initialTopMostItemIndex={messages.length > 0 ? messages.length - 1 : 0}
 							computeItemKey={(_, message) => message.id}
 							itemContent={(_, message) => (
-								<div className="animate-[kb-message-enter_150ms_ease-out] px-2 py-1 motion-reduce:animate-none!">
+								<div className={CLINE_CHAT_TRANSCRIPT_ROW_CLASS}>
 									<ClineChatMessageItem message={message} isScrollPinned={isScrollPinned} />
 								</div>
 							)}
