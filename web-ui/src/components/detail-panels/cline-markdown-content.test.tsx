@@ -1,47 +1,99 @@
-import { act } from "react";
+import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ClineMarkdownContent } from "@/components/detail-panels/cline-markdown-content";
+import {
+	CLINE_MARKDOWN_CONTENT_THROTTLE_MS,
+	ClineMarkdownContent,
+} from "@/components/detail-panels/cline-markdown-content";
 import { extractLanguageTag, highlightFencedCode } from "@/components/detail-panels/markdown-code-highlight";
+
+const markdownRenderCount = vi.hoisted(() => ({ value: 0 }));
+const componentRenderCount = vi.hoisted(() => ({ value: 0 }));
+
+/**
+ * Count invocations of the real markdown renderer, then render through it.
+ *
+ * A markdown parse plus Prism highlight is exactly the work the memo boundary and
+ * the stream throttle exist to avoid, so "did `ReactMarkdown` run again?" is the
+ * observable form of "did this component re-parse the message?".
+ */
+vi.mock("react-markdown", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("react-markdown")>();
+	const ActualReactMarkdown = actual.default;
+
+	function CountingReactMarkdown(props: ComponentProps<typeof ActualReactMarkdown>) {
+		markdownRenderCount.value += 1;
+		return <ActualReactMarkdown {...props} />;
+	}
+
+	return { default: CountingReactMarkdown };
+});
+
+/**
+ * The component's body is unobservable from the outside (its output is memoised on
+ * the throttled text), so the first hook it calls counts its renders.
+ */
+vi.mock("@/hooks/use-throttled-value", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("@/hooks/use-throttled-value")>();
+
+	return {
+		...actual,
+		useThrottledValue<T>(value: T, intervalMs: number): T {
+			componentRenderCount.value += 1;
+			return actual.useThrottledValue(value, intervalMs);
+		},
+	};
+});
 
 function fence(language: string, source: string): string {
 	return ["```" + language, source, "```"].join("\n");
 }
 
-describe("ClineMarkdownContent fenced code", () => {
-	let container: HTMLDivElement;
-	let root: Root;
-	let previousActEnvironment: boolean | undefined;
+let container: HTMLDivElement;
+let root: Root;
+let previousActEnvironment: boolean | undefined;
 
-	beforeEach(() => {
-		const globals = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
-		previousActEnvironment = globals.IS_REACT_ACT_ENVIRONMENT;
-		globals.IS_REACT_ACT_ENVIRONMENT = true;
-		container = document.createElement("div");
-		document.body.appendChild(container);
-		root = createRoot(container);
+beforeEach(() => {
+	const globals = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
+	previousActEnvironment = globals.IS_REACT_ACT_ENVIRONMENT;
+	globals.IS_REACT_ACT_ENVIRONMENT = true;
+	markdownRenderCount.value = 0;
+	componentRenderCount.value = 0;
+	container = document.createElement("div");
+	document.body.appendChild(container);
+	root = createRoot(container);
+});
+
+afterEach(() => {
+	act(() => {
+		root.unmount();
 	});
-
-	afterEach(() => {
-		act(() => {
-			root.unmount();
-		});
-		container.remove();
-		const globals = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
-		if (previousActEnvironment === undefined) {
-			delete globals.IS_REACT_ACT_ENVIRONMENT;
-		} else {
-			globals.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
-		}
-	});
-
-	function renderMarkdown(content: string): void {
-		act(() => {
-			root.render(<ClineMarkdownContent content={content} />);
-		});
+	// Restore real timers after unmounting so the component's cleanup clears the
+	// fake timer instead of a real one that happens to share its id.
+	vi.useRealTimers();
+	container.remove();
+	const globals = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
+	if (previousActEnvironment === undefined) {
+		delete globals.IS_REACT_ACT_ENVIRONMENT;
+	} else {
+		globals.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
 	}
+});
 
+function renderMarkdown(content: string): void {
+	act(() => {
+		root.render(<ClineMarkdownContent content={content} />);
+	});
+}
+
+function advanceThrottle(ms = CLINE_MARKDOWN_CONTENT_THROTTLE_MS): void {
+	act(() => {
+		vi.advanceTimersByTime(ms);
+	});
+}
+
+describe("ClineMarkdownContent fenced code", () => {
 	it("highlights a vue fence with markup and script colours", () => {
 		renderMarkdown(
 			fence(
@@ -90,6 +142,69 @@ describe("ClineMarkdownContent fenced code", () => {
 		expect(code).toBeInstanceOf(HTMLElement);
 		expect(code?.querySelectorAll("span.token").length).toBe(0);
 		expect(code?.textContent).toBe("a ?? b");
+	});
+});
+
+// Assistant content is re-sent in full on every streamed delta, so two properties
+// keep the transcript responsive: an unchanged message never re-renders, and a
+// burst of deltas costs at most one markdown parse per throttle interval.
+describe("ClineMarkdownContent render cost", () => {
+	it("does not re-render when the content is shallow-equal", () => {
+		renderMarkdown("Ship `it`");
+		expect(componentRenderCount.value).toBe(1);
+		expect(markdownRenderCount.value).toBe(1);
+
+		renderMarkdown("Ship `it`");
+		expect(componentRenderCount.value).toBe(1);
+		expect(markdownRenderCount.value).toBe(1);
+		expect(container.textContent).toBe("Ship it");
+	});
+
+	it("re-renders when the content actually changes", () => {
+		renderMarkdown("First message");
+		renderMarkdown("Second message");
+
+		// Committing the change costs one extra (cheap) render plus one real parse.
+		expect(componentRenderCount.value).toBeGreaterThan(1);
+		expect(markdownRenderCount.value).toBe(2);
+		expect(container.textContent).toBe("Second message");
+	});
+
+	it("parses at most once per interval while the content streams", () => {
+		vi.useFakeTimers();
+
+		renderMarkdown("Reviewing");
+		renderMarkdown("Reviewing the");
+		expect(markdownRenderCount.value).toBe(2);
+
+		renderMarkdown("Reviewing the diff");
+		renderMarkdown("Reviewing the diff now");
+		// Deltas inside the interval re-render the component but must not re-parse.
+		expect(markdownRenderCount.value).toBe(2);
+		expect(container.textContent).toBe("Reviewing the");
+
+		advanceThrottle();
+		expect(markdownRenderCount.value).toBe(3);
+		expect(container.textContent).toBe("Reviewing the diff now");
+
+		// The settled text keeps rendering without another parse.
+		advanceThrottle();
+		expect(markdownRenderCount.value).toBe(3);
+		expect(container.textContent).toBe("Reviewing the diff now");
+	});
+
+	it("lands the final fenced code with its highlighting after a throttled burst", () => {
+		vi.useFakeTimers();
+
+		renderMarkdown("Done");
+		renderMarkdown("Done:");
+		renderMarkdown(fence("ts", "const a: number = 1;"));
+		advanceThrottle();
+
+		const code = container.querySelector("pre.kb-markdown-code code.language-typescript");
+		expect(code).toBeInstanceOf(HTMLElement);
+		expect(code?.innerHTML).toContain("token keyword");
+		expect(code?.textContent).toBe("const a: number = 1;");
 	});
 });
 

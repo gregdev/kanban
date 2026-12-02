@@ -1,4 +1,4 @@
-import type { ReactElement, ReactNode } from "react";
+import { memo, type ReactElement, type ReactNode, useMemo } from "react";
 import type { Components } from "react-markdown";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -6,6 +6,7 @@ import remarkGfm from "remark-gfm";
 import { INLINE_CODE_CLASS_NAME } from "@/components/detail-panels/inline-code-text";
 import { extractLanguageTag, highlightFencedCode } from "@/components/detail-panels/markdown-code-highlight";
 import { cn } from "@/components/ui/cn";
+import { useThrottledValue } from "@/hooks/use-throttled-value";
 
 function toCodeString(children: ReactNode): string {
 	const value = String(children ?? "");
@@ -103,15 +104,70 @@ const markdownComponents: Components = {
 	},
 };
 
-export function ClineMarkdownContent({ content }: { content: string }): ReactElement {
+// Module-level so the array identity stays stable across renders.
+const remarkPlugins = [remarkGfm];
+
+/** Parses and highlights one version of the message text. */
+function renderMarkdownContent(content: string): ReactElement {
 	if (!content.trim()) {
 		return <span className="text-text-secondary" />;
 	}
 	return (
 		<div className="kb-markdown min-w-0">
-			<ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+			<ReactMarkdown remarkPlugins={remarkPlugins} components={markdownComponents}>
 				{content}
 			</ReactMarkdown>
 		</div>
 	);
 }
+
+/**
+ * How often streamed assistant text is re-parsed while it is still arriving.
+ *
+ * The transcript hands us the whole accumulated message text again on every
+ * delta, and each version has to be parsed by remark-gfm and re-highlighted by
+ * Prism on the main thread. At delta rates that is dozens of full-message
+ * parses per second for one running turn, which is what used to make typing in
+ * the composer stutter.
+ *
+ * Why a throttle and not `useDeferredValue`: a deferred value only lets React
+ * interrupt *between* components, while the parse itself runs to completion
+ * inside a single component render. A delta arriving mid-parse therefore still
+ * pays for a full parse of the text it supersedes, so deferring does not bound
+ * the work. Throttling coalesces the deltas before the parse, which does.
+ *
+ * The throttle is unconditional rather than gated on "a turn is in flight"
+ * because a transcript message carries no streaming marker: `appendAssistantChunk`
+ * rewrites `content` on the same message id and a finished message is
+ * indistinguishable from a partial one. Instead `useThrottledValue` commits a
+ * lone update immediately and always flushes the newest value on its trailing
+ * edge, so a settled message renders its exact text with no delay while a
+ * running turn costs at most one parse per interval.
+ */
+export const CLINE_MARKDOWN_CONTENT_THROTTLE_MS = 100;
+
+export interface ClineMarkdownContentProps {
+	content: string;
+}
+
+/**
+ * Only `content` feeds the parse, and a markdown parse plus Prism highlighting is
+ * the most expensive render in the transcript, so a message whose text has not
+ * changed must not re-render just because a *different* message streamed, or
+ * because the transcript re-rendered for an unrelated reason (scroll pin, bubble
+ * state). Any new prop that reaches the output has to be compared here.
+ */
+function areMarkdownContentPropsEqual(previous: ClineMarkdownContentProps, next: ClineMarkdownContentProps): boolean {
+	return previous.content === next.content;
+}
+
+export const ClineMarkdownContent = memo(function ClineMarkdownContent({
+	content,
+}: ClineMarkdownContentProps): ReactElement {
+	const throttledContent = useThrottledValue(content, CLINE_MARKDOWN_CONTENT_THROTTLE_MS);
+	// Memoising the rendered tree on the throttled text is what makes the
+	// throttle cheap: a delta inside the interval still re-renders this component
+	// (its `content` prop changed), but React sees the identical element object and
+	// skips the subtree, so no markdown parse or Prism highlight happens for it.
+	return useMemo(() => renderMarkdownContent(throttledContent), [throttledContent]);
+}, areMarkdownContentPropsEqual);
