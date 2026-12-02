@@ -51,6 +51,8 @@ export interface RuntimeConfigSaveInput {
 	/** Full replacement; the runtime normalizes entries before persisting. */
 	agentPathPrepend?: string[];
 	shortcuts?: RuntimeProjectShortcut[];
+	/** Full replacement of the project's new-task defaults. */
+	taskDefaults?: RuntimeConfigSaveRequest["taskDefaults"];
 	readyForReviewNotificationsEnabled?: boolean;
 	autoResumeInterruptedTasks?: boolean;
 	dependencyHandoffContextEnabled?: boolean;

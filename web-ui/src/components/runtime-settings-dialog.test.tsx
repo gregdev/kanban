@@ -220,6 +220,18 @@ const savedClineOauthConfig = {
 	},
 } as unknown as RuntimeConfigResponse;
 
+const savedProjectScopeConfig = {
+	...savedClineOauthConfig,
+	projectConfigPath: "/tmp/project/.cline/kanban/config.json",
+	taskDefaults: {
+		autoReviewEnabled: true,
+		autoReviewMode: "pr",
+		startInPlanMode: true,
+		primaryStartAction: "start_and_open",
+		defaultBaseRef: "release",
+	},
+} as unknown as RuntimeConfigResponse;
+
 const savedAdvancedConfig = {
 	...savedClineOauthConfig,
 	agentPathPrepend: ["/opt/agent-tools/bin"],
@@ -651,6 +663,81 @@ describe("RuntimeSettingsDialog", () => {
 				},
 			}),
 		);
+	});
+
+	it("renders and saves the project's new-task defaults", async () => {
+		await act(async () => {
+			root.render(
+				<RuntimeSettingsDialog
+					open={true}
+					workspaceId={"workspace-1"}
+					initialConfig={savedProjectScopeConfig}
+					onOpenChange={() => {}}
+				/>,
+			);
+		});
+
+		expect(findButtonByText(document.body, "Project")).toBeInstanceOf(HTMLButtonElement);
+		const planModeSwitch = findSwitchByAriaLabel(document.body, "Start new tasks in plan mode");
+		expect(planModeSwitch?.getAttribute("aria-checked")).toBe("true");
+		const baseRefInput = document.getElementById("runtime-settings-task-default-base-ref");
+		expect(baseRefInput).toBeInstanceOf(HTMLInputElement);
+		expect((baseRefInput as HTMLInputElement).value).toBe("release");
+
+		// Touching a control marks the dialog dirty; nothing is saved before Save.
+		await act(async () => {
+			planModeSwitch?.click();
+		});
+		const saveButton = findButtonByText(document.body, "Save");
+		expect(saveButton?.disabled).toBe(false);
+		expect(runtimeConfigSaveMock).not.toHaveBeenCalled();
+
+		await act(async () => {
+			saveButton?.click();
+		});
+
+		expect(runtimeConfigSaveMock).toHaveBeenCalledWith(
+			expect.objectContaining({
+				taskDefaults: {
+					autoReviewEnabled: true,
+					autoReviewMode: "pr",
+					startInPlanMode: false,
+					primaryStartAction: "start_and_open",
+					defaultBaseRef: "release",
+				},
+			}),
+		);
+	});
+
+	it("does not send task defaults from the global scope", async () => {
+		await act(async () => {
+			root.render(
+				<RuntimeSettingsDialog
+					open={true}
+					workspaceId={null}
+					initialConfig={{ ...savedClineOauthConfig, projectConfigPath: null }}
+					onOpenChange={() => {}}
+				/>,
+			);
+		});
+
+		expect(findSwitchByAriaLabel(document.body, "Start new tasks in plan mode")?.disabled).toBe(true);
+		expect(document.body.textContent).toContain("Select a project to configure its new-task defaults.");
+
+		// Make the dialog dirty through a global-scope setting instead.
+		await act(async () => {
+			findSwitchByAriaLabel(document.body, "Send handoff context to linked tasks")?.click();
+		});
+		const saveButton = findButtonByText(document.body, "Save");
+		expect(saveButton?.disabled).toBe(false);
+		await act(async () => {
+			saveButton?.click();
+		});
+
+		const saveCalls = runtimeConfigSaveMock.mock.calls as unknown as Array<[Record<string, unknown> | undefined]>;
+		const savedPayload = saveCalls[0]?.[0];
+		expect(savedPayload).toBeDefined();
+		expect(Object.hasOwn(savedPayload ?? {}, "taskDefaults")).toBe(false);
 	});
 
 	it("persists a cleared compaction budget as null rather than zero", async () => {

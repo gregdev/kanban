@@ -1,13 +1,8 @@
+import { DEFAULT_RUNTIME_TASK_DEFAULTS, type RuntimeTaskDefaults } from "@runtime-task-defaults";
 import { deriveTaskTitleFromPrompt } from "@runtime-task-title";
 import type { Dispatch, SetStateAction } from "react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import {
-	normalizeStoredTaskAutoReviewMode,
-	TASK_AUTO_REVIEW_ENABLED_STORAGE_KEY,
-	TASK_AUTO_REVIEW_MODE_STORAGE_KEY,
-	TASK_START_IN_PLAN_MODE_STORAGE_KEY,
-} from "@/hooks/app-utils";
 import { usePersistedTextDraft } from "@/hooks/use-persisted-text-draft";
 import type { RuntimeAgentId, RuntimeTaskClineSettings } from "@/runtime/types";
 import { addTaskToColumnWithResult, findCardSelection, updateTask, updateTaskTitle } from "@/state/board-state";
@@ -15,7 +10,6 @@ import { createTextDraftKey } from "@/storage/text-drafts";
 import { toTelemetrySelectedAgentId, trackTaskCreated } from "@/telemetry/events";
 import type { BoardCard, BoardData, TaskAutoReviewMode, TaskImage } from "@/types";
 import { resolveTaskAutoReviewMode } from "@/types";
-import { useBooleanLocalStorageValue, useRawLocalStorageValue } from "@/utils/react-use";
 
 interface UseTaskEditorInput {
 	board: BoardData;
@@ -23,6 +17,11 @@ interface UseTaskEditorInput {
 	currentProjectId: string | null;
 	createTaskBranchOptions: Array<{ value: string; label: string }>;
 	defaultTaskBranchRef: string;
+	/**
+	 * Project-scoped new-task defaults from the project config. They seed the
+	 * new-task card; per-task edits never write back here.
+	 */
+	taskDefaults?: RuntimeTaskDefaults;
 	selectedAgentId: RuntimeAgentId | null;
 	setSelectedTaskId: Dispatch<SetStateAction<string | null>>;
 	queueTaskStartAfterEdit?: (taskId: string) => void;
@@ -91,6 +90,7 @@ export function useTaskEditor({
 	currentProjectId,
 	createTaskBranchOptions,
 	defaultTaskBranchRef,
+	taskDefaults = DEFAULT_RUNTIME_TASK_DEFAULTS,
 	selectedAgentId,
 	setSelectedTaskId,
 	queueTaskStartAfterEdit,
@@ -99,18 +99,13 @@ export function useTaskEditor({
 	const newTaskDraftScopeKey = createTextDraftKey({ kind: "new-task", workspaceId: currentProjectId });
 	const [newTaskPrompt, setNewTaskPrompt] = usePersistedTextDraft(newTaskDraftScopeKey);
 	const [newTaskImages, setNewTaskImages] = useState<TaskImage[]>([]);
-	const [newTaskStartInPlanMode, setNewTaskStartInPlanMode] = useBooleanLocalStorageValue(
-		TASK_START_IN_PLAN_MODE_STORAGE_KEY,
-		false,
-	);
-	const [newTaskAutoReviewEnabled, setNewTaskAutoReviewEnabled] = useBooleanLocalStorageValue(
-		TASK_AUTO_REVIEW_ENABLED_STORAGE_KEY,
-		false,
-	);
-	const [newTaskAutoReviewMode, setNewTaskAutoReviewMode] = useRawLocalStorageValue<TaskAutoReviewMode>(
-		TASK_AUTO_REVIEW_MODE_STORAGE_KEY,
-		"commit",
-		normalizeStoredTaskAutoReviewMode,
+	// New-task defaults come from the project config, not this browser. Explicit
+	// edits in the card stay in this state, so they win for that task only and
+	// never write back to the project defaults.
+	const [newTaskStartInPlanMode, setNewTaskStartInPlanMode] = useState(taskDefaults.startInPlanMode);
+	const [newTaskAutoReviewEnabled, setNewTaskAutoReviewEnabled] = useState(taskDefaults.autoReviewEnabled);
+	const [newTaskAutoReviewMode, setNewTaskAutoReviewMode] = useState<TaskAutoReviewMode>(
+		resolveTaskAutoReviewMode(taskDefaults.autoReviewMode),
 	);
 	const isNewTaskStartInPlanModeDisabled = false;
 	const [newTaskBranchRef, setNewTaskBranchRef] = useState("");
@@ -128,6 +123,31 @@ export function useTaskEditor({
 	const [newTaskClineSettings, setNewTaskClineSettings] = useState<RuntimeTaskClineSettings | undefined>(undefined);
 	const [editTaskAgentId, setEditTaskAgentId] = useState<RuntimeAgentId | undefined>(undefined);
 	const [editTaskClineSettings, setEditTaskClineSettings] = useState<RuntimeTaskClineSettings | undefined>(undefined);
+
+	// Re-seed the new-task card whenever the project's defaults arrive or change
+	// (config loading, a settings save, a project switch). A signature guard keeps
+	// an explicit edit for the current project intact across unrelated renders.
+	const taskDefaultsSignature = [
+		currentProjectId ?? "",
+		taskDefaults.startInPlanMode,
+		taskDefaults.autoReviewEnabled,
+		taskDefaults.autoReviewMode,
+	].join("|");
+	const appliedTaskDefaultsSignatureRef = useRef<string | null>(null);
+	useEffect(() => {
+		if (appliedTaskDefaultsSignatureRef.current === taskDefaultsSignature) {
+			return;
+		}
+		appliedTaskDefaultsSignatureRef.current = taskDefaultsSignature;
+		setNewTaskStartInPlanMode(taskDefaults.startInPlanMode);
+		setNewTaskAutoReviewEnabled(taskDefaults.autoReviewEnabled);
+		setNewTaskAutoReviewMode(resolveTaskAutoReviewMode(taskDefaults.autoReviewMode));
+	}, [
+		taskDefaults.autoReviewEnabled,
+		taskDefaults.autoReviewMode,
+		taskDefaults.startInPlanMode,
+		taskDefaultsSignature,
+	]);
 
 	const lastCreatedTaskBranchRef = useMemo(() => {
 		if (!currentProjectId) {

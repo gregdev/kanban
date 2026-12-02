@@ -1,6 +1,7 @@
 import { createTRPCProxyClient, httpBatchLink } from "@trpc/client";
 import type { Command } from "commander";
 
+import { loadRuntimeConfig } from "../config/runtime-config";
 import type {
 	RuntimeAgentId,
 	RuntimeBoardCard,
@@ -23,6 +24,7 @@ import {
 	trashTaskAndGetReadyLinkedTaskIds,
 	updateTask,
 } from "../core/task-board-mutations";
+import { resolveTaskBaseRef } from "../core/task-defaults";
 import { resolveProjectInputPath } from "../projects/project-path";
 import { type SkippedReadyDependentTask, startReadyDependentTasks } from "../server/linked-task-autostart";
 import { loadWorkspaceContext, mutateWorkspaceState } from "../state/workspace-state";
@@ -318,8 +320,21 @@ async function updateRuntimeWorkspaceState<T>(
 	return mutationResponse.value;
 }
 
-function resolveTaskBaseRef(state: RuntimeWorkspaceStateResponse): string {
-	return state.git.currentBranch ?? state.git.defaultBranch ?? state.git.branches[0] ?? "";
+/**
+ * `--base-ref` wins, then the project's `taskDefaults.defaultBaseRef` (only
+ * while that ref still exists), then the historical fallbacks.
+ */
+function resolveCreateTaskBaseRef(
+	state: RuntimeWorkspaceStateResponse,
+	input: { requestedBaseRef?: string; configuredBaseRef: string | null },
+): string {
+	return resolveTaskBaseRef({
+		requestedBaseRef: input.requestedBaseRef,
+		configuredBaseRef: input.configuredBaseRef,
+		availableBaseRefs: state.git.branches,
+		currentBranch: state.git.currentBranch,
+		defaultBranch: state.git.defaultBranch,
+	});
 }
 
 function findTaskRecord(
@@ -488,8 +503,14 @@ async function createTask(input: {
 	const workspaceRepoPath = await resolveWorkspaceRepoPath(input.projectPath, input.cwd);
 	const workspaceId = await ensureRuntimeWorkspace(workspaceRepoPath);
 	const runtimeClient = createRuntimeTrpcClient(workspaceId);
+	// Read the project config once, outside the board mutation, so the base-ref
+	// resolution inside the (sync) mutation stays pure.
+	const configuredBaseRef = (await loadRuntimeConfig(workspaceRepoPath)).taskDefaults?.defaultBaseRef ?? null;
 	const created = await updateRuntimeWorkspaceState(runtimeClient, workspaceRepoPath, (state) => {
-		const resolvedBaseRef = (input.baseRef ?? "").trim() || resolveTaskBaseRef(state);
+		const resolvedBaseRef = resolveCreateTaskBaseRef(state, {
+			requestedBaseRef: input.baseRef,
+			configuredBaseRef,
+		});
 		if (!resolvedBaseRef) {
 			throw new Error("Could not determine task base branch for this workspace.");
 		}

@@ -5,6 +5,20 @@ import type { BoardData, TaskAutoReviewMode } from "@/types";
 export const TASK_START_IN_PLAN_MODE_STORAGE_KEY = LocalStorageKey.TaskStartInPlanMode;
 export const TASK_AUTO_REVIEW_ENABLED_STORAGE_KEY = LocalStorageKey.TaskAutoReviewEnabled;
 export const TASK_AUTO_REVIEW_MODE_STORAGE_KEY = LocalStorageKey.TaskAutoReviewMode;
+
+/**
+ * New-task defaults moved to the project config (`taskDefaults`), so nothing
+ * writes these keys anymore. They stay declared because
+ * `readLegacyTaskDefaults` migrates them exactly once, and because leaving the
+ * stored values alone means downgrading to an older build keeps the choice.
+ */
+export const TASK_DEFAULTS_LEGACY_STORAGE_KEYS = [
+	TASK_START_IN_PLAN_MODE_STORAGE_KEY,
+	TASK_AUTO_REVIEW_ENABLED_STORAGE_KEY,
+	TASK_AUTO_REVIEW_MODE_STORAGE_KEY,
+	LocalStorageKey.TaskCreatePrimaryStartAction,
+] as const;
+
 const DETAIL_TASK_QUERY_PARAM = "task";
 
 export function normalizeStoredTaskAutoReviewMode(value: string): TaskAutoReviewMode | null {

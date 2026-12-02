@@ -3,6 +3,8 @@ import {
 	runtimeClineContextCompactionConfigPatchSchema,
 	runtimeClineContextCompactionConfigSchema,
 } from "./context-compaction-config.js";
+import { runtimeTaskDefaultsSchema } from "./task-defaults.js";
+export type { RuntimeTaskDefaults } from "./task-defaults.js";
 import { resolveTaskTitle } from "./task-title.js";
 
 export const runtimeWorkspaceFileStatusSchema = z.enum([
@@ -988,6 +990,12 @@ export const runtimeConfigResponseSchema = z.object({
 	detectedCommands: z.array(z.string()),
 	agents: z.array(runtimeAgentDefinitionSchema),
 	shortcuts: z.array(runtimeProjectShortcutSchema),
+	/**
+	 * Per-project new-task defaults. `null` (or absent, on older runtimes) means
+	 * the project has no stored defaults yet, which is what triggers the one-time
+	 * localStorage migration in the web UI.
+	 */
+	taskDefaults: runtimeTaskDefaultsSchema.nullable().optional(),
 	clineProviderSettings: runtimeClineProviderSettingsSchema,
 	commitPromptTemplate: z.string(),
 	openPrPromptTemplate: z.string(),
@@ -1013,6 +1021,11 @@ export const runtimeConfigSaveRequestSchema = z.object({
 	/** Full replacement: entries are normalized (home expansion, dedupe) on save. */
 	agentPathPrepend: z.array(z.string()).optional(),
 	shortcuts: z.array(runtimeProjectShortcutSchema).optional(),
+	/**
+	 * Full replacement of the per-project new-task defaults. Omit the key to
+	 * keep whatever the project config already stores.
+	 */
+	taskDefaults: runtimeTaskDefaultsSchema.optional(),
 	readyForReviewNotificationsEnabled: z.boolean().optional(),
 	autoResumeInterruptedTasks: z.boolean().optional(),
 	dependencyHandoffContextEnabled: z.boolean().optional(),

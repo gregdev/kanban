@@ -1,3 +1,4 @@
+import { resolveTaskBaseRef } from "@runtime-task-defaults";
 import { useMemo } from "react";
 
 import type { RuntimeGitRepositoryInfo } from "@/runtime/types";
@@ -9,6 +10,8 @@ interface TaskBranchOption {
 
 interface UseTaskBranchOptionsInput {
 	workspaceGit: RuntimeGitRepositoryInfo | null;
+	/** Project-level `taskDefaults.defaultBaseRef`; ignored once the ref is gone. */
+	configuredBaseRef?: string | null;
 }
 
 interface UseTaskBranchOptionsResult {
@@ -16,7 +19,10 @@ interface UseTaskBranchOptionsResult {
 	defaultTaskBranchRef: string;
 }
 
-export function useTaskBranchOptions({ workspaceGit }: UseTaskBranchOptionsInput): UseTaskBranchOptionsResult {
+export function useTaskBranchOptions({
+	workspaceGit,
+	configuredBaseRef = null,
+}: UseTaskBranchOptionsInput): UseTaskBranchOptionsResult {
 	const createTaskBranchOptions = useMemo(() => {
 		if (!workspaceGit) {
 			return [] as TaskBranchOption[];
@@ -50,8 +56,13 @@ export function useTaskBranchOptions({ workspaceGit }: UseTaskBranchOptionsInput
 		if (!workspaceGit) {
 			return "";
 		}
-		return workspaceGit.currentBranch ?? workspaceGit.defaultBranch ?? createTaskBranchOptions[0]?.value ?? "";
-	}, [createTaskBranchOptions, workspaceGit]);
+		return resolveTaskBaseRef({
+			configuredBaseRef,
+			availableBaseRefs: createTaskBranchOptions.map((option) => option.value),
+			currentBranch: workspaceGit.currentBranch,
+			defaultBranch: workspaceGit.defaultBranch,
+		});
+	}, [configuredBaseRef, createTaskBranchOptions, workspaceGit]);
 
 	return {
 		createTaskBranchOptions,

@@ -98,6 +98,7 @@ function createRuntimeConfig(overrides: Partial<RuntimeConfigState> = {}): Runti
 		agentPathPrepend: [],
 		autoResumeInterruptedTasks: true,
 		dependencyHandoffContextEnabled: true,
+		taskDefaults: null,
 		clineContextCompaction: {
 			enabled: true,
 			strategy: "agentic",

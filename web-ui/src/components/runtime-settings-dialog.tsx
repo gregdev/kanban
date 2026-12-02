@@ -43,6 +43,13 @@ import {
 	parseCompactionTokenDraft,
 } from "@/components/advanced-settings-draft";
 import { AdvancedSettingsSection } from "@/components/advanced-settings-section";
+import {
+	areTaskDefaultsDraftsEqual,
+	buildTaskDefaultsFromDraft,
+	createTaskDefaultsSettingsDraft,
+	TaskDefaultsSettingsSection,
+	type TaskDefaultsSettingsDraft,
+} from "@/components/task-defaults-settings-section";
 import { AccountOrganizationSection } from "@/components/shared/account-organization-section";
 import { ClineSetupSection } from "@/components/shared/cline-setup-section";
 import {
@@ -415,6 +422,9 @@ export function RuntimeSettingsDialog({
 	const [draftThemeId, setDraftThemeId] = useState<ThemeId>(readStoredThemeId);
 	const [notificationPermission, setNotificationPermission] = useState<BrowserNotificationPermission>("unsupported");
 	const [shortcuts, setShortcuts] = useState<RuntimeProjectShortcut[]>([]);
+	const [taskDefaults, setTaskDefaults] = useState<TaskDefaultsSettingsDraft>(() =>
+		createTaskDefaultsSettingsDraft(null),
+	);
 	const [commitPromptTemplate, setCommitPromptTemplate] = useState("");
 	const [openPrPromptTemplate, setOpenPrPromptTemplate] = useState("");
 	const [selectedPromptVariant, setSelectedPromptVariant] = useState<TaskGitAction>("commit");
@@ -504,6 +514,11 @@ export function RuntimeSettingsDialog({
 	const handleAdvancedSettingsChange = useCallback((patch: Partial<AdvancedSettingsDraft>) => {
 		setAdvancedSettings((current) => ({ ...current, ...patch }));
 	}, []);
+	const initialTaskDefaults = useMemo(() => createTaskDefaultsSettingsDraft(config), [config, config?.taskDefaults]);
+	const handleTaskDefaultsChange = useCallback((patch: Partial<TaskDefaultsSettingsDraft>) => {
+		setTaskDefaults((current) => ({ ...current, ...patch }));
+	}, []);
+	const hasProjectScope = (config?.projectConfigPath ?? null) !== null;
 	const clineSettings = useRuntimeSettingsClineController({
 		open,
 		workspaceId,
@@ -583,6 +598,9 @@ export function RuntimeSettingsDialog({
 		if (!areRuntimeProjectShortcutsEqual(shortcuts, initialShortcuts)) {
 			return true;
 		}
+		if (hasProjectScope && !areTaskDefaultsDraftsEqual(taskDefaults, initialTaskDefaults)) {
+			return true;
+		}
 		if (
 			normalizeTemplateForComparison(commitPromptTemplate) !==
 			normalizeTemplateForComparison(initialCommitPromptTemplate)
@@ -617,11 +635,14 @@ export function RuntimeSettingsDialog({
 		initialReadyForReviewNotificationsEnabled,
 		initialSelectedAgentId,
 		initialShortcuts,
+		initialTaskDefaults,
 		initialThemeId,
+		hasProjectScope,
 		openPrPromptTemplate,
 		readyForReviewNotificationsEnabled,
 		selectedAgentId,
 		shortcuts,
+		taskDefaults,
 	]);
 
 	useEffect(() => {
@@ -638,6 +659,7 @@ export function RuntimeSettingsDialog({
 		setCommitPromptTemplate(config?.commitPromptTemplate ?? "");
 		setOpenPrPromptTemplate(config?.openPrPromptTemplate ?? "");
 		setAdvancedSettings(createAdvancedSettingsDraft(config));
+		setTaskDefaults(createTaskDefaultsSettingsDraft(config));
 		setSaveError(null);
 	}, [
 		config?.agentAutonomousModeEnabled,
@@ -654,6 +676,7 @@ export function RuntimeSettingsDialog({
 		config?.readyForReviewNotificationsEnabled,
 		config?.selectedAgentId,
 		config?.shortcuts,
+		config?.taskDefaults,
 		fallbackAgentId,
 		open,
 	]);
@@ -852,6 +875,9 @@ export function RuntimeSettingsDialog({
 			readyForReviewNotificationsEnabled,
 			autoResumeInterruptedTasks,
 			shortcuts,
+			// Project-scoped: sending it in the global scope would throw, and the
+			// controls are disabled there anyway.
+			...(hasProjectScope ? { taskDefaults: buildTaskDefaultsFromDraft(taskDefaults) } : {}),
 			commitPromptTemplate,
 			openPrPromptTemplate,
 		});
@@ -1296,6 +1322,12 @@ export function RuntimeSettingsDialog({
 							: "<project>/.cline/kanban/config.json"}
 						{config?.projectConfigPath ? <ExternalLink size={12} className="inline ml-1.5 align-middle" /> : null}
 					</p>
+					<TaskDefaultsSettingsSection
+						draft={taskDefaults}
+						onChange={handleTaskDefaultsChange}
+						disabled={controlsDisabled}
+						hasProjectScope={hasProjectScope}
+					/>
 					<div className="rounded-lg border border-border bg-surface-0 px-4 py-3 mb-4">
 						<div className="flex items-center justify-between mb-2">
 							<h6

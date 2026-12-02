@@ -238,6 +238,17 @@ async function runCliCommandAndCollectOutput(options: {
 	};
 }
 
+function writeProjectConfig(projectPath: string, config: Record<string, unknown>): void {
+	const configDir = join(projectPath, ".cline", "kanban");
+	mkdirSync(configDir, { recursive: true });
+	writeFileSync(join(configDir, "config.json"), JSON.stringify(config, null, 2), "utf8");
+}
+
+function readCreatedBaseRef(stdout: string): string | null {
+	const payload = JSON.parse(stdout) as { ok?: boolean; task?: { baseRef?: string } };
+	return payload.task?.baseRef ?? null;
+}
+
 describe("source task commands", () => {
 	it("exits after creating a task when the runtime server is already running", { timeout: 60_000 }, async () => {
 		const { path: homeDir, cleanup: cleanupHome } = createTempDir("kanban-home-task-exit-");
@@ -307,6 +318,107 @@ describe("source task commands", () => {
 				expect(didExit, `task create did not exit in time.\nstdout:\n${stdout}\nstderr:\n${stderr}`).toBe(true);
 				expect(commandProcess.exitCode).toBe(0);
 				expect(stdout).toContain('"ok": true');
+				// No project config exists here, so the base ref falls back to the
+				// checked-out branch (covered explicitly in the default-base-ref test).
+				expect(readCreatedBaseRef(stdout)).toBe("main");
+			} finally {
+				await requestGracefulShutdown(serverProcess);
+				const stopped = await waitForExit(serverProcess, 5_000);
+				if (!stopped) {
+					serverProcess.kill("SIGKILL");
+					await waitForExit(serverProcess, 5_000);
+				}
+			}
+		} finally {
+			cleanupProject();
+			cleanupHome();
+		}
+	});
+
+	it("honours the project's default base ref for task create", { timeout: 90_000 }, async () => {
+		const { path: homeDir, cleanup: cleanupHome } = createTempDir("kanban-home-task-default-base-ref-");
+		const { path: projectPath, cleanup: cleanupProject } = createTempDir("kanban-project-task-default-base-ref-");
+
+		try {
+			initGitRepository(projectPath);
+			writeFileSync(join(projectPath, "README.md"), "# Default Base Ref Test\n", "utf8");
+			commitAll(projectPath, "init");
+			runGit(projectPath, ["branch", "release"]);
+			writeProjectConfig(projectPath, {
+				taskDefaults: {
+					autoReviewEnabled: false,
+					autoReviewMode: "commit",
+					startInPlanMode: false,
+					primaryStartAction: "start",
+					defaultBaseRef: "release",
+				},
+			});
+
+			const port = String(await getAvailablePort());
+			const env = createGitTestEnv({
+				HOME: homeDir,
+				USERPROFILE: homeDir,
+				KANBAN_RUNTIME_PORT: port,
+			});
+
+			const serverProcess = spawn(
+				process.execPath,
+				[
+					"--require",
+					resolveShutdownIpcHookPath(),
+					"--import",
+					resolveTsxLoaderImportSpecifier(),
+					resolve(process.cwd(), "src/cli.ts"),
+					"--no-open",
+				],
+				{
+					cwd: projectPath,
+					env,
+					stdio: ["ignore", "pipe", "pipe", "ipc"],
+				},
+			);
+
+			try {
+				await waitForServerStart(serverProcess);
+
+				const createTask = async (extraArgs: string[]) => {
+					const created = await runCliCommandAndCollectOutput({
+						args: [
+							"task",
+							"create",
+							"--prompt",
+							"Task with a configured base ref",
+							"--project-path",
+							projectPath,
+							...extraArgs,
+						],
+						cwd: projectPath,
+						env,
+					});
+					expect(
+						created.didExit,
+						`task create did not exit in time.\nstdout:\n${created.stdout}\nstderr:\n${created.stderr}`,
+					).toBe(true);
+					expect(created.exitCode).toBe(0);
+					return created.stdout;
+				};
+
+				// Configured default wins over the current branch.
+				expect(readCreatedBaseRef(await createTask([]))).toBe("release");
+				// An explicit --base-ref still wins over the configured default.
+				expect(readCreatedBaseRef(await createTask(["--base-ref", "main"]))).toBe("main");
+
+				// A deleted branch must not break task creation: fall back as before.
+				writeProjectConfig(projectPath, {
+					taskDefaults: {
+						autoReviewEnabled: false,
+						autoReviewMode: "commit",
+						startInPlanMode: false,
+						primaryStartAction: "start",
+						defaultBaseRef: "deleted-branch",
+					},
+				});
+				expect(readCreatedBaseRef(await createTask([]))).toBe("main");
 			} finally {
 				await requestGracefulShutdown(serverProcess);
 				const stopped = await waitForExit(serverProcess, 5_000);

@@ -1,6 +1,7 @@
 import * as RadixCheckbox from "@radix-ui/react-checkbox";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import * as RadixSwitch from "@radix-ui/react-switch";
+import { DEFAULT_RUNTIME_TASK_DEFAULTS, type RuntimeTaskDefaults } from "@runtime-task-defaults";
 
 import {
 	ArrowBigUp,
@@ -27,26 +28,17 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogFooter, DialogHeader } from "@/components/ui/dialog";
 import { NativeSelect } from "@/components/ui/native-select";
 import type { RuntimeAgentId, RuntimeClineReasoningEffort, RuntimeTaskClineSettings } from "@/runtime/types";
-import { LocalStorageKey } from "@/storage/local-storage-store";
 import type { TaskAutoReviewMode, TaskImage } from "@/types";
 import { isMacPlatform, pasteShortcutLabel } from "@/utils/platform";
-import { useRawLocalStorageValue } from "@/utils/react-use";
 
 const AUTO_REVIEW_MODE_OPTIONS: Array<{ value: TaskAutoReviewMode; label: string }> = [
 	{ value: "commit", label: "Make commit" },
 	{ value: "pr", label: "Make PR" },
 ];
 
-type TaskCreateStartAction = "start" | "start_and_open";
+type TaskCreateStartAction = RuntimeTaskDefaults["primaryStartAction"];
 
-const DEFAULT_PRIMARY_START_ACTION: TaskCreateStartAction = "start";
-
-function normalizeStoredTaskCreateStartAction(value: string): TaskCreateStartAction | null {
-	if (value === "start" || value === "start_and_open") {
-		return value;
-	}
-	return null;
-}
+const DEFAULT_PRIMARY_START_ACTION: TaskCreateStartAction = DEFAULT_RUNTIME_TASK_DEFAULTS.primaryStartAction;
 
 function ButtonShortcut({
 	includeShift = false,
@@ -122,6 +114,7 @@ export function TaskCreateDialog({
 	onAgentIdChange,
 	clineSettings,
 	onClineSettingsChange,
+	primaryStartAction: configuredPrimaryStartAction = DEFAULT_PRIMARY_START_ACTION,
 	defaultAgentId,
 	defaultProviderId,
 	defaultModelId,
@@ -153,6 +146,12 @@ export function TaskCreateDialog({
 	onAgentIdChange?: (value: RuntimeAgentId | undefined) => void;
 	clineSettings?: RuntimeTaskClineSettings | undefined;
 	onClineSettingsChange?: (value: RuntimeTaskClineSettings | undefined) => void;
+	/**
+	 * Project default for which start button is primary
+	 * (`taskDefaults.primaryStartAction`). Choosing the other action in the menu
+	 * only affects this dialog session; it never writes the project config.
+	 */
+	primaryStartAction?: TaskCreateStartAction;
 	/** Default agent ID from runtimeConfig.selectedAgentId, used to show "Default (AgentName)" in picker */
 	defaultAgentId?: RuntimeAgentId | null;
 	/** Default Cline provider ID from runtimeConfig.clineProviderSettings.providerId */
@@ -171,11 +170,12 @@ export function TaskCreateDialog({
 	const startInPlanModeId = useId();
 	const autoReviewEnabledId = useId();
 	const createMoreId = useId();
-	const [primaryStartAction, setPrimaryStartAction] = useRawLocalStorageValue<TaskCreateStartAction>(
-		LocalStorageKey.TaskCreatePrimaryStartAction,
-		DEFAULT_PRIMARY_START_ACTION,
-		normalizeStoredTaskCreateStartAction,
-	);
+	const [primaryStartAction, setPrimaryStartAction] = useState<TaskCreateStartAction>(configuredPrimaryStartAction);
+	// The project default can land after the dialog mounted (config load) or change
+	// when the setting is edited, so keep the local choice in step with it.
+	useEffect(() => {
+		setPrimaryStartAction(configuredPrimaryStartAction);
+	}, [configuredPrimaryStartAction]);
 
 	const {
 		agentOptions,

@@ -3,8 +3,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useTaskEditor } from "@/hooks/use-task-editor";
-import type { RuntimeAgentId, RuntimeTaskClineSettings } from "@/runtime/types";
+import type { RuntimeAgentId, RuntimeTaskClineSettings, RuntimeTaskDefaults } from "@/runtime/types";
 import { createTextDraftKey, readTextDraft } from "@/storage/text-drafts";
+import { LocalStorageKey } from "@/storage/local-storage-store";
 import type { BoardCard, BoardData, TaskAutoReviewMode, TaskImage } from "@/types";
 
 function createTask(taskId: string, prompt: string, createdAt: number, overrides: Partial<BoardCard> = {}): BoardCard {
@@ -42,6 +43,9 @@ interface HookSnapshot {
 	newTaskBranchRef: string;
 	newTaskAgentId: RuntimeAgentId | undefined;
 	newTaskClineSettings: RuntimeTaskClineSettings | undefined;
+	newTaskStartInPlanMode: boolean;
+	newTaskAutoReviewEnabled: boolean;
+	newTaskAutoReviewMode: TaskAutoReviewMode;
 	editingTaskId: string | null;
 	editTaskPrompt: string;
 	editTaskStartInPlanMode: boolean;
@@ -51,6 +55,7 @@ interface HookSnapshot {
 	handleCreateTasks: (prompts: string[], options?: { keepDialogOpen?: boolean }) => string[];
 	setNewTaskPrompt: (value: string) => void;
 	setNewTaskImages: (value: TaskImage[]) => void;
+	setNewTaskStartInPlanMode: (value: boolean) => void;
 	handleOpenEditTask: (task: BoardCard) => void;
 	handleSaveEditedTask: () => string | null;
 	handleSaveAndStartEditedTask: () => void;
@@ -72,10 +77,12 @@ function HookHarness({
 	initialBoard,
 	onSnapshot,
 	queueTaskStartAfterEdit,
+	taskDefaults,
 }: {
 	initialBoard: BoardData;
 	onSnapshot: (snapshot: HookSnapshot) => void;
 	queueTaskStartAfterEdit?: (taskId: string) => void;
+	taskDefaults?: RuntimeTaskDefaults;
 }): null {
 	const [board, setBoard] = useState<BoardData>(initialBoard);
 	const [, setSelectedTaskId] = useState<string | null>(null);
@@ -85,6 +92,7 @@ function HookHarness({
 		currentProjectId: "project-1",
 		createTaskBranchOptions: [{ value: "main", label: "main" }],
 		defaultTaskBranchRef: "main",
+		taskDefaults,
 		selectedAgentId: null,
 		setSelectedTaskId,
 		queueTaskStartAfterEdit,
@@ -99,6 +107,9 @@ function HookHarness({
 			newTaskBranchRef: editor.newTaskBranchRef,
 			newTaskAgentId: editor.newTaskAgentId,
 			newTaskClineSettings: editor.newTaskClineSettings,
+			newTaskStartInPlanMode: editor.newTaskStartInPlanMode,
+			newTaskAutoReviewEnabled: editor.newTaskAutoReviewEnabled,
+			newTaskAutoReviewMode: editor.newTaskAutoReviewMode,
 			editingTaskId: editor.editingTaskId,
 			editTaskPrompt: editor.editTaskPrompt,
 			editTaskStartInPlanMode: editor.editTaskStartInPlanMode,
@@ -108,6 +119,7 @@ function HookHarness({
 			handleCreateTasks: editor.handleCreateTasks,
 			setNewTaskPrompt: editor.setNewTaskPrompt,
 			setNewTaskImages: editor.setNewTaskImages,
+			setNewTaskStartInPlanMode: editor.setNewTaskStartInPlanMode,
 			handleOpenEditTask: editor.handleOpenEditTask,
 			handleSaveEditedTask: editor.handleSaveEditedTask,
 			handleSaveAndStartEditedTask: editor.handleSaveAndStartEditedTask,
@@ -135,6 +147,9 @@ function HookHarness({
 		editor.newTaskBranchRef,
 		editor.newTaskAgentId,
 		editor.newTaskClineSettings,
+		editor.newTaskStartInPlanMode,
+		editor.newTaskAutoReviewEnabled,
+		editor.newTaskAutoReviewMode,
 		editor.setEditTaskAutoReviewEnabled,
 		editor.setEditTaskAutoReviewMode,
 		editor.setEditTaskPrompt,
@@ -470,6 +485,115 @@ describe("useTaskEditor", () => {
 		expect(createdCard?.clineSettings).toEqual({
 			reasoningEffort: "low",
 		});
+	});
+
+	it("prefills the new-task card from the project defaults, not localStorage", async () => {
+		let latestSnapshot: HookSnapshot | null = null;
+		// A stale per-browser value must no longer influence new tasks.
+		localStorage.setItem(LocalStorageKey.TaskStartInPlanMode, "false");
+		localStorage.setItem(LocalStorageKey.TaskAutoReviewMode, "commit");
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					initialBoard={createBoard()}
+					taskDefaults={{
+						autoReviewEnabled: true,
+						autoReviewMode: "pr",
+						startInPlanMode: true,
+						primaryStartAction: "start_and_open",
+						defaultBaseRef: null,
+					}}
+					onSnapshot={(snapshot) => {
+						latestSnapshot = snapshot;
+					}}
+				/>,
+			);
+		});
+
+		const snapshot = requireSnapshot(latestSnapshot);
+		expect(snapshot.newTaskStartInPlanMode).toBe(true);
+		expect(snapshot.newTaskAutoReviewEnabled).toBe(true);
+		expect(snapshot.newTaskAutoReviewMode).toBe("pr");
+	});
+
+	it("lets an explicit edit win for that task without touching the project defaults", async () => {
+		let latestSnapshot: HookSnapshot | null = null;
+		const projectDefaults: RuntimeTaskDefaults = {
+			autoReviewEnabled: true,
+			autoReviewMode: "pr",
+			startInPlanMode: true,
+			primaryStartAction: "start",
+			defaultBaseRef: "main",
+		};
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					initialBoard={createBoard()}
+					taskDefaults={projectDefaults}
+					onSnapshot={(snapshot) => {
+						latestSnapshot = snapshot;
+					}}
+				/>,
+			);
+		});
+
+		await act(async () => {
+			requireSnapshot(latestSnapshot).handleOpenCreateTask();
+		});
+		await act(async () => {
+			requireSnapshot(latestSnapshot).setNewTaskPrompt("Explicit override task");
+			requireSnapshot(latestSnapshot).setNewTaskStartInPlanMode(false);
+		});
+
+		let createdTaskId: string | null = null;
+		await act(async () => {
+			createdTaskId = requireSnapshot(latestSnapshot).handleCreateTask();
+		});
+
+		expect(createdTaskId).toBeTruthy();
+		const createdCard = requireSnapshot(latestSnapshot).board.columns[0]?.cards[0];
+		expect(createdCard?.startInPlanMode).toBe(false);
+		// Auto-review was not edited, so the project default still applies.
+		expect(createdCard?.autoReviewEnabled).toBe(true);
+		expect(createdCard?.autoReviewMode).toBe("pr");
+		// The project defaults are a prop: nothing wrote back to them, and the old
+		// localStorage keys stay untouched (read-only migration baggage).
+		expect(projectDefaults.startInPlanMode).toBe(true);
+		expect(localStorage.getItem(LocalStorageKey.TaskStartInPlanMode)).toBeNull();
+		expect(localStorage.getItem(LocalStorageKey.TaskAutoReviewEnabled)).toBeNull();
+		expect(localStorage.getItem(LocalStorageKey.TaskAutoReviewMode)).toBeNull();
+	});
+
+	it("re-seeds the new-task card when the project defaults change", async () => {
+		let latestSnapshot: HookSnapshot | null = null;
+		const renderHarness = async (startInPlanMode: boolean) => {
+			await act(async () => {
+				root.render(
+					<HookHarness
+						initialBoard={createBoard()}
+						taskDefaults={{
+							autoReviewEnabled: false,
+							autoReviewMode: "commit",
+							startInPlanMode,
+							primaryStartAction: "start",
+							defaultBaseRef: null,
+						}}
+						onSnapshot={(snapshot) => {
+							latestSnapshot = snapshot;
+						}}
+					/>,
+				);
+			});
+		};
+
+		await renderHarness(false);
+		expect(requireSnapshot(latestSnapshot).newTaskStartInPlanMode).toBe(false);
+
+		// The config query resolved after mount (or the setting was edited).
+		await renderHarness(true);
+		expect(requireSnapshot(latestSnapshot).newTaskStartInPlanMode).toBe(true);
 	});
 
 	it("preserves per-task agent/model override fields on each split task", async () => {

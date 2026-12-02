@@ -8,6 +8,7 @@ import {
 	loadRuntimeConfig,
 	pickBestInstalledAgentIdFromDetected,
 	saveRuntimeConfig,
+	toGlobalRuntimeConfigState,
 	updateRuntimeConfig,
 } from "../../../src/config/runtime-config";
 import { createTempDir } from "../../utilities/temp-dir";
@@ -799,6 +800,92 @@ describe("runtime-config auto agent selection", { concurrent: false }, () => {
 					process.env.KANBAN_UNRELATED_INHERITED_VAR = previousInheritedVar;
 				}
 			}
+		} finally {
+			cleanupProject();
+			cleanupHome();
+		}
+	});
+
+	it("round-trips per-project task defaults and keeps them project-scoped", async () => {
+		const { path: tempHome, cleanup: cleanupHome } = createTempDir("kanban-home-runtime-config-task-defaults-");
+		const { path: tempProject, cleanup: cleanupProject } = createTempDir(
+			"kanban-project-runtime-config-task-defaults-",
+		);
+		const projectConfigPath = join(tempProject, ".cline", "kanban", "config.json");
+		const readProjectPayload = () =>
+			JSON.parse(readFileSync(projectConfigPath, "utf8")) as {
+				shortcuts?: unknown;
+				taskDefaults?: Record<string, unknown>;
+			};
+
+		try {
+			await withTemporaryEnv({ home: tempHome }, async () => {
+				// Absent until the project stores any: that is what the web UI's
+				// one-time localStorage migration keys off.
+				expect((await loadRuntimeConfig(tempProject)).taskDefaults).toBeNull();
+
+				const updated = await updateRuntimeConfig(tempProject, {
+					taskDefaults: {
+						autoReviewEnabled: true,
+						autoReviewMode: "pr",
+						startInPlanMode: true,
+						primaryStartAction: "start_and_open",
+						defaultBaseRef: "  release  ",
+					},
+				});
+				expect(updated.taskDefaults).toEqual({
+					autoReviewEnabled: true,
+					autoReviewMode: "pr",
+					startInPlanMode: true,
+					primaryStartAction: "start_and_open",
+					defaultBaseRef: "release",
+				});
+				expect(readProjectPayload().taskDefaults).toEqual({
+					autoReviewEnabled: true,
+					autoReviewMode: "pr",
+					startInPlanMode: true,
+					primaryStartAction: "start_and_open",
+					defaultBaseRef: "release",
+				});
+				// The defaults now carry the file, so no shortcuts key is invented.
+				expect(readProjectPayload().shortcuts).toBeUndefined();
+
+				const reloaded = await loadRuntimeConfig(tempProject);
+				expect(reloaded.taskDefaults).toEqual(updated.taskDefaults);
+
+				// A save that does not mention the defaults keeps them on disk.
+				const otherUpdate = await updateRuntimeConfig(tempProject, { agentAutonomousModeEnabled: false });
+				expect(otherUpdate.taskDefaults).toEqual(updated.taskDefaults);
+				expect(readProjectPayload().taskDefaults).toEqual(updated.taskDefaults);
+
+				// The global scope never sees project defaults.
+				expect(toGlobalRuntimeConfigState(reloaded).taskDefaults).toBeNull();
+				await expect(
+					updateRuntimeConfig(tempHome, {
+						taskDefaults: updated.taskDefaults,
+					}),
+				).rejects.toThrow(/without a selected project/);
+
+				// Shortcuts and defaults coexist in the same file.
+				await updateRuntimeConfig(tempProject, {
+					shortcuts: [{ label: "Ship", command: "npm run ship", icon: "rocket" }],
+				});
+				expect(readProjectPayload().shortcuts).toEqual([
+					{ label: "Ship", command: "npm run ship", icon: "rocket" },
+				]);
+				expect(readProjectPayload().taskDefaults).toEqual(updated.taskDefaults);
+
+				// Removing the shortcuts keeps the defaults (and the file) alive.
+				await updateRuntimeConfig(tempProject, { shortcuts: [] });
+				expect(existsSync(projectConfigPath)).toBe(true);
+				expect(readProjectPayload().taskDefaults).toEqual(updated.taskDefaults);
+
+				// `null` clears them: the project falls back to the built-in defaults.
+				const cleared = await updateRuntimeConfig(tempProject, { taskDefaults: null });
+				expect(cleared.taskDefaults).toBeNull();
+				expect(existsSync(projectConfigPath)).toBe(false);
+				expect((await loadRuntimeConfig(tempProject)).taskDefaults).toBeNull();
+			});
 		} finally {
 			cleanupProject();
 			cleanupHome();

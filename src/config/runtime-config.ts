@@ -19,6 +19,11 @@ import {
 	type RuntimeClineContextCompactionConfigPatch,
 	toPersistedRuntimeClineContextCompactionConfig,
 } from "../core/context-compaction-config";
+import {
+	areRuntimeTaskDefaultsEqual,
+	type RuntimeTaskDefaults,
+	normalizeRuntimeTaskDefaults,
+} from "../core/task-defaults";
 import { type LockRequest, lockedFileSystem } from "../fs/locked-file-system";
 import { detectInstalledCommands } from "../terminal/agent-registry";
 import {
@@ -64,6 +69,11 @@ interface RuntimeGlobalConfigFileShape {
 
 interface RuntimeProjectConfigFileShape {
 	shortcuts?: RuntimeProjectShortcut[];
+	/**
+	 * Per-project new-task defaults. Absent until the project stores them (the
+	 * web UI seeds them once from the legacy localStorage values).
+	 */
+	taskDefaults?: RuntimeTaskDefaults;
 }
 
 export interface RuntimeConfigState {
@@ -87,6 +97,11 @@ export interface RuntimeConfigState {
 	dependencyHandoffContextEnabled: boolean;
 	/** SDK-side context compaction for native Cline task sessions. */
 	clineContextCompaction: RuntimeClineContextCompactionConfig;
+	/**
+	 * Per-project new-task defaults, or `null` when the project has not stored
+	 * any yet. Only the project scope carries them.
+	 */
+	taskDefaults: RuntimeTaskDefaults | null;
 }
 
 export interface RuntimeConfigUpdateInput {
@@ -96,6 +111,11 @@ export interface RuntimeConfigUpdateInput {
 	agentCommandTimeoutSec?: number;
 	readyForReviewNotificationsEnabled?: boolean;
 	shortcuts?: RuntimeProjectShortcut[];
+	/**
+	 * Full replacement of the project's new-task defaults. `null` clears them so
+	 * the project falls back to the built-in defaults; omit the key to keep them.
+	 */
+	taskDefaults?: RuntimeTaskDefaults | null;
 	commitPromptTemplate?: string;
 	openPrPromptTemplate?: string;
 	agentEnv?: Record<string, string>;
@@ -354,6 +374,9 @@ function toRuntimeConfigState({
 			DEFAULT_DEPENDENCY_HANDOFF_CONTEXT_ENABLED,
 		),
 		clineContextCompaction: normalizeRuntimeClineContextCompactionConfig(globalConfig?.clineContextCompaction),
+		// `null` keeps "this project has not stored task defaults yet" visible to
+		// the client, which is what drives the one-time localStorage migration.
+		taskDefaults: projectConfig?.taskDefaults ? normalizeRuntimeTaskDefaults(projectConfig.taskDefaults) : null,
 	};
 }
 
@@ -512,16 +535,28 @@ async function writeRuntimeGlobalConfigFile(
 
 async function writeRuntimeProjectConfigFile(
 	configPath: string | null,
-	config: { shortcuts: RuntimeProjectShortcut[] },
+	config: {
+		shortcuts: RuntimeProjectShortcut[];
+		/**
+		 * `undefined` keeps the project's stored task defaults untouched; a value
+		 * (including the defaults themselves) is written verbatim so the client
+		 * can tell "configured" from "never configured".
+		 */
+		taskDefaults?: RuntimeTaskDefaults;
+	},
 ): Promise<void> {
 	const normalizedShortcuts = normalizeShortcuts(config.shortcuts);
+	const taskDefaults = config.taskDefaults === undefined ? null : normalizeRuntimeTaskDefaults(config.taskDefaults);
 	if (!configPath) {
 		if (normalizedShortcuts.length > 0) {
 			throw new Error("Cannot save project shortcuts without a selected project.");
 		}
+		if (taskDefaults) {
+			throw new Error("Cannot save project task defaults without a selected project.");
+		}
 		return;
 	}
-	if (normalizedShortcuts.length === 0) {
+	if (normalizedShortcuts.length === 0 && !taskDefaults) {
 		await rm(configPath, { force: true });
 		try {
 			await rm(dirname(configPath));
@@ -530,15 +565,16 @@ async function writeRuntimeProjectConfigFile(
 		}
 		return;
 	}
-	await lockedFileSystem.writeJsonFileAtomic(
-		configPath,
-		{
-			shortcuts: normalizedShortcuts,
-		} satisfies RuntimeProjectConfigFileShape,
-		{
-			lock: null,
-		},
-	);
+	const payload: RuntimeProjectConfigFileShape = {};
+	if (normalizedShortcuts.length > 0) {
+		payload.shortcuts = normalizedShortcuts;
+	}
+	if (taskDefaults) {
+		payload.taskDefaults = taskDefaults;
+	}
+	await lockedFileSystem.writeJsonFileAtomic(configPath, payload, {
+		lock: null,
+	});
 }
 
 interface RuntimeConfigFiles {
@@ -592,6 +628,7 @@ function createRuntimeConfigStateFromValues(input: {
 	autoResumeInterruptedTasks?: boolean;
 	dependencyHandoffContextEnabled?: boolean;
 	clineContextCompaction?: RuntimeClineContextCompactionConfig;
+	taskDefaults?: RuntimeTaskDefaults | null;
 }): RuntimeConfigState {
 	return {
 		globalConfigPath: input.globalConfigPath,
@@ -623,9 +660,14 @@ function createRuntimeConfigStateFromValues(input: {
 			DEFAULT_DEPENDENCY_HANDOFF_CONTEXT_ENABLED,
 		),
 		clineContextCompaction: normalizeRuntimeClineContextCompactionConfig(input.clineContextCompaction),
+		taskDefaults: input.taskDefaults ? normalizeRuntimeTaskDefaults(input.taskDefaults) : null,
 	};
 }
 
+/**
+ * The global config scope has no project config file, so per-project task
+ * defaults never survive into it.
+ */
 export function toGlobalRuntimeConfigState(current: RuntimeConfigState): RuntimeConfigState {
 	return createRuntimeConfigStateFromValues({
 		globalConfigPath: current.globalConfigPath,
@@ -684,6 +726,8 @@ export async function saveRuntimeConfig(
 		autoResumeInterruptedTasks: boolean;
 		dependencyHandoffContextEnabled?: boolean;
 		clineContextCompaction?: RuntimeClineContextCompactionConfig;
+		/** `undefined` leaves whatever the project config already stores. */
+		taskDefaults?: RuntimeTaskDefaults | null;
 	},
 ): Promise<RuntimeConfigState> {
 	const { globalConfigPath, projectConfigPath } = resolveRuntimeConfigPaths(cwd);
@@ -702,7 +746,10 @@ export async function saveRuntimeConfig(
 			dependencyHandoffContextEnabled: config.dependencyHandoffContextEnabled,
 			clineContextCompaction: config.clineContextCompaction,
 		});
-		await writeRuntimeProjectConfigFile(projectConfigPath, { shortcuts: config.shortcuts });
+		await writeRuntimeProjectConfigFile(projectConfigPath, {
+			shortcuts: config.shortcuts,
+			taskDefaults: config.taskDefaults ?? undefined,
+		});
 		return createRuntimeConfigStateFromValues({
 			globalConfigPath,
 			projectConfigPath,
@@ -718,6 +765,7 @@ export async function saveRuntimeConfig(
 			agentPathPrepend: config.agentPathPrepend,
 			autoResumeInterruptedTasks: config.autoResumeInterruptedTasks,
 			dependencyHandoffContextEnabled: config.dependencyHandoffContextEnabled,
+			taskDefaults: config.taskDefaults ?? null,
 		});
 	});
 }
@@ -728,6 +776,9 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 		const current = await loadRuntimeConfigLocked(cwd);
 		if (projectConfigPath === null && normalizeShortcuts(updates.shortcuts).length > 0) {
 			throw new Error("Cannot save project shortcuts without a selected project.");
+		}
+		if (projectConfigPath === null && updates.taskDefaults !== undefined) {
+			throw new Error("Cannot save project task defaults without a selected project.");
 		}
 		const nextConfig = {
 			selectedAgentId: updates.selectedAgentId ?? current.selectedAgentId,
@@ -758,6 +809,15 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 							updates.clineContextCompaction,
 							current.clineContextCompaction,
 						),
+			// `undefined` keeps the stored defaults so a settings save that does not
+			// touch them never materializes the object in the project config. `null`
+			// clears them so the project falls back to the built-in defaults.
+			taskDefaults:
+				updates.taskDefaults === undefined
+					? current.taskDefaults
+					: updates.taskDefaults === null
+						? null
+						: normalizeRuntimeTaskDefaults(updates.taskDefaults),
 		};
 
 		const hasChanges =
@@ -776,7 +836,8 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 				nextConfig.clineContextCompaction,
 				current.clineContextCompaction,
 			) ||
-			!areRuntimeProjectShortcutsEqual(nextConfig.shortcuts, current.shortcuts);
+			!areRuntimeProjectShortcutsEqual(nextConfig.shortcuts, current.shortcuts) ||
+			!areRuntimeTaskDefaultsEqual(nextConfig.taskDefaults, current.taskDefaults);
 
 		if (!hasChanges) {
 			return current;
@@ -798,6 +859,7 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 		});
 		await writeRuntimeProjectConfigFile(projectConfigPath, {
 			shortcuts: nextConfig.shortcuts,
+			taskDefaults: nextConfig.taskDefaults ?? undefined,
 		});
 		return createRuntimeConfigStateFromValues({
 			globalConfigPath,
@@ -815,6 +877,7 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			autoResumeInterruptedTasks: nextConfig.autoResumeInterruptedTasks,
 			dependencyHandoffContextEnabled: nextConfig.dependencyHandoffContextEnabled,
 			clineContextCompaction: nextConfig.clineContextCompaction,
+			taskDefaults: nextConfig.taskDefaults,
 		});
 	});
 }
@@ -917,6 +980,9 @@ export async function updateGlobalRuntimeConfig(
 				autoResumeInterruptedTasks: nextConfig.autoResumeInterruptedTasks,
 				dependencyHandoffContextEnabled: nextConfig.dependencyHandoffContextEnabled,
 				clineContextCompaction: nextConfig.clineContextCompaction,
+				// Global saves never carry project task defaults; keep the ones the
+				// caller's state already had (normally null).
+				taskDefaults: current.taskDefaults,
 			});
 		},
 	);

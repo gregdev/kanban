@@ -49,6 +49,7 @@ import { useReviewReadyNotifications } from "@/hooks/use-review-ready-notificati
 import { useShortcutActions } from "@/hooks/use-shortcut-actions";
 import { useStartupOnboarding } from "@/hooks/use-startup-onboarding";
 import { useTaskBranchOptions } from "@/hooks/use-task-branch-options";
+import { useTaskDefaults } from "@/hooks/use-task-defaults";
 import { useTaskEditor } from "@/hooks/use-task-editor";
 import { useTaskSessions } from "@/hooks/use-task-sessions";
 import { useTaskStartActions } from "@/hooks/use-task-start-actions";
@@ -276,7 +277,16 @@ export default function App(): ReactElement {
 		workspacePath,
 	});
 
-	const { createTaskBranchOptions, defaultTaskBranchRef } = useTaskBranchOptions({ workspaceGit });
+	// Project-scoped new-task defaults (and the one-time localStorage migration).
+	const taskDefaults = useTaskDefaults({
+		workspaceId: currentProjectId,
+		config: runtimeProjectConfig,
+		refreshConfig: refreshRuntimeProjectConfig,
+	});
+	const { createTaskBranchOptions, defaultTaskBranchRef } = useTaskBranchOptions({
+		workspaceGit,
+		configuredBaseRef: taskDefaults.defaultBaseRef,
+	});
 	const queueTaskStartAfterEdit = useCallback((taskId: string) => {
 		setPendingTaskStartAfterEditId(taskId);
 	}, []);
@@ -334,6 +344,7 @@ export default function App(): ReactElement {
 		currentProjectId,
 		createTaskBranchOptions,
 		defaultTaskBranchRef,
+		taskDefaults,
 		selectedAgentId: runtimeProjectConfig?.selectedAgentId ?? null,
 		setSelectedTaskId,
 		queueTaskStartAfterEdit,
@@ -1163,6 +1174,7 @@ export default function App(): ReactElement {
 					onAgentIdChange={setNewTaskAgentId}
 					clineSettings={newTaskClineSettings}
 					onClineSettingsChange={setNewTaskClineSettings}
+					primaryStartAction={taskDefaults.primaryStartAction}
 					defaultAgentId={runtimeProjectConfig?.selectedAgentId ?? null}
 					defaultProviderId={defaultTaskClineProviderId}
 					defaultModelId={runtimeProjectConfig?.clineProviderSettings?.modelId ?? null}
