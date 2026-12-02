@@ -142,12 +142,23 @@ export function useChatScrollPin({ taskId, isStreaming, scrollToBottom }: UseCha
 		(totalHeight: number) => {
 			const previousHeight = previousTotalHeightRef.current;
 			previousTotalHeightRef.current = totalHeight;
-			if (!shouldReanchorChatToBottom({ pinned: state.pinned, previousHeight, nextHeight: totalHeight })) {
+			// Measure only when the pin makes the answer matter: reading `scrollHeight`
+			// forces layout, and this fires on every streamed frame. `null` also means
+			// "unknown", which leaves an unmeasured growth alone.
+			const distanceFromBottom = state.pinned && scroller ? measureChatScrollDistanceFromBottom(scroller) : null;
+			if (
+				!shouldReanchorChatToBottom({
+					pinned: state.pinned,
+					previousHeight,
+					nextHeight: totalHeight,
+					distanceFromBottom,
+				})
+			) {
 				return;
 			}
 			scrollToBottom("auto");
 		},
-		[scrollToBottom, state.pinned],
+		[scrollToBottom, scroller, state.pinned],
 	);
 
 	const handleScrollToBottom = useCallback(() => {

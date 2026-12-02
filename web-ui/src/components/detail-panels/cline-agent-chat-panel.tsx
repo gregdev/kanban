@@ -463,7 +463,11 @@ export const ClineAgentChatPanel = React.forwardRef<ClineAgentChatPanelHandle, C
 									<ClineChatMessageItem message={message} isScrollPinned={isScrollPinned} />
 								</div>
 							)}
-							followOutput={(atBottom) => resolveChatFollowOutput(isScrollPinned, atBottom)}
+							followOutput={
+								// The pin alone drives following. Virtuoso's `isAtBottom` argument must
+								// stay out of this decision - see `resolveChatFollowOutput`.
+								() => resolveChatFollowOutput(isScrollPinned)
+							}
 							atBottomThreshold={CHAT_SCROLL_PIN_EPSILON_PX}
 							atBottomStateChange={handleAtBottomStateChange}
 							totalListHeightChanged={handleTotalListHeightChanged}

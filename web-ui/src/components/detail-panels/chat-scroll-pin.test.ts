@@ -65,11 +65,44 @@ describe("chat scroll pin", () => {
 		expect(shouldReanchorChatToBottom({ pinned: true, previousHeight: 900, nextHeight: 420 })).toBe(true);
 	});
 
-	it("does not re-anchor on growth, on the first measurement, or while unpinned", () => {
+	it("does not re-anchor on unmeasured growth, on the first measurement, or while unpinned", () => {
+		// No `distanceFromBottom` means the measurement is unknown, so a growth frame
+		// has nothing to prove it fell behind with.
 		expect(shouldReanchorChatToBottom({ pinned: true, previousHeight: 420, nextHeight: 900 })).toBe(false);
 		expect(shouldReanchorChatToBottom({ pinned: true, previousHeight: null, nextHeight: 900 })).toBe(false);
 		expect(shouldReanchorChatToBottom({ pinned: true, previousHeight: 900, nextHeight: 900 })).toBe(false);
 		expect(shouldReanchorChatToBottom({ pinned: false, previousHeight: 900, nextHeight: 420 })).toBe(false);
+	});
+
+	it("re-anchors a pinned reader whose growth outran the follow", () => {
+		// A code block landing between two frames can push the viewport far past the
+		// epsilon band in one delta; without this the pin stays set but nothing scrolls.
+		expect(
+			shouldReanchorChatToBottom({
+				pinned: true,
+				previousHeight: 420,
+				nextHeight: 900,
+				distanceFromBottom: 480,
+			}),
+		).toBe(true);
+		// Still inside the band: following is already doing the right thing.
+		expect(
+			shouldReanchorChatToBottom({
+				pinned: true,
+				previousHeight: 420,
+				nextHeight: 900,
+				distanceFromBottom: CHAT_SCROLL_PIN_EPSILON_PX,
+			}),
+		).toBe(false);
+		// Growth is never a reason to yank a reader who scrolled up on purpose.
+		expect(
+			shouldReanchorChatToBottom({
+				pinned: false,
+				previousHeight: 420,
+				nextHeight: 900,
+				distanceFromBottom: 480,
+			}),
+		).toBe(false);
 	});
 
 	it("resets to pinned when the transcript switches tasks", () => {
@@ -89,11 +122,23 @@ describe("chat scroll pin", () => {
 		expect(reduceChatScrollPin(pinned, { type: "scroll-to-bottom-requested" })).toBe(pinned);
 	});
 
-	it("follows output only while pinned and at the bottom", () => {
-		expect(resolveChatFollowOutput(true, true)).toBe("auto");
-		expect(resolveChatFollowOutput(true, false)).toBe(false);
-		expect(resolveChatFollowOutput(false, true)).toBe(false);
-		expect(resolveChatFollowOutput(false, false)).toBe(false);
+	it("follows output whenever the reader is pinned", () => {
+		expect(resolveChatFollowOutput(true)).toBe("auto");
+		expect(resolveChatFollowOutput(false)).toBe(false);
+	});
+
+	it("regression: keeps following while Virtuoso reports not-at-bottom", () => {
+		// Reported bug: scroll-to-bottom re-pinned the reader, following worked for a
+		// few seconds, then silently stopped mid-stream. The pin was still true; the
+		// predicate also demanded Virtuoso's at-bottom flag, which a single large
+		// height delta (a code block rendering) had already falsified. Following is
+		// the pin alone, so a not-at-bottom measurement must not cancel it.
+		const pinned = createChatScrollPinState("task-1");
+
+		expect(resolveChatFollowOutput(pinned.pinned)).toBe("auto");
+		// Same pin, but Virtuoso said the viewport was no longer at the bottom.
+		expect(reduceChatScrollPin(pinned, { type: "geometry-changed", distanceFromBottom: 480 })).toBe(pinned);
+		expect(resolveChatFollowOutput(pinned.pinned)).toBe("auto");
 	});
 
 	it("reserves smooth scrolling for explicit jumps while idle", () => {

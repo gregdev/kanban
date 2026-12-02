@@ -142,6 +142,19 @@ function scrollTranscriptUp(scroller: HTMLElement): void {
 	scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
 }
 
+/**
+ * jsdom has no layout, so the mocked scroller reports zero geometry. Pin the
+ * numbers explicitly to model a viewport that fell behind a content delta.
+ */
+function setScrollerMetrics(
+	scroller: HTMLElement,
+	metrics: { scrollHeight: number; clientHeight: number; scrollTop: number },
+): void {
+	for (const key of ["scrollHeight", "clientHeight", "scrollTop"] as const) {
+		Object.defineProperty(scroller, key, { value: metrics[key], configurable: true, writable: true });
+	}
+}
+
 /** `followOutput` is a predicate now; resolve it the way Virtuoso would. */
 function resolveFollowOutput(atBottom: boolean): boolean | string | undefined {
 	const followOutput = virtuosoLastProps.current?.followOutput;
@@ -756,7 +769,9 @@ describe("ClineAgentChatPanel", () => {
 		expect(container.textContent).toContain("First reply");
 		expect(container.textContent).toContain("Second reply");
 		expect(resolveFollowOutput(true)).toBe("auto");
-		expect(resolveFollowOutput(false)).toBe(false);
+		// Following is the pin alone: a not-at-bottom measurement must not cancel it,
+		// or a single large height delta silently ends following mid-stream.
+		expect(resolveFollowOutput(false)).toBe("auto");
 		expect(virtuosoLastProps.current?.atBottomThreshold).toBe(CHAT_SCROLL_PIN_EPSILON_PX);
 	});
 
@@ -1510,7 +1525,8 @@ describe("ClineAgentChatPanel", () => {
 		});
 		expect(virtuosoScrollToIndexMock).not.toHaveBeenCalled();
 
-		// Growth is `followOutput`'s job; a height-only change must not move the view.
+		// Growth while the viewport is still at the bottom needs no re-anchor; the
+		// scroller in jsdom reports zero geometry, so the measured distance is 0.
 		await act(async () => {
 			virtuosoLastProps.current?.totalListHeightChanged?.(1100);
 		});
@@ -1522,6 +1538,104 @@ describe("ClineAgentChatPanel", () => {
 			virtuosoLastProps.current?.totalListHeightChanged?.(640);
 		});
 		expect(virtuosoScrollToIndexMock).toHaveBeenCalledWith({ index: "LAST", align: "end", behavior: "auto" });
+	});
+
+	it("re-anchors a following reader when growth outruns the follow", async () => {
+		await act(async () => {
+			renderPanel(
+				root,
+				<ClineAgentChatPanel
+					taskId="task-1"
+					summary={createSummary("running")}
+					onLoadMessages={async () => [
+						{ id: "assistant-1", role: "assistant", content: "First reply", createdAt: 1 },
+					]}
+				/>,
+			);
+			await Promise.resolve();
+		});
+
+		const scroller = getTranscriptScroller(container);
+		// Baseline: 900px of content in a 400px viewport, scrolled to the bottom.
+		setScrollerMetrics(scroller, { scrollHeight: 900, clientHeight: 400, scrollTop: 500 });
+		await act(async () => {
+			virtuosoLastProps.current?.totalListHeightChanged?.(900);
+		});
+		expect(virtuosoScrollToIndexMock).not.toHaveBeenCalled();
+
+		// A wide code block renders 680px in one delta and the viewport stays put.
+		// Following alone cannot recover from that, and the reader must not be left
+		// stranded mid-transcript with the pin still set.
+		setScrollerMetrics(scroller, { scrollHeight: 1580, clientHeight: 400, scrollTop: 500 });
+		await act(async () => {
+			virtuosoLastProps.current?.totalListHeightChanged?.(1580);
+		});
+
+		expect(virtuosoScrollToIndexMock).toHaveBeenCalledWith({ index: "LAST", align: "end", behavior: "auto" });
+		expect(resolveFollowOutput(false)).toBe("auto");
+	});
+
+	it("keeps following after a scroll-to-bottom click while output keeps growing", async () => {
+		await act(async () => {
+			renderPanel(
+				root,
+				<ClineAgentChatPanel
+					taskId="task-1"
+					summary={createSummary("running")}
+					onLoadMessages={async () => [
+						{ id: "assistant-1", role: "assistant", content: "First reply", createdAt: 1 },
+					]}
+				/>,
+			);
+			await Promise.resolve();
+		});
+
+		const scroller = getTranscriptScroller(container);
+		setScrollerMetrics(scroller, { scrollHeight: 900, clientHeight: 400, scrollTop: 500 });
+		await act(async () => {
+			virtuosoLastProps.current?.totalListHeightChanged?.(900);
+		});
+
+		// The reader scrolls up to read, then asks to follow again.
+		await act(async () => {
+			scrollTranscriptUp(scroller);
+		});
+		setScrollerMetrics(scroller, { scrollHeight: 900, clientHeight: 400, scrollTop: 0 });
+		await act(async () => {
+			virtuosoLastProps.current?.atBottomStateChange?.(false);
+		});
+
+		// While unpinned, streaming growth must never move them.
+		setScrollerMetrics(scroller, { scrollHeight: 1020, clientHeight: 400, scrollTop: 0 });
+		await act(async () => {
+			virtuosoLastProps.current?.totalListHeightChanged?.(1020);
+		});
+		expect(virtuosoScrollToIndexMock).not.toHaveBeenCalled();
+
+		const scrollToBottomButton = container.querySelector<HTMLButtonElement>('[aria-label="Scroll to bottom"]');
+		if (!(scrollToBottomButton instanceof HTMLButtonElement)) {
+			throw new Error("Expected the scroll-to-bottom button");
+		}
+		await act(async () => {
+			scrollToBottomButton.click();
+		});
+		// Streaming, so the jump must not animate or it fights the appends.
+		expect(virtuosoScrollToIndexMock).toHaveBeenCalledWith({ index: "LAST", align: "end", behavior: "auto" });
+		virtuosoScrollToIndexMock.mockClear();
+
+		let height = 1020;
+		for (let frame = 0; frame < 30; frame += 1) {
+			height += 120;
+			setScrollerMetrics(scroller, { scrollHeight: height, clientHeight: 400, scrollTop: 0 });
+			await act(async () => {
+				virtuosoLastProps.current?.totalListHeightChanged?.(height);
+			});
+			// Virtuoso still measures "not at bottom" until the scroll lands; that must
+			// not cancel following the way it used to.
+			expect(resolveFollowOutput(false)).toBe("auto");
+		}
+
+		expect(virtuosoScrollToIndexMock).toHaveBeenCalledTimes(30);
 	});
 
 	it("does not re-anchor a reader who scrolled up when the transcript shrinks", async () => {
