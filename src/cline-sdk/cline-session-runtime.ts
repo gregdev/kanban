@@ -26,6 +26,7 @@ import {
 } from "./cline-session-launch-config";
 import { buildSessionIdPrefix, createSessionId } from "./cline-session-state";
 import { createClineToolInputDiagnosisHooks } from "./cline-tool-input-diagnosis";
+import { createClineWorktreeFailureLog, createClineWorktreeFailureLogHooks } from "./cline-worktree-failure-log";
 import { CLINE_MODEL_CATALOG_DEFAULTS } from "./sdk-provider-boundary";
 import {
 	type ClineSdkCompactionConfig,
@@ -37,8 +38,8 @@ import {
 	type ClineSdkToolApprovalRequest,
 	type ClineSdkToolApprovalResult,
 	type ClineSdkUserInstructionService,
-	createClineSdkRunCommandsTool,
 	createClineSdkSessionHost,
+	createClineSdkToolOverrides,
 } from "./sdk-runtime-boundary";
 
 export { CLINE_MODEL_CATALOG_DEFAULTS } from "./sdk-provider-boundary";
@@ -297,20 +298,24 @@ export class InMemoryClineSessionRuntime implements ClineSessionRuntime {
 		}
 		this.replaceTaskMcpToolBundle(request.taskId, mcpToolBundle);
 		const hasMcpExtraTools = Boolean(mcpToolBundle && mcpToolBundle.tools.length > 0);
-		const extraTools: ClineSdkExtraTool[] = [...(mcpToolBundle?.tools ?? [])];
+		// One sink per started session, so a deleted worktree is diagnosed the
+		// same way for commands and file reads, and reaches the runtime journal
+		// once per agent turn instead of once per retry.
+		const worktreeFailureLog = createClineWorktreeFailureLog({ taskId: request.taskId });
 		const commandTimeoutMs =
-			typeof request.agentCommandTimeoutSec === "number" ? Math.round(request.agentCommandTimeoutSec * 1000) : null;
-		if (commandTimeoutMs !== null) {
-			const runCommandsTool = createClineSdkRunCommandsTool({
+			typeof request.agentCommandTimeoutSec === "number"
+				? Math.round(request.agentCommandTimeoutSec * 1000)
+				: undefined;
+		const extraTools: ClineSdkExtraTool[] = [
+			...(mcpToolBundle?.tools ?? []),
+			// Registered last so these shadow the SDK builtins of the same name.
+			// See createClineSdkToolOverrides.
+			...createClineSdkToolOverrides({
 				cwd: request.cwd,
-				timeoutMs: commandTimeoutMs,
-			});
-			// Registered last so it shadows the SDK's built-in `run_commands`, which
-			// hard-codes a 30s timeout. See createClineSdkRunCommandsTool.
-			if (runCommandsTool) {
-				extraTools.push(runCommandsTool);
-			}
-		}
+				commandTimeoutMs,
+				failureLog: worktreeFailureLog,
+			}),
+		];
 		const hasExtraTools = extraTools.length > 0;
 
 		const sessionHost = await this.ensureSessionHost();
@@ -361,6 +366,9 @@ export class InMemoryClineSessionRuntime implements ClineSessionRuntime {
 						// Replaces the serialised parse error the model reads for a
 						// malformed tool call with an actionable diagnosis.
 						...createClineToolInputDiagnosisHooks(),
+						// Starts a new turn for the worktree-failure journal line, so a
+						// retry loop logs once and a later turn logs again.
+						...createClineWorktreeFailureLogHooks(worktreeFailureLog),
 					},
 					modelCatalogDefaults: CLINE_MODEL_CATALOG_DEFAULTS,
 					...(request.userInstructionService ? { userInstructionService: request.userInstructionService } : {}),

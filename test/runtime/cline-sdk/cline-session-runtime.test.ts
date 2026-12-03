@@ -213,7 +213,49 @@ describe("InMemoryClineSessionRuntime", () => {
 		});
 
 		const startInput = fakeHost.start.mock.calls[0]?.[0];
-		expect(startInput?.localRuntime?.extraTools).toBeUndefined();
+		// The read_files override is unconditional (it needs only a cwd), but the
+		// SDK's builtin 30s run_commands must stay in place without a timeout.
+		expect(startInput?.localRuntime?.extraTools?.map((tool) => tool.name)).toEqual(["read_files"]);
+
+		await runtime.dispose();
+	});
+
+	it("resets the worktree-failure journal once per agent turn", async () => {
+		const fakeHost = {
+			start: vi.fn(async (input: { config?: { sessionId?: string }; localRuntime?: { hooks?: AgentHooks } }) => ({
+				sessionId: input.config?.sessionId ?? "session-1",
+				result: {},
+			})),
+			send: vi.fn(async () => ({})),
+			stop: vi.fn(async () => {}),
+			abort: vi.fn(async () => {}),
+			delete: vi.fn(async () => true),
+			dispose: vi.fn(async () => {}),
+			get: vi.fn(async () => undefined),
+			list: vi.fn(async () => []),
+			readMessages: vi.fn(async () => []),
+			subscribe: vi.fn(() => () => {}),
+		};
+
+		const runtime = createInMemoryClineSessionRuntime({
+			createSessionHost: async () => fakeHost,
+			createMcpRuntimeService: createNoopMcpRuntimeService,
+		});
+
+		await runtime.startTaskSession({
+			taskId: "task-1",
+			cwd: "/tmp/worktree",
+			prompt: "Run the suite",
+			providerId: "anthropic",
+			modelId: "claude-sonnet-4-6",
+			systemPrompt: "You are a helpful coding assistant.",
+		});
+
+		const hooks = fakeHost.start.mock.calls[0]?.[0]?.localRuntime?.hooks;
+		// The per-turn reset must survive alongside the existing hook bags.
+		expect(typeof hooks?.beforeRun).toBe("function");
+		expect(typeof hooks?.beforeModel).toBe("function");
+		expect(typeof hooks?.afterTool).toBe("function");
 
 		await runtime.dispose();
 	});
