@@ -1,5 +1,5 @@
 import type { DropResult } from "@hello-pangea/dnd";
-import { CircleCheck, Files, GitCompareArrows, Maximize2, MessageSquare, Minimize2, X } from "lucide-react";
+import { CircleCheck, GitCompareArrows, Maximize2, MessageSquare, Minimize2, X } from "lucide-react";
 import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useHotkeys } from "react-hotkeys-hook";
@@ -208,12 +208,14 @@ function WorkspaceChangesEmptyPanel({
 	);
 }
 
-type MobileTab = "chat" | "diff" | "files";
+// The changed-file list lives inside the diff panel on narrow screens (a
+// bottom sheet opened from the sticky file header), so there is no separate
+// Files tab to keep in sync with it.
+type MobileTab = "chat" | "diff";
 
 const MOBILE_TABS: { id: MobileTab; label: string; icon: React.ReactElement }[] = [
 	{ id: "chat", label: "Chat", icon: <MessageSquare size={14} /> },
 	{ id: "diff", label: "Diff", icon: <GitCompareArrows size={14} /> },
-	{ id: "files", label: "Files", icon: <Files size={14} /> },
 ];
 
 function MobileDetailTabBar({
@@ -781,21 +783,6 @@ export function CardDetailView({
 									/>
 								)}
 							</div>
-						</div>
-						{/* Files panel */}
-						<div
-							className="min-h-0 min-w-0 flex-1 flex-col"
-							style={{ display: mobileTab === "files" ? "flex" : "none" }}
-						>
-							<FileTreePanel
-								workspaceFiles={isRuntimeAvailable ? runtimeFiles : null}
-								selectedPath={selectedPath}
-								onSelectPath={(path: string) => {
-									setSelectedPath(path);
-									setMobileTab("diff");
-								}}
-								panelFlex="1 1 0"
-							/>
 						</div>
 					</div>
 					{/* Terminal panel — bottom overlay */}

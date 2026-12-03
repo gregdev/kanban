@@ -122,6 +122,22 @@ export function useMedia(query: string, defaultState?: boolean): boolean {
 }
 
 /**
+ * The single narrow-viewport breakpoint. Every mobile layout decision (the
+ * detail tab bar and the file-at-a-time diff viewer) has to agree on it,
+ * otherwise the shell renders one layout while its panels render another.
+ */
+export const MOBILE_VIEWPORT_MEDIA_QUERY = "(max-width: 768px)";
+
+/**
+ * Whether the viewport is narrow enough for the mobile layouts. Media queries
+ * live here rather than in their own hook modules so there is one owner for
+ * the breakpoints; `useIsMobile` is the screen-width reader built on this.
+ */
+export function useIsMobileViewport(): boolean {
+	return useMedia(MOBILE_VIEWPORT_MEDIA_QUERY, false);
+}
+
+/**
  * A ref that always holds the latest committed value. Use it to read current
  * state inside a callback that must not be recreated when that state changes
  * (a board-derived handler, for example), instead of adding it to the

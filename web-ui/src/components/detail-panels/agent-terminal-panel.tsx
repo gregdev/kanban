@@ -10,6 +10,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 import type { RuntimeTaskSessionSummary } from "@/runtime/types";
 import { useTaskWorkspaceSnapshotValue } from "@/stores/workspace-metadata-store";
 import { usePersistentTerminalSession } from "@/terminal/use-persistent-terminal-session";
+import { useTerminalPinchZoom } from "@/terminal/use-terminal-pinch-zoom";
 import { isMacPlatform } from "@/utils/platform";
 import { describeInterruptedSession } from "@/utils/session-interruption";
 
@@ -178,6 +179,9 @@ function AgentTerminalPanelLayout({
 	sessionControls,
 }: AgentTerminalPanelProps & { sessionControls: AgentTerminalSessionControls }): ReactElement {
 	const { containerRef, lastError, isReconnecting, isStopping, clearTerminal, stopTerminal } = sessionControls;
+	// Pinch writes the shared terminal typography store, so the persistent
+	// terminal applies it through the same fit + PTY resize path as Settings.
+	useTerminalPinchZoom(containerRef);
 	const canStop = summary?.state === "running" || summary?.state === "awaiting_review";
 	const statusLabel = useMemo(() => describeState(summary), [summary]);
 	const statusTagStyle = useMemo(() => getStateTagStyle(summary), [summary]);

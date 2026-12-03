@@ -1005,6 +1005,13 @@ body.kb-dependency-link-mode .kb-board-card-shell button {
   border-radius: 999px;
 }
 
+/* A terminal that reaches its end must not chain the scroll to the page
+   (Android's pull-to-refresh, iOS rubber-banding). Sizing is untouched:
+   xterm still measures cells from its own options, never from CSS. */
+.kb-terminal-container .xterm .xterm-viewport {
+  overscroll-behavior: contain;
+}
+
 /* -- Terminal light-mode inversion --
    Terminal renders dark internally so CLI agents output correct ANSI colors.
    CSS filter inverts the xterm canvas, then a multiply-blend overlay tints

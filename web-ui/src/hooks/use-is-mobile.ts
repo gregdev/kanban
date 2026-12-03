@@ -1,11 +1,10 @@
-import { useMedia } from "@/utils/react-use";
+import { useIsMobileViewport, useMedia } from "@/utils/react-use";
 
-const MOBILE_BREAKPOINT = "(max-width: 768px)";
 const NO_HOVER_MEDIA_QUERY = "(hover: none)";
 const COARSE_PRIMARY_POINTER_MEDIA_QUERY = "(pointer: coarse)";
 
 export function useIsMobile(): boolean {
-	return useMedia(MOBILE_BREAKPOINT, false);
+	return useIsMobileViewport();
 }
 
 /**
