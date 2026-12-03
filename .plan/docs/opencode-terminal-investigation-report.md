@@ -496,6 +496,40 @@ Check for browser-side parser failures immediately:
 
 That step broke the investigation open.
 
+## Update: `minify: false` replaced by `minify: "terser"`
+
+The original fix disabled minification for the whole web build, which left the app
+bundle unminified (~3.0 MB app chunk plus a ~608 KB xterm chunk, and ~11 MB of
+sourcemaps shipped next to them).
+
+That is no longer necessary:
+
+- `web-ui/vite.config.ts` now sets `minify: "terser"` (a devDependency of
+  `@kanban/web`). terser does not share the esbuild bug - it compiles xterm's
+  `requestMode` helper correctly.
+- the original failure mode is verified to be gone, not assumed. `scripts/verify-web-xterm-bundle.mjs`
+  imports the emitted xterm chunk, writes one DECRQM query (`ESC [ ? 2026 $ p`)
+  into its bundled `Terminal` and requires the `ESC [ ? 2026 ; 2 $ y` reply.
+  Against an esbuild-minified chunk it fails with `ReferenceError: i is not
+  defined` and no reply; against the terser build it passes. `pnpm run build`
+  runs this check on every build.
+- a real Chromium run of the shipped chunk confirms the same thing end to end:
+  replaying output captured from `vim` under a PTY renders the TUI (30 rows) and
+  the DECRQM query is answered, with no page errors on the esbuild build there is
+  `ReferenceError: i is not defined` and the reply never arrives.
+- note vim/tmux alone would not have caught this: they never send DECRQM, so they
+  render fine even on the corrupted bundle. The mode query is the tell.
+
+Also worth recording: the intermediate attempt that isolated xterm and minified
+only the other chunks in a `renderChunk` plugin never actually shipped minified
+output. A user plugin's `renderChunk` runs *before* `vite:esbuild-transpile`,
+which re-prints the chunk unminified (measured: 5.5 MB in, 2.4 MB minified, 3.1 MB
+shipped).
+
+Web sourcemaps are now opt-in via `KANBAN_WEB_SOURCEMAP=1` so normal builds and the
+packaged desktop app do not ship `.map` files; `.github/workflows/publish.yml` sets
+the flag because `SENTRY_AUTH_TOKEN` makes the build upload them.
+
 ## Final conclusion
 
 There were two real issues in play:

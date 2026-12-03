@@ -84,6 +84,7 @@ jobs:
       - name: Build and validate package
         run: pnpm run prepublishOnly
         env:
+          KANBAN_WEB_SOURCEMAP: "1"
           POSTHOG_KEY: ${{ secrets.POSTHOG_KEY }}
           POSTHOG_HOST: ${{ secrets.POSTHOG_HOST }}
           OTEL_TELEMETRY_ENABLED: ${{ secrets.OTEL_TELEMETRY_ENABLED }}
@@ -99,6 +100,7 @@ jobs:
       - name: Publish to npm (OIDC trusted publishing)
         run: npm publish --access public
         env:
+          KANBAN_WEB_SOURCEMAP: "1"
           POSTHOG_KEY: ${{ secrets.POSTHOG_KEY }}
           POSTHOG_HOST: ${{ secrets.POSTHOG_HOST }}
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}

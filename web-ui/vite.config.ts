@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig, type Plugin, type ResolvedConfig, transformWithEsbuild } from "vite";
+import { defineConfig } from "vite";
 
 const rootPkg = JSON.parse(readFileSync(resolve(__dirname, "../package.json"), "utf-8")) as { version: string };
 const XTERM_CHUNK_NAME = "xterm-vendor";
@@ -11,63 +11,50 @@ function isXtermModule(id: string): boolean {
 	return id.includes("/node_modules/@xterm/") || id.includes("\\node_modules\\@xterm\\");
 }
 
-function selectiveBuildMinifyPlugin(): Plugin {
-	let resolvedConfig: ResolvedConfig | null = null;
-
-	return {
-		name: "kanban-selective-build-minify",
-		apply: "build",
-		configResolved(config) {
-			resolvedConfig = config;
-		},
-		async renderChunk(code, chunk, outputOptions) {
-			if (!resolvedConfig || !chunk.fileName.endsWith(".js")) {
-				return null;
-			}
-			if (Object.keys(chunk.modules).some((id) => isXtermModule(id))) {
-				return null;
-			}
-			const minified = await transformWithEsbuild(
-				code,
-				chunk.fileName,
-				{
-					format: outputOptions.format === "cjs" ? "cjs" : "esm",
-					minify: true,
-					sourcemap: Boolean(resolvedConfig.build.sourcemap),
-					treeShaking: true,
-				},
-				undefined,
-				resolvedConfig,
-			);
-			return {
-				code: minified.code,
-				map: minified.map ?? null,
-			};
-		},
-	};
-}
+/**
+ * Sourcemaps are opt-in: `KANBAN_WEB_SOURCEMAP=1 pnpm run build`.
+ *
+ * Off by default so a normal build - and the packaged desktop app, which ships
+ * `dist/web-ui` as-is - does not emit ~11 MB of `.map` files next to a 3 MB
+ * bundle. The release pipeline sets the flag because `SENTRY_AUTH_TOKEN` makes
+ * `scripts/upload-sentry-sourcemaps.mjs` upload them.
+ */
+const enableSourcemap = /^(1|true|yes)$/i.test(process.env.KANBAN_WEB_SOURCEMAP ?? "");
 
 export default defineConfig({
-	// OpenCode broke in production because esbuild minification corrupted xterm's
-	// requestMode handling. We isolate all @xterm code into its own chunk and leave
-	// that chunk unminified, while still minifying the rest of the app here.
-	// Compared with leaving the entire frontend unminified, this saves about
-	// 770 KB raw and 108.5 KB gzipped across emitted frontend assets.
-	// Compared with fully minifying everything, this costs about 545 KB raw and
-	// 58.5 KB gzipped, which is the current tradeoff for keeping OpenCode stable.
-	plugins: [tailwindcss(), react(), selectiveBuildMinifyPlugin()],
+	plugins: [tailwindcss(), react()],
 	envPrefix: ["VITE_", "POSTHOG_"],
 	define: {
 		__APP_VERSION__: JSON.stringify(rootPkg.version),
 	},
 	build: {
-		// esbuild minification corrupts xterm's DECRQM requestMode helper in the
-		// production bundle, which breaks full-screen TUIs like OpenCode at runtime.
-		// Keep xterm unminified, but selectively minify the rest of the app below.
-		minify: false,
-		sourcemap: true,
+		// TERSER, not esbuild. Please do not switch this back to "esbuild".
+		//
+		// esbuild's minifier mis-compiles xterm 6's DECRQM `requestMode` helper: the
+		// emitted bundle reads an identifier that no longer exists
+		// (`(...)(void 0||(n={}))` where `n` is undeclared), so the first mode query a
+		// full-screen TUI sends - `ESC [ ? 2026 $ p`, which OpenCode issues during
+		// startup - throws `ReferenceError` inside xterm's parser and kills the
+		// terminal mid-stream, leaving the TUI blank. No unit test catches this: the
+		// corruption only exists in the built bundle.
+		//
+		// terser compiles the same input correctly. `pnpm run build` proves it on every
+		// build by running `scripts/verify-web-xterm-bundle.mjs` against the emitted
+		// xterm chunk (it drives a real DECRQM query through the bundled parser), which
+		// is why terser is a devDependency here.
+		//
+		// The previous workaround - minify every chunk except xterm in a `renderChunk`
+		// plugin - never actually shipped minified output: a user `renderChunk` runs
+		// before `vite:esbuild-transpile`, which re-prints the chunk unminified.
+		//
+		// After touching this, rebuild, then open a full-screen TUI (vim/tmux/htop/
+		// OpenCode) in a task terminal and confirm it renders and reacts.
+		minify: "terser",
+		sourcemap: enableSourcemap,
 		rollupOptions: {
 			output: {
+				// Keep xterm in its own chunk: it rarely changes, so browser caches can
+				// keep it across app releases (and the verifier above looks for it).
 				manualChunks(id) {
 					if (isXtermModule(id)) {
 						return XTERM_CHUNK_NAME;
