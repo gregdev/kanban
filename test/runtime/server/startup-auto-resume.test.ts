@@ -88,6 +88,7 @@ function createRuntimeConfig(overrides: Partial<RuntimeConfigState> = {}): Runti
 	return {
 		globalConfigPath: "/tmp/global-config.json",
 		projectConfigPath: "/tmp/project-config.json",
+		projectPolicyConfigPath: "/tmp/kanban.project.json",
 		selectedAgentId: "claude",
 		selectedShortcutLabel: null,
 		agentAutonomousModeEnabled: true,
@@ -110,7 +111,9 @@ function createRuntimeConfig(overrides: Partial<RuntimeConfigState> = {}): Runti
 		taskTitleMaxChars: 80,
 		transcriptRetentionDays: 0,
 		taskDefaults: null,
+		taskDefaultsSource: null,
 		worktreeSetup: null,
+		worktreeSetupSource: null,
 		webhooks: [],
 		clineContextCompaction: {
 			enabled: true,

@@ -42,6 +42,12 @@ import {
 	normalizeRuntimeTaskDefaults,
 } from "../core/task-defaults";
 import {
+	normalizeRuntimeProjectPolicy,
+	resolveProjectSettingOverlay,
+	type RuntimeConfigSettingSource,
+	type RuntimeProjectPolicy,
+} from "../core/project-policy";
+import {
 	areRuntimeWebhookEndpointsEqual,
 	type RuntimeWebhookEndpoint,
 	normalizeRuntimeWebhookEndpoints,
@@ -60,10 +66,20 @@ import {
 	normalizeAgentEnv,
 	normalizeAgentPathPrepend,
 } from "./agent-runtime-env";
-import { getRuntimeGlobalConfigPath, getRuntimeProjectConfigPath } from "./runtime-paths";
+import {
+	getRuntimeGlobalConfigPath,
+	getRuntimeProjectConfigPath,
+	getRuntimeProjectPolicyConfigPath,
+} from "./runtime-paths";
 import { areRuntimeProjectShortcutsEqual } from "./shortcut-utils";
 
-export { getRuntimeGlobalConfigPath, getRuntimeProjectConfigPath } from "./runtime-paths";
+export type { RuntimeConfigSettingSource } from "../core/project-policy";
+
+export {
+	getRuntimeGlobalConfigPath,
+	getRuntimeProjectConfigPath,
+	getRuntimeProjectPolicyConfigPath,
+} from "./runtime-paths";
 
 interface RuntimeGlobalConfigFileShape {
 	selectedAgentId?: RuntimeAgentId;
@@ -124,12 +140,26 @@ interface RuntimeGlobalConfigFileShape {
 	 * persisted; absence means the defaults (enabled, `agentic`).
 	 */
 	clineContextCompaction?: RuntimeClineContextCompactionConfigPatch;
+	/**
+	 * Outbound webhook endpoints for this Kanban instance. They live here, not
+	 * in a repository file, because an endpoint (and its signing secret) is a
+	 * per-instance integration rather than project policy. Secrets are stored in
+	 * plaintext, which is why the settings UI masks them and warns about it.
+	 */
+	webhooks?: RuntimeWebhookEndpoint[];
 }
 
+/**
+ * The local, runtime-written project config (`.cline/kanban/config.json`).
+ * Gitignored: the app writes it whenever a setting changes.
+ *
+ * Shared policy (new-task defaults, worktree setup) may also live in the
+ * hand-authored `kanban.project.json`; this file overlays it.
+ */
 interface RuntimeProjectConfigFileShape {
 	shortcuts?: RuntimeProjectShortcut[];
 	/**
-	 * Per-project new-task defaults. Absent until the project stores them (the
+	 * Per-project new-task defaults. Absent until this machine stores them (the
 	 * web UI seeds them once from the legacy localStorage values).
 	 */
 	taskDefaults?: RuntimeTaskDefaults;
@@ -139,15 +169,25 @@ interface RuntimeProjectConfigFileShape {
 	 */
 	worktreeSetup?: RuntimeWorktreeSetup | null;
 	/**
-	 * Outbound webhook endpoints. Secrets are stored in this file in plaintext,
-	 * which is why the settings UI masks them and warns about it.
+	 * LEGACY. Webhooks used to live in this file; they are now instance-wide and
+	 * stored in the global config. A project config that still carries them is
+	 * migrated on read (see `migrateLegacyProjectWebhooks`).
 	 */
 	webhooks?: RuntimeWebhookEndpoint[];
 }
 
 export interface RuntimeConfigState {
 	globalConfigPath: string;
+	/**
+	 * Path of the local runtime project config, or `null` outside a project
+	 * scope. Gitignored; the app writes it.
+	 */
 	projectConfigPath: string | null;
+	/**
+	 * Path of the tracked, hand-authored project policy file, or `null` outside
+	 * a project scope. The app never writes it.
+	 */
+	projectPolicyConfigPath: string | null;
 	selectedAgentId: RuntimeAgentId;
 	selectedShortcutLabel: string | null;
 	agentAutonomousModeEnabled: boolean;
@@ -191,18 +231,24 @@ export interface RuntimeConfigState {
 	/** SDK-side context compaction for native Cline task sessions. */
 	clineContextCompaction: RuntimeClineContextCompactionConfig;
 	/**
-	 * Per-project new-task defaults, or `null` when the project has not stored
-	 * any yet. Only the project scope carries them.
+	 * Effective per-project new-task defaults, or `null` when neither the local
+	 * config nor the tracked policy file sets them. Only the project scope
+	 * carries them.
 	 */
 	taskDefaults: RuntimeTaskDefaults | null;
+	/** Which file supplied {@link taskDefaults}; `null` means neither did. */
+	taskDefaultsSource: RuntimeConfigSettingSource | null;
 	/**
-	 * Per-project worktree setup command. `null` means "no configured command":
-	 * the built-in pnpm default may still apply. Only the project scope carries it.
+	 * Effective per-project worktree setup command. `null` means "no configured
+	 * command": the built-in pnpm default may still apply. Only the project scope
+	 * carries it.
 	 */
 	worktreeSetup: RuntimeWorktreeSetup | null;
+	/** Which file supplied {@link worktreeSetup}; `null` means neither did. */
+	worktreeSetupSource: RuntimeConfigSettingSource | null;
 	/**
-	 * Project-scoped outbound webhook endpoints. Only the project scope carries
-	 * them; the global scope always reports an empty list.
+	 * Instance-wide outbound webhook endpoints. They are stored in the global
+	 * config, so every project scope reports the same list.
 	 */
 	webhooks: RuntimeWebhookEndpoint[];
 }
@@ -215,18 +261,19 @@ export interface RuntimeConfigUpdateInput {
 	readyForReviewNotificationsEnabled?: boolean;
 	shortcuts?: RuntimeProjectShortcut[];
 	/**
-	 * Full replacement of the project's new-task defaults. `null` clears them so
-	 * the project falls back to the built-in defaults; omit the key to keep them.
+	 * Full replacement of the project's new-task defaults. `null` drops the local
+	 * override so a tracked policy value applies again; omit the key to keep what
+	 * this machine already stores.
 	 */
 	taskDefaults?: RuntimeTaskDefaults | null;
 	/**
-	 * Full replacement of the project's worktree setup command. `null` clears the
-	 * configured command; omit the key to keep whatever is stored.
+	 * Full replacement of the project's worktree setup command. `null` drops the
+	 * local override; omit the key to keep whatever is stored.
 	 */
 	worktreeSetup?: RuntimeWorktreeSetup | null;
 	/**
-	 * Full replacement of the project's webhook endpoints. Omit the key to keep
-	 * whatever the project config already stores.
+	 * Full replacement of the instance-wide webhook endpoints (global config).
+	 * Omit the key to keep whatever is stored.
 	 */
 	webhooks?: RuntimeWebhookEndpoint[];
 	commitPromptTemplate?: string;
@@ -461,6 +508,7 @@ function hasOwnKey<T extends object>(value: T | null, key: keyof T): boolean {
 interface RuntimeConfigPaths {
 	globalConfigPath: string;
 	projectConfigPath: string | null;
+	projectPolicyConfigPath: string | null;
 }
 
 function normalizePathForComparison(path: string): string {
@@ -474,6 +522,7 @@ function resolveRuntimeConfigPaths(cwd: string | null): RuntimeConfigPaths {
 		return {
 			globalConfigPath,
 			projectConfigPath: null,
+			projectPolicyConfigPath: null,
 		};
 	}
 
@@ -483,12 +532,14 @@ function resolveRuntimeConfigPaths(cwd: string | null): RuntimeConfigPaths {
 		return {
 			globalConfigPath,
 			projectConfigPath: null,
+			projectPolicyConfigPath: null,
 		};
 	}
 
 	return {
 		globalConfigPath,
 		projectConfigPath: getRuntimeProjectConfigPath(cwd),
+		projectPolicyConfigPath: getRuntimeProjectPolicyConfigPath(cwd),
 	};
 }
 
@@ -512,13 +563,17 @@ function getRuntimeConfigLockRequests(cwd: string | null): LockRequest[] {
 function toRuntimeConfigState({
 	globalConfigPath,
 	projectConfigPath,
+	projectPolicyConfigPath,
 	globalConfig,
 	projectConfig,
+	projectPolicy,
 }: {
 	globalConfigPath: string;
 	projectConfigPath: string | null;
+	projectPolicyConfigPath: string | null;
 	globalConfig: RuntimeGlobalConfigFileShape | null;
 	projectConfig: RuntimeProjectConfigFileShape | null;
+	projectPolicy: RuntimeProjectPolicy | null;
 }): RuntimeConfigState {
 	// Title derivation also runs in synchronous, browser-safe code (the board
 	// schema transform), so the effective cap is published to `task-title` here.
@@ -526,9 +581,19 @@ function toRuntimeConfigState({
 	// happens before the first board parse.
 	const taskTitleMaxChars = normalizeTaskTitleMaxChars(globalConfig?.taskTitleMaxChars);
 	setConfiguredTaskTitleMaxChars(taskTitleMaxChars);
+	// Shared policy provides the default; this machine's local file overlays it.
+	const taskDefaultsSetting = resolveProjectSettingOverlay({
+		local: projectConfig?.taskDefaults ?? null,
+		policy: projectPolicy?.taskDefaults ?? null,
+	});
+	const worktreeSetupSetting = resolveProjectSettingOverlay({
+		local: projectConfig?.worktreeSetup ?? null,
+		policy: projectPolicy?.worktreeSetup ?? null,
+	});
 	return {
 		globalConfigPath,
 		projectConfigPath,
+		projectPolicyConfigPath,
 		selectedAgentId: normalizeAgentId(globalConfig?.selectedAgentId),
 		selectedShortcutLabel: normalizeShortcutLabel(globalConfig?.selectedShortcutLabel),
 		agentAutonomousModeEnabled: normalizeBoolean(
@@ -572,11 +637,14 @@ function toRuntimeConfigState({
 		taskTitleMaxChars: normalizeTaskTitleMaxChars(globalConfig?.taskTitleMaxChars),
 		transcriptRetentionDays: normalizeTranscriptRetentionDays(globalConfig?.transcriptRetentionDays),
 		clineContextCompaction: normalizeRuntimeClineContextCompactionConfig(globalConfig?.clineContextCompaction),
-		// `null` keeps "this project has not stored task defaults yet" visible to
-		// the client, which is what drives the one-time localStorage migration.
-		taskDefaults: projectConfig?.taskDefaults ? normalizeRuntimeTaskDefaults(projectConfig.taskDefaults) : null,
-		worktreeSetup: normalizeRuntimeWorktreeSetup(projectConfig?.worktreeSetup),
-		webhooks: normalizeRuntimeWebhookEndpoints(projectConfig?.webhooks),
+		// `null` keeps "nothing has configured task defaults yet" visible to the
+		// client, which is what drives the one-time localStorage migration.
+		taskDefaults: taskDefaultsSetting.value,
+		taskDefaultsSource: taskDefaultsSetting.source,
+		worktreeSetup: worktreeSetupSetting.value,
+		worktreeSetupSource: worktreeSetupSetting.source,
+		// Instance-wide integrations, so they come from the global config.
+		webhooks: normalizeRuntimeWebhookEndpoints(globalConfig?.webhooks),
 	};
 }
 
@@ -611,6 +679,11 @@ async function writeRuntimeGlobalConfigFile(
 		taskTitleMaxChars?: number;
 		transcriptRetentionDays?: number;
 		clineContextCompaction?: RuntimeClineContextCompactionConfig;
+		/**
+		 * `undefined` preserves whatever the file already stores; an empty list
+		 * removes the key. Endpoints are instance-wide, so this is their home.
+		 */
+		webhooks?: RuntimeWebhookEndpoint[];
 	},
 ): Promise<void> {
 	const existing = await readRuntimeConfigFile<RuntimeGlobalConfigFileShape>(configPath);
@@ -806,6 +879,15 @@ async function writeRuntimeGlobalConfigFile(
 	if (agentPathPrepend.length > 0) {
 		payload.agentPathPrepend = agentPathPrepend;
 	}
+	// Same opt-in rule: omitting the key keeps the stored endpoints (including
+	// during the legacy project-config migration, which passes them explicitly).
+	const webhooks =
+		config.webhooks === undefined
+			? normalizeRuntimeWebhookEndpoints(existing?.webhooks)
+			: normalizeRuntimeWebhookEndpoints(config.webhooks);
+	if (webhooks.length > 0) {
+		payload.webhooks = webhooks;
+	}
 
 	await lockedFileSystem.writeJsonFileAtomic(configPath, payload, {
 		lock: null,
@@ -815,27 +897,27 @@ async function writeRuntimeGlobalConfigFile(
 	clearAgentRuntimeEnvConfigCache();
 }
 
+/**
+ * Writes the local, runtime-owned project config. It never contains webhooks
+ * (they are instance-wide) and never touches the tracked policy file.
+ */
 async function writeRuntimeProjectConfigFile(
 	configPath: string | null,
 	config: {
 		shortcuts: RuntimeProjectShortcut[];
 		/**
-		 * `undefined` keeps the project's stored task defaults untouched; a value
-		 * (including the defaults themselves) is written verbatim so the client
-		 * can tell "configured" from "never configured".
+		 * Local override of the shared new-task defaults. `undefined` and `null`
+		 * both mean "no local override", which is what lets a value from
+		 * `kanban.project.json` apply.
 		 */
-		taskDefaults?: RuntimeTaskDefaults;
-		/** `undefined` keeps whatever setup command the project already stores. */
+		taskDefaults?: RuntimeTaskDefaults | null;
+		/** `undefined`/`null` keep "no local override" for the setup command. */
 		worktreeSetup?: RuntimeWorktreeSetup | null;
-		/** Outbound webhook endpoints; `undefined` and `[]` both mean "none". */
-		webhooks?: RuntimeWebhookEndpoint[];
 	},
 ): Promise<void> {
 	const normalizedShortcuts = normalizeShortcuts(config.shortcuts);
-	const taskDefaults = config.taskDefaults === undefined ? null : normalizeRuntimeTaskDefaults(config.taskDefaults);
-	const worktreeSetup =
-		config.worktreeSetup === undefined ? null : normalizeRuntimeWorktreeSetup(config.worktreeSetup);
-	const webhooks = normalizeRuntimeWebhookEndpoints(config.webhooks);
+	const taskDefaults = config.taskDefaults ? normalizeRuntimeTaskDefaults(config.taskDefaults) : null;
+	const worktreeSetup = normalizeRuntimeWorktreeSetup(config.worktreeSetup);
 	if (!configPath) {
 		if (normalizedShortcuts.length > 0) {
 			throw new Error("Cannot save project shortcuts without a selected project.");
@@ -846,12 +928,9 @@ async function writeRuntimeProjectConfigFile(
 		if (worktreeSetup) {
 			throw new Error("Cannot save a project worktree setup command without a selected project.");
 		}
-		if (webhooks.length > 0) {
-			throw new Error("Cannot save project webhooks without a selected project.");
-		}
 		return;
 	}
-	if (normalizedShortcuts.length === 0 && !taskDefaults && !worktreeSetup && webhooks.length === 0) {
+	if (normalizedShortcuts.length === 0 && !taskDefaults && !worktreeSetup) {
 		await rm(configPath, { force: true });
 		try {
 			await rm(dirname(configPath));
@@ -870,9 +949,6 @@ async function writeRuntimeProjectConfigFile(
 	if (worktreeSetup) {
 		payload.worktreeSetup = worktreeSetup;
 	}
-	if (webhooks.length > 0) {
-		payload.webhooks = webhooks;
-	}
 	await lockedFileSystem.writeJsonFileAtomic(configPath, payload, {
 		lock: null,
 	});
@@ -881,41 +957,140 @@ async function writeRuntimeProjectConfigFile(
 interface RuntimeConfigFiles {
 	globalConfigPath: string;
 	projectConfigPath: string | null;
+	projectPolicyConfigPath: string | null;
 	globalConfig: RuntimeGlobalConfigFileShape | null;
 	projectConfig: RuntimeProjectConfigFileShape | null;
+	projectPolicy: RuntimeProjectPolicy | null;
 }
 
 async function readRuntimeConfigFiles(cwd: string | null): Promise<RuntimeConfigFiles> {
-	const { globalConfigPath, projectConfigPath } = resolveRuntimeConfigPaths(cwd);
+	const { globalConfigPath, projectConfigPath, projectPolicyConfigPath } = resolveRuntimeConfigPaths(cwd);
 	return {
 		globalConfigPath,
 		projectConfigPath,
+		projectPolicyConfigPath,
 		globalConfig: await readRuntimeConfigFile<RuntimeGlobalConfigFileShape>(globalConfigPath),
 		projectConfig: projectConfigPath
 			? await readRuntimeConfigFile<RuntimeProjectConfigFileShape>(projectConfigPath)
 			: null,
+		// Hand-authored, so a malformed file must degrade to "no policy" rather
+		// than fail the read; `normalizeRuntimeProjectPolicy` is total.
+		projectPolicy: projectPolicyConfigPath
+			? normalizeRuntimeProjectPolicy(await readRuntimeConfigFile<Record<string, unknown>>(projectPolicyConfigPath))
+			: null,
 	};
 }
 
-async function loadRuntimeConfigLocked(cwd: string | null): Promise<RuntimeConfigState> {
-	const configFiles = await readRuntimeConfigFiles(cwd);
-	if (configFiles.globalConfig === null) {
+/**
+ * Merge legacy project-config endpoints into the global list by id: the project
+ * entry wins for the same id (it is the one the user configured most recently),
+ * global order is preserved, and project-only endpoints are appended.
+ */
+export function mergeLegacyProjectWebhooks(input: {
+	existing: readonly RuntimeWebhookEndpoint[];
+	legacy: readonly RuntimeWebhookEndpoint[];
+}): RuntimeWebhookEndpoint[] {
+	const normalizedExisting = normalizeRuntimeWebhookEndpoints([...input.existing]);
+	const legacyById = new Map(
+		normalizeRuntimeWebhookEndpoints([...input.legacy]).map((endpoint) => [endpoint.id, endpoint]),
+	);
+	const merged = normalizedExisting.map((endpoint) => legacyById.get(endpoint.id) ?? endpoint);
+	const existingIds = new Set(normalizedExisting.map((endpoint) => endpoint.id));
+	for (const endpoint of legacyById.values()) {
+		if (!existingIds.has(endpoint.id)) {
+			merged.push(endpoint);
+		}
+	}
+	return merged;
+}
+
+/**
+ * Move webhook endpoints out of a repository file and into the instance-wide
+ * global config, once.
+ *
+ * Endpoints are per-instance integrations holding a plaintext signing secret,
+ * so they must not live in - or ever be committed from - a project config. This
+ * is idempotent: it only runs while the project config still carries the key,
+ * and the rewrite drops it, so a second read is a no-op. Only endpoint ids are
+ * logged, never a URL (which may embed a token) or a secret value.
+ */
+async function migrateLegacyProjectWebhooks(configFiles: RuntimeConfigFiles): Promise<RuntimeConfigFiles> {
+	const legacyWebhooks = normalizeRuntimeWebhookEndpoints(configFiles.projectConfig?.webhooks);
+	if (legacyWebhooks.length === 0 || !configFiles.projectConfigPath) {
+		return configFiles;
+	}
+
+	const mergedWebhooks = mergeLegacyProjectWebhooks({
+		existing: normalizeRuntimeWebhookEndpoints(configFiles.globalConfig?.webhooks),
+		legacy: legacyWebhooks,
+	});
+	await writeRuntimeGlobalConfigFile(configFiles.globalConfigPath, { webhooks: mergedWebhooks });
+
+	// Rewrite the project file without the `webhooks` key, keeping whatever else
+	// it stores. This is the same writer the settings save uses, so migration
+	// cannot leave behind a shape the app would never have produced.
+	const { webhooks: _migratedWebhooks, ...remainingProjectConfig } = configFiles.projectConfig ?? {};
+	await writeRuntimeProjectConfigFile(configFiles.projectConfigPath, {
+		shortcuts: normalizeShortcuts(remainingProjectConfig.shortcuts),
+		taskDefaults: remainingProjectConfig.taskDefaults
+			? normalizeRuntimeTaskDefaults(remainingProjectConfig.taskDefaults)
+			: null,
+		worktreeSetup: normalizeRuntimeWorktreeSetup(remainingProjectConfig.worktreeSetup),
+	});
+	// oxlint-disable-next-line eslint/no-console -- one-off migration notice; the config layer has no logger
+	console.warn(
+		`[kanban] Moved ${legacyWebhooks.length} webhook endpoint(s) from ${configFiles.projectConfigPath} to the global config (${configFiles.globalConfigPath}): ${legacyWebhooks
+			.map((endpoint) => endpoint.id)
+			.join(", ")}`,
+	);
+
+	return {
+		...configFiles,
+		globalConfig: {
+			...configFiles.globalConfig,
+			webhooks: mergedWebhooks,
+		},
+		projectConfig: remainingProjectConfig,
+	};
+}
+
+/**
+ * The one post-read step every project-scope load runs while holding the config
+ * locks: auto-select an agent into an absent global config, then migrate legacy
+ * project webhooks. Both must run under the lock because both write.
+ */
+async function normalizeReadRuntimeConfigFiles(configFiles: RuntimeConfigFiles): Promise<RuntimeConfigFiles> {
+	let next = configFiles;
+	if (next.globalConfig === null) {
 		const autoSelectedAgentId = pickBestInstalledAgentId();
 		if (autoSelectedAgentId) {
-			await writeRuntimeGlobalConfigFile(configFiles.globalConfigPath, {
+			await writeRuntimeGlobalConfigFile(next.globalConfigPath, {
 				selectedAgentId: autoSelectedAgentId,
 			});
-			configFiles.globalConfig = {
-				selectedAgentId: autoSelectedAgentId,
+			next = {
+				...next,
+				globalConfig: {
+					selectedAgentId: autoSelectedAgentId,
+				},
 			};
 		}
 	}
-	return toRuntimeConfigState(configFiles);
+	return await migrateLegacyProjectWebhooks(next);
+}
+
+/** Caller must already hold the runtime config locks. */
+async function loadRuntimeConfigFilesLocked(cwd: string | null): Promise<RuntimeConfigFiles> {
+	return await normalizeReadRuntimeConfigFiles(await readRuntimeConfigFiles(cwd));
+}
+
+async function loadRuntimeConfigLocked(cwd: string | null): Promise<RuntimeConfigState> {
+	return toRuntimeConfigState(await loadRuntimeConfigFilesLocked(cwd));
 }
 
 function createRuntimeConfigStateFromValues(input: {
 	globalConfigPath: string;
 	projectConfigPath: string | null;
+	projectPolicyConfigPath?: string | null;
 	selectedAgentId: RuntimeAgentId;
 	selectedShortcutLabel: string | null;
 	agentAutonomousModeEnabled: boolean;
@@ -936,8 +1111,11 @@ function createRuntimeConfigStateFromValues(input: {
 	taskTitleMaxChars?: number;
 	transcriptRetentionDays?: number;
 	clineContextCompaction?: RuntimeClineContextCompactionConfig;
+	/** Effective value (already overlaid with the policy file by the caller). */
 	taskDefaults?: RuntimeTaskDefaults | null;
+	taskDefaultsSource?: RuntimeConfigSettingSource | null;
 	worktreeSetup?: RuntimeWorktreeSetup | null;
+	worktreeSetupSource?: RuntimeConfigSettingSource | null;
 	webhooks?: RuntimeWebhookEndpoint[];
 }): RuntimeConfigState {
 	// Mirror `toRuntimeConfigState`: the save paths also produce the state the
@@ -947,6 +1125,7 @@ function createRuntimeConfigStateFromValues(input: {
 	return {
 		globalConfigPath: input.globalConfigPath,
 		projectConfigPath: input.projectConfigPath,
+		projectPolicyConfigPath: input.projectPolicyConfigPath ?? null,
 		selectedAgentId: normalizeAgentId(input.selectedAgentId),
 		selectedShortcutLabel: normalizeShortcutLabel(input.selectedShortcutLabel),
 		agentAutonomousModeEnabled: normalizeBoolean(
@@ -985,14 +1164,17 @@ function createRuntimeConfigStateFromValues(input: {
 		transcriptRetentionDays: normalizeTranscriptRetentionDays(input.transcriptRetentionDays),
 		clineContextCompaction: normalizeRuntimeClineContextCompactionConfig(input.clineContextCompaction),
 		taskDefaults: input.taskDefaults ? normalizeRuntimeTaskDefaults(input.taskDefaults) : null,
+		taskDefaultsSource: input.taskDefaultsSource ?? null,
 		worktreeSetup: normalizeRuntimeWorktreeSetup(input.worktreeSetup),
+		worktreeSetupSource: input.worktreeSetupSource ?? null,
 		webhooks: normalizeRuntimeWebhookEndpoints(input.webhooks),
 	};
 }
 
 /**
- * The global config scope has no project config file, so per-project task
- * defaults and the worktree setup command never survive into it.
+ * The global config scope has no project config or policy file, so per-project
+ * task defaults and the worktree setup command never survive into it. Webhooks
+ * are instance-wide, so they do.
  */
 export function toGlobalRuntimeConfigState(current: RuntimeConfigState): RuntimeConfigState {
 	return createRuntimeConfigStateFromValues({
@@ -1018,12 +1200,26 @@ export function toGlobalRuntimeConfigState(current: RuntimeConfigState): Runtime
 		taskTitleMaxChars: current.taskTitleMaxChars,
 		transcriptRetentionDays: current.transcriptRetentionDays,
 		clineContextCompaction: current.clineContextCompaction,
+		// Instance-wide, so the global scope owns them.
+		webhooks: current.webhooks,
 	});
+}
+
+/**
+ * Whether a read still has work to do that writes: no global config (so an
+ * agent may be auto-selected into one) or legacy project webhooks to migrate.
+ * The lock-free fast path is only safe when neither applies.
+ */
+function needsConfigWriteAfterRead(configFiles: RuntimeConfigFiles): boolean {
+	return (
+		configFiles.globalConfig === null ||
+		normalizeRuntimeWebhookEndpoints(configFiles.projectConfig?.webhooks).length > 0
+	);
 }
 
 export async function loadRuntimeConfig(cwd: string): Promise<RuntimeConfigState> {
 	const configFiles = await readRuntimeConfigFiles(cwd);
-	if (configFiles.globalConfig !== null) {
+	if (!needsConfigWriteAfterRead(configFiles)) {
 		return toRuntimeConfigState(configFiles);
 	}
 	return await lockedFileSystem.withLocks(
@@ -1074,7 +1270,7 @@ export async function saveRuntimeConfig(
 		webhooks?: RuntimeWebhookEndpoint[];
 	},
 ): Promise<RuntimeConfigState> {
-	const { globalConfigPath, projectConfigPath } = resolveRuntimeConfigPaths(cwd);
+	const { globalConfigPath, projectConfigPath, projectPolicyConfigPath } = resolveRuntimeConfigPaths(cwd);
 	return await lockedFileSystem.withLocks(getRuntimeConfigLockRequests(cwd), async () => {
 		await writeRuntimeGlobalConfigFile(globalConfigPath, {
 			selectedAgentId: config.selectedAgentId,
@@ -1096,16 +1292,30 @@ export async function saveRuntimeConfig(
 			taskTitleMaxChars: config.taskTitleMaxChars,
 			transcriptRetentionDays: config.transcriptRetentionDays,
 			clineContextCompaction: config.clineContextCompaction,
+			// Webhooks are instance-wide, so they are persisted globally too.
+			webhooks: config.webhooks,
 		});
 		await writeRuntimeProjectConfigFile(projectConfigPath, {
 			shortcuts: config.shortcuts,
 			taskDefaults: config.taskDefaults ?? undefined,
 			worktreeSetup: config.worktreeSetup ?? undefined,
-			webhooks: config.webhooks,
+		});
+		// The policy file is read-only here: a save never writes it.
+		const projectPolicy = projectPolicyConfigPath
+			? normalizeRuntimeProjectPolicy(await readRuntimeConfigFile<Record<string, unknown>>(projectPolicyConfigPath))
+			: null;
+		const taskDefaultsSetting = resolveProjectSettingOverlay({
+			local: config.taskDefaults ?? null,
+			policy: projectPolicy?.taskDefaults ?? null,
+		});
+		const worktreeSetupSetting = resolveProjectSettingOverlay({
+			local: config.worktreeSetup ?? null,
+			policy: projectPolicy?.worktreeSetup ?? null,
 		});
 		return createRuntimeConfigStateFromValues({
 			globalConfigPath,
 			projectConfigPath,
+			projectPolicyConfigPath,
 			selectedAgentId: config.selectedAgentId,
 			selectedShortcutLabel: config.selectedShortcutLabel,
 			agentAutonomousModeEnabled: config.agentAutonomousModeEnabled,
@@ -1125,15 +1335,17 @@ export async function saveRuntimeConfig(
 			terminalScrollbackLines: config.terminalScrollbackLines,
 			taskTitleMaxChars: config.taskTitleMaxChars,
 			transcriptRetentionDays: config.transcriptRetentionDays,
-			taskDefaults: config.taskDefaults ?? null,
-			worktreeSetup: config.worktreeSetup ?? null,
+			taskDefaults: taskDefaultsSetting.value,
+			taskDefaultsSource: taskDefaultsSetting.source,
+			worktreeSetup: worktreeSetupSetting.value,
+			worktreeSetupSource: worktreeSetupSetting.source,
 			webhooks: config.webhooks,
 		});
 	});
 }
 
 export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpdateInput): Promise<RuntimeConfigState> {
-	const { globalConfigPath, projectConfigPath } = resolveRuntimeConfigPaths(cwd);
+	const { globalConfigPath, projectConfigPath, projectPolicyConfigPath } = resolveRuntimeConfigPaths(cwd);
 	return await lockedFileSystem.withLocks(getRuntimeConfigLockRequests(cwd), async () => {
 		const current = await loadRuntimeConfigLocked(cwd);
 		if (projectConfigPath === null && normalizeShortcuts(updates.shortcuts).length > 0) {
@@ -1145,13 +1357,36 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 		if (projectConfigPath === null && updates.worktreeSetup !== undefined) {
 			throw new Error("Cannot save a project worktree setup command without a selected project.");
 		}
-		if (
-			projectConfigPath === null &&
-			updates.webhooks !== undefined &&
-			normalizeRuntimeWebhookEndpoints(updates.webhooks).length > 0
-		) {
-			throw new Error("Cannot save project webhooks without a selected project.");
-		}
+		// The policy file is hand-authored and never written here; it is only
+		// read so the resolved value can fall back to it.
+		const projectPolicy = projectPolicyConfigPath
+			? normalizeRuntimeProjectPolicy(await readRuntimeConfigFile<Record<string, unknown>>(projectPolicyConfigPath))
+			: null;
+		// What the local file stores, as opposed to the effective value: a
+		// policy-provided default must not be copied into the local file by an
+		// unrelated save.
+		const currentLocalTaskDefaults = current.taskDefaultsSource === "local" ? current.taskDefaults : null;
+		const currentLocalWorktreeSetup = current.worktreeSetupSource === "local" ? current.worktreeSetup : null;
+		const nextLocalTaskDefaults =
+			updates.taskDefaults === undefined
+				? currentLocalTaskDefaults
+				: updates.taskDefaults === null
+					? null
+					: normalizeRuntimeTaskDefaults(updates.taskDefaults);
+		const nextLocalWorktreeSetup =
+			updates.worktreeSetup === undefined
+				? currentLocalWorktreeSetup
+				: normalizeRuntimeWorktreeSetup(updates.worktreeSetup);
+		// Effective values after the policy overlay; the local file only ever
+		// receives `nextLocal*`, so saving never copies policy into local state.
+		const nextTaskDefaultsSetting = resolveProjectSettingOverlay({
+			local: nextLocalTaskDefaults,
+			policy: projectPolicy?.taskDefaults ?? null,
+		});
+		const nextWorktreeSetupSetting = resolveProjectSettingOverlay({
+			local: nextLocalWorktreeSetup,
+			policy: projectPolicy?.worktreeSetup ?? null,
+		});
 		const nextConfig = {
 			selectedAgentId: updates.selectedAgentId ?? current.selectedAgentId,
 			selectedShortcutLabel:
@@ -1203,26 +1438,16 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 							updates.clineContextCompaction,
 							current.clineContextCompaction,
 						),
-			// `undefined` keeps the stored defaults so a settings save that does not
-			// touch them never materializes the object in the project config. `null`
-			// clears them so the project falls back to the built-in defaults.
-			taskDefaults:
-				updates.taskDefaults === undefined
-					? current.taskDefaults
-					: updates.taskDefaults === null
-						? null
-						: normalizeRuntimeTaskDefaults(updates.taskDefaults),
-			// Same rule for the setup command: omitted keeps it, `null` clears it.
-			worktreeSetup:
-				updates.worktreeSetup === undefined
-					? current.worktreeSetup
-					: normalizeRuntimeWorktreeSetup(updates.worktreeSetup),
-			// Project scoped, same keep/clear contract as task defaults.
-			webhooks: projectConfigPath
-				? updates.webhooks === undefined
-					? current.webhooks
-					: normalizeRuntimeWebhookEndpoints(updates.webhooks)
-				: current.webhooks,
+			// Effective values: the local override wins, otherwise the tracked
+			// policy applies, otherwise nothing.
+			taskDefaults: nextTaskDefaultsSetting.value,
+			taskDefaultsSource: nextTaskDefaultsSetting.source,
+			worktreeSetup: nextWorktreeSetupSetting.value,
+			worktreeSetupSource: nextWorktreeSetupSetting.source,
+			// Instance-wide, so there is no project scope requirement and no
+			// project file involvement.
+			webhooks:
+				updates.webhooks === undefined ? current.webhooks : normalizeRuntimeWebhookEndpoints(updates.webhooks),
 		};
 
 		const hasChanges =
@@ -1249,6 +1474,12 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 				current.clineContextCompaction,
 			) ||
 			!areRuntimeProjectShortcutsEqual(nextConfig.shortcuts, current.shortcuts) ||
+			// Compare the local overrides, not only the effective values: clearing
+			// an override that happened to equal the policy value is a real write.
+			!areRuntimeTaskDefaultsEqual(nextLocalTaskDefaults, currentLocalTaskDefaults) ||
+			!areRuntimeWorktreeSetupsEqual(nextLocalWorktreeSetup, currentLocalWorktreeSetup) ||
+			nextConfig.taskDefaultsSource !== current.taskDefaultsSource ||
+			nextConfig.worktreeSetupSource !== current.worktreeSetupSource ||
 			!areRuntimeTaskDefaultsEqual(nextConfig.taskDefaults, current.taskDefaults) ||
 			!areRuntimeWorktreeSetupsEqual(nextConfig.worktreeSetup, current.worktreeSetup) ||
 			!areRuntimeWebhookEndpointsEqual(nextConfig.webhooks, current.webhooks);
@@ -1277,16 +1508,20 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			taskTitleMaxChars: nextConfig.taskTitleMaxChars,
 			transcriptRetentionDays: nextConfig.transcriptRetentionDays,
 			clineContextCompaction: nextConfig.clineContextCompaction,
+			// Endpoints are instance-wide, so they are persisted globally.
+			webhooks: nextConfig.webhooks,
 		});
+		// Only the local overrides go to the project file; the tracked policy file
+		// is never written here.
 		await writeRuntimeProjectConfigFile(projectConfigPath, {
 			shortcuts: nextConfig.shortcuts,
-			taskDefaults: nextConfig.taskDefaults ?? undefined,
-			worktreeSetup: nextConfig.worktreeSetup ?? undefined,
-			webhooks: nextConfig.webhooks,
+			taskDefaults: nextLocalTaskDefaults,
+			worktreeSetup: nextLocalWorktreeSetup,
 		});
 		return createRuntimeConfigStateFromValues({
 			globalConfigPath,
 			projectConfigPath,
+			projectPolicyConfigPath,
 			selectedAgentId: nextConfig.selectedAgentId,
 			selectedShortcutLabel: nextConfig.selectedShortcutLabel,
 			agentAutonomousModeEnabled: nextConfig.agentAutonomousModeEnabled,
@@ -1308,7 +1543,9 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			transcriptRetentionDays: nextConfig.transcriptRetentionDays,
 			clineContextCompaction: nextConfig.clineContextCompaction,
 			taskDefaults: nextConfig.taskDefaults,
+			taskDefaultsSource: nextConfig.taskDefaultsSource,
 			worktreeSetup: nextConfig.worktreeSetup,
+			worktreeSetupSource: nextConfig.worktreeSetupSource,
 			webhooks: nextConfig.webhooks,
 		});
 	});
@@ -1380,6 +1617,9 @@ export async function updateGlobalRuntimeConfig(
 								updates.clineContextCompaction,
 								current.clineContextCompaction,
 							),
+				// Instance-wide, so a global save can own them without a project.
+				webhooks:
+					updates.webhooks === undefined ? current.webhooks : normalizeRuntimeWebhookEndpoints(updates.webhooks),
 			};
 
 			const hasChanges =
@@ -1404,7 +1644,8 @@ export async function updateGlobalRuntimeConfig(
 				!areRuntimeClineContextCompactionConfigsEqual(
 					nextConfig.clineContextCompaction,
 					current.clineContextCompaction,
-				);
+				) ||
+				!areRuntimeWebhookEndpointsEqual(nextConfig.webhooks, current.webhooks);
 
 			if (!hasChanges) {
 				return current;
@@ -1430,11 +1671,13 @@ export async function updateGlobalRuntimeConfig(
 				taskTitleMaxChars: nextConfig.taskTitleMaxChars,
 				transcriptRetentionDays: nextConfig.transcriptRetentionDays,
 				clineContextCompaction: nextConfig.clineContextCompaction,
+				webhooks: nextConfig.webhooks,
 			});
 
 			return createRuntimeConfigStateFromValues({
 				globalConfigPath,
 				projectConfigPath: current.projectConfigPath,
+				projectPolicyConfigPath: current.projectPolicyConfigPath,
 				selectedAgentId: nextConfig.selectedAgentId,
 				selectedShortcutLabel: nextConfig.selectedShortcutLabel,
 				agentAutonomousModeEnabled: nextConfig.agentAutonomousModeEnabled,
@@ -1458,8 +1701,10 @@ export async function updateGlobalRuntimeConfig(
 				// Global saves never carry project-scoped settings; keep whatever the
 				// caller's state already had (normally null / empty).
 				taskDefaults: current.taskDefaults,
+				taskDefaultsSource: current.taskDefaultsSource,
 				worktreeSetup: current.worktreeSetup,
-				webhooks: current.webhooks,
+				worktreeSetupSource: current.worktreeSetupSource,
+				webhooks: nextConfig.webhooks,
 			});
 		},
 	);

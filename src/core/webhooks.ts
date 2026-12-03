@@ -1,8 +1,10 @@
 // Outbound webhook configuration and payload shapes.
 //
-// Endpoints live in the project config file (`webhooks`), not behind a runtime
-// registration API: settings survive restarts, are reviewable in the dotfile,
-// and there is no live registry that could drift or be corrupted.
+// Endpoints are per-instance integrations, so they live in the global config
+// (`~/.cline/kanban/config.json`) next to `agentEnv` - never in a repository
+// file, because a signed endpoint is a credential and a tracked file the app
+// rewrites dirties the working tree. There is no runtime registration API:
+// settings survive restarts and no live registry can drift or be corrupted.
 //
 // This module is deliberately browser-safe (no `node:crypto`): the settings UI
 // imports the same event names and normalization the runtime uses. Signing and

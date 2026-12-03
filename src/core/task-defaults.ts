@@ -1,10 +1,12 @@
 // Canonical shape for the per-project new-task defaults.
 //
 // These preferences describe how a *project* creates tasks, so they belong in
-// the project config file (`.cline/kanban/config.json`) instead of per-browser
-// localStorage, which silently disagreed between browsers and machines. This
-// module keeps the shape, defaults, normalization, and the base-ref resolution
-// that both the CLI and the web UI share.
+// project-scoped config instead of per-browser localStorage, which silently
+// disagreed between browsers and machines. The tracked policy file
+// (`kanban.project.json`) carries the shared value; the gitignored local config
+// (`.cline/kanban/config.json`) overlays it per machine. This module keeps the
+// shape, defaults, normalization, and the base-ref resolution that both the CLI
+// and the web UI share.
 import { z } from "zod";
 
 export const runtimeTaskDefaultsAutoReviewModeSchema = z.enum(["commit", "pr"]);

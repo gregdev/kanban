@@ -303,8 +303,11 @@ Different state lives in different places on purpose.
 
 | State | Where it lives | Why |
 | --- | --- | --- |
-| selected agent, shortcuts, Kanban prompt templates | Kanban runtime config | these are Kanban preferences |
-| per-project UI or workflow state | workspace state or project config | this is workspace-scoped product state |
+| selected agent, Kanban prompt templates, agent PATH/env | global config (`~/.cline/kanban/config.json`) | these are per-instance settings |
+| outbound webhook endpoints (and their secrets) | global config | per-instance integrations, not project policy |
+| shortcuts, local overrides | local project config (`<project>/.cline/kanban/config.json`, gitignored) | per-machine state the app rewrites |
+| new-task defaults, worktree setup (shared) | tracked policy (`<project>/kanban.project.json`) | commits by hand, so the tree stays clean |
+| per-project UI or workflow state | workspace state | this is workspace-scoped product state |
 | Cline provider settings, API keys, OAuth tokens | SDK-backed provider store | the SDK already owns auth and provider persistence |
 | Cline session history | SDK persisted session artifacts | this allows recovery without rebuilding another persistence layer |
 | task runtime summaries | Kanban runtime memory and state stream | the board needs a lightweight product-shaped summary of current work |
@@ -312,6 +315,47 @@ Different state lives in different places on purpose.
 One very important rule falls out of that table:
 
 Do not put Cline provider secrets or OAuth tokens back into `runtime-config.ts`.
+
+### Project configuration: policy vs local state
+
+A project used to have one config file (`.cline/kanban/config.json`) that held everything and was
+committed. That file is runtime-written, so tracking it meant a permanently dirty working tree -
+and this repo's task choreography stashes/pops pending changes in the base checkout, which is
+exactly the kind of file that gets swept into a task commit. It also gave committed webhook secrets
+a permanent place in git history.
+
+So project-scoped settings are split into two files by *who writes them*:
+
+| File | Tracked? | Written by | Holds |
+| --- | --- | --- | --- |
+| `kanban.project.json` (repo root) | yes | hand edits only | shared policy: `taskDefaults`, `worktreeSetup` |
+| `.cline/kanban/config.json` | **no** (gitignored) | the runtime, on every settings change | local state: `shortcuts`, plus local overrides of the policy values |
+
+Resolution order is **policy provides the default, the local file overlays it**:
+
+```
+effective = local (if set) ?? policy (if set) ?? built-in default
+```
+
+- A missing `kanban.project.json` - or one that does not set a key - therefore behaves exactly like
+  the old single-file world: shortcuts still work, and new-task defaults fall back to the built-in
+  defaults (with `taskDefaults: null`, which is what drives the web UI's one-time localStorage
+  migration).
+- The app **never writes** `kanban.project.json`. A settings save writes only the local file, so
+  the tracked file cannot get dirty behind the user's back. The settings UI says which file the
+  values it is showing came from.
+- `.cline/kanban/config.example.json` is tracked and documents the local file's shape; copy it to
+  `.cline/kanban/config.json` to seed shortcuts after cloning (the file is per machine, so it is
+  never committed). A fresh clone simply starts with no shortcuts.
+- Webhook endpoints moved to the global config; see [Outbound webhooks](#outbound-webhooks).
+
+Existing clones will see `.cline/kanban/config.json` disappear when they check out the commit that
+untracked it. That is expected: the runtime recreates defaults on read, so the only thing that needs
+re-entering is personal shortcuts.
+
+One rule keeps this honest: a value the *policy* supplies is never copied into the local file by an
+unrelated save. Clearing a local override falls back to the policy value; the tracked file is read
+only.
 
 ### Agent PATH and environment overrides
 
@@ -390,7 +434,8 @@ append system prompt.
 ### Outbound webhooks
 
 Kanban can POST board and session events to an external receiver (Slack, Discord, n8n, CI, ...).
-Endpoints live in the **project** config file, next to `shortcuts` and `taskDefaults`:
+Endpoints are **per-instance integrations**, not project policy, so they live in the global config
+`~/.cline/kanban/config.json` next to `agentEnv` - never in a repository file:
 
 ```json
 {
@@ -405,9 +450,15 @@ Endpoints live in the **project** config file, next to `shortcuts` and `taskDefa
 }
 ```
 
-- **No registration API.** Endpoints are configured by saving the project config (Settings ->
-  Project -> Webhooks, or a hand edit). This keeps one mutation surface, keeps settings reviewable
-  in the dotfile, and means there is no in-memory registry to corrupt.
+- **No registration API.** Endpoints are configured by saving settings (Settings -> Project ->
+  Webhooks, or a hand edit of the global config). This keeps one mutation surface and means there is
+  no in-memory registry to corrupt.
+- **Secrets never enter a repository.** A signing secret committed once is in history forever, and
+  a tracked file the app rewrites keeps the working tree dirty. Older versions kept `webhooks` in
+  the project config; a project file that still carries them is migrated into the global config on
+  read, exactly once (merge by endpoint `id`, project entries winning for a shared id, project-only
+  endpoints appended), and the key is removed from the project file. Only endpoint ids are logged -
+  never a URL (it can embed a token) or a secret value.
 - Events: `task.created`, `task.moved` (with `from`/`to` columns), `task.completed` (moved into
   Done), `task.ready_for_review`, `session.started`, `session.finished`. An empty `events` list
   subscribes to everything. `ping` is delivered only by the settings test button.
