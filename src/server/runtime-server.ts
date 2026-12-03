@@ -229,6 +229,7 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 				loadScopedRuntimeConfig: deps.workspaceRegistry.loadScopedRuntimeConfig,
 				listRunningTaskSessionIds,
 				broadcastTaskChatCleared: deps.runtimeStateHub.broadcastTaskChatCleared,
+				warn: deps.warn,
 			},
 			scope,
 			{
@@ -433,6 +434,7 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 				prepareForStateReset,
 				getUpdateStatus: deps.getUpdateStatus,
 				runUpdateNow: deps.runUpdateNow,
+				warn: deps.warn,
 			}),
 			workspaceApi: createWorkspaceApi({
 				ensureTerminalManagerForWorkspace: deps.ensureTerminalManagerForWorkspace,
@@ -452,6 +454,7 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 										loadScopedRuntimeConfig: deps.workspaceRegistry.loadScopedRuntimeConfig,
 										listRunningTaskSessionIds,
 										broadcastTaskChatCleared: deps.runtimeStateHub.broadcastTaskChatCleared,
+										warn: deps.warn,
 									},
 									taskScope,
 									request,
@@ -797,6 +800,7 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 						loadScopedRuntimeConfig: deps.workspaceRegistry.loadScopedRuntimeConfig,
 						listRunningTaskSessionIds,
 						broadcastTaskChatCleared: deps.runtimeStateHub.broadcastTaskChatCleared,
+						warn: deps.warn,
 					},
 					scope,
 					request,

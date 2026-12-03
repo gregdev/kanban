@@ -1,4 +1,4 @@
-import { access, lstat, mkdir, readdir, readFile, rm, symlink } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rm, symlink } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 
 import type {
@@ -8,6 +8,7 @@ import type {
 } from "../core/api-contract";
 import { isWorktreeSetupDependencyMirrorPath, type RuntimeWorktreeSetup } from "../core/worktree-setup";
 import { type LockRequest, lockedFileSystem } from "../fs/locked-file-system";
+import { pathExists } from "../fs/path-exists";
 import { getRuntimeHomePath, getTaskWorktreesHomePath, loadWorkspaceContext } from "../state/workspace-state";
 import { getGitCommandErrorMessage, getGitStdout, readGitHeadInfo, runGit } from "./git-utils";
 import {
@@ -66,15 +67,6 @@ function toPlatformRelativePath(path: string): string {
 		.split("/")
 		.filter((segment) => segment.length > 0)
 		.join("/");
-}
-
-async function pathExists(path: string): Promise<boolean> {
-	try {
-		await access(path);
-		return true;
-	} catch {
-		return false;
-	}
 }
 
 function isMissingInitialCommitError(message: string): boolean {

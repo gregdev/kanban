@@ -36,6 +36,7 @@ import {
 import { InterruptedSessionBadge } from "@/components/interrupted-session-badge";
 import { SessionColumnMismatchBadge } from "@/components/session-column-mismatch-badge";
 import { QueuedTaskStartBadge } from "@/components/queued-task-start-badge";
+import { RestoreFailedBadge } from "@/components/restore-failed-badge";
 import { TaskUsageBadge } from "@/components/task-usage-badge";
 import { NeedsInputBadge } from "@/components/needs-input-badge";
 import { Button } from "@/components/ui/button";
@@ -45,6 +46,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 import type { RuntimeTaskSessionSummary } from "@/runtime/types";
 import { useTaskWorkspaceSnapshotValue } from "@/stores/workspace-metadata-store";
 import { useIsTaskStartQueued } from "@/stores/queued-task-starts-store";
+import { useTaskRestoreFailure } from "@/stores/task-restore-failure-store";
 import type { BoardCard as BoardCardModel, BoardColumnId } from "@/types";
 import { getTaskAutoReviewCancelButtonLabel } from "@/types";
 import type { WaitingOnTask } from "@/utils/linked-task-queue";
@@ -359,6 +361,9 @@ export const BoardCard = memo(function BoardCard({
 	// Read from the queue store instead of a prop: only the affected card should
 	// re-render when the queue changes.
 	const isQueuedToStart = useIsTaskStartQueued(card.id);
+	// Same reasoning for the restore-failure marker: it stays on the card after a
+	// failed restore so the outcome cannot be missed like a transient toast.
+	const restoreFailure = useTaskRestoreFailure(card.id);
 	const displayTitle = useMemo(() => getTaskDisplayTitle(card), [card]);
 	const displayDescription = useMemo(
 		() => getTaskPromptDescription(card.prompt, displayTitle),
@@ -884,6 +889,11 @@ export const BoardCard = memo(function BoardCard({
 										sessionState={sessionSummary.state}
 										appliedColumnId={sessionColumnMismatch}
 									/>
+								</div>
+							) : null}
+							{restoreFailure ? (
+								<div className="mt-1.5">
+									<RestoreFailedBadge failure={restoreFailure} />
 								</div>
 							) : null}
 							{waitingOnTasks && waitingOnTasks.length > 0 ? (

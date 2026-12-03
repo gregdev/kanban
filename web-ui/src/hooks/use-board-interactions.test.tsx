@@ -10,6 +10,7 @@ import {
 import { updateTaskTitle } from "@/state/board-state";
 import type { UseTaskSessionsResult } from "@/hooks/use-task-sessions";
 import type { RuntimeTaskSessionSummary } from "@/runtime/types";
+import { getTaskRestoreFailure, resetTaskRestoreFailures } from "@/stores/task-restore-failure-store";
 import type { BoardCard, BoardData } from "@/types";
 
 const notifyErrorMock = vi.hoisted(() => vi.fn());
@@ -63,6 +64,26 @@ function createBoard(): BoardData {
 			{ id: "trash", title: "Done", cards: [] },
 		],
 		dependencies: [],
+	};
+}
+
+function createSessionSummaryWithOverrides(
+	overrides: Partial<RuntimeTaskSessionSummary> = {},
+): RuntimeTaskSessionSummary {
+	return {
+		taskId: "task-1",
+		state: "running",
+		agentId: "cline",
+		workspacePath: "/tmp/task-1",
+		pid: 1234,
+		startedAt: 1,
+		updatedAt: 2,
+		lastOutputAt: 1,
+		reviewReason: null,
+		exitCode: null,
+		lastHookAt: null,
+		latestHookActivity: null,
+		...overrides,
 	};
 }
 
@@ -131,6 +152,7 @@ interface HookSnapshot {
 	handleCardSelect: (taskId: string) => void;
 	handleMoveCardToTrash: (taskId: string) => void;
 	handleConfirmClearTrash: () => void;
+	sessions: Record<string, RuntimeTaskSessionSummary>;
 }
 
 function createRect(width: number, height: number): DOMRect {
@@ -154,6 +176,7 @@ function HookHarness({
 	startTaskSession,
 	stopTaskSession = NOOP_STOP_SESSION,
 	cleanupTaskWorkspace = NOOP_CLEANUP_WORKSPACE,
+	fetchTaskWorkspaceInfo = NOOP_FETCH_WORKSPACE_INFO,
 	selectedCard = null,
 	setSelectedTaskIdOverride,
 	initialSessions,
@@ -166,6 +189,7 @@ function HookHarness({
 	startTaskSession: UseTaskSessionsResult["startTaskSession"];
 	stopTaskSession?: (taskId: string) => Promise<void>;
 	cleanupTaskWorkspace?: (taskId: string) => Promise<unknown>;
+	fetchTaskWorkspaceInfo?: UseTaskSessionsResult["fetchTaskWorkspaceInfo"];
 	selectedCard?: { card: BoardCard; column: { id: "backlog" | "in_progress" | "review" | "trash" } } | null;
 	setSelectedTaskIdOverride?: Dispatch<SetStateAction<string | null>>;
 	initialSessions?: Record<string, RuntimeTaskSessionSummary>;
@@ -202,7 +226,7 @@ function HookHarness({
 		startTaskSession,
 		startTaskSessions: NOOP_START_TASK_SESSIONS,
 		cancelQueuedTaskStart: NOOP_CANCEL_QUEUED_TASK_START,
-		fetchTaskWorkspaceInfo: NOOP_FETCH_WORKSPACE_INFO,
+		fetchTaskWorkspaceInfo,
 		sendTaskSessionInput: NOOP_SEND_TASK_INPUT,
 		readyForReviewNotificationsEnabled: false,
 	});
@@ -215,6 +239,7 @@ function HookHarness({
 			handleCardSelect: actions.handleCardSelect,
 			handleMoveCardToTrash: actions.handleMoveCardToTrash,
 			handleConfirmClearTrash: actions.handleConfirmClearTrash,
+			sessions,
 		});
 	}, [
 		actions.handleCardSelect,
@@ -224,6 +249,7 @@ function HookHarness({
 		actions.handleStartAllBacklogTasks,
 		actions.handleStartTask,
 		onSnapshot,
+		sessions,
 	]);
 
 	return null;
@@ -249,6 +275,7 @@ describe("useBoardInteractions", () => {
 		showAppToastMock.mockReset();
 		useLinkedBacklogTaskActionsMock.mockReset();
 		useProgrammaticCardMovesMock.mockReset();
+		resetTaskRestoreFailures();
 		previousActEnvironment = (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean })
 			.IS_REACT_ACT_ENVIRONMENT;
 		(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -535,7 +562,12 @@ describe("useBoardInteractions", () => {
 			createdAt: trashTask.createdAt,
 		});
 		expect(ensureTaskWorkspace).toHaveBeenCalledWith(expectedTask);
-		expect(startTaskSession).toHaveBeenCalledWith(expectedTask, { resumeFromTrash: true });
+		// A restore also pins the worktree it just ensured, so the runtime starts the
+		// session in the new directory instead of whatever it believed was current.
+		expect(startTaskSession).toHaveBeenCalledWith(expectedTask, {
+			resumeFromTrash: true,
+			workspacePath: "/tmp/task-trash",
+		});
 		expect(showAppToastMock).toHaveBeenCalledWith({
 			intent: "warning",
 			icon: "warning-sign",
@@ -629,6 +661,285 @@ describe("useBoardInteractions", () => {
 			modelId: "my-model",
 		});
 		expect(restoredTask?.agentId).toBe("codex");
+	});
+
+	it("restores immediately instead of doing nothing when a programmatic card move is blocked", async () => {
+		let latestSnapshot: HookSnapshot | null = null;
+
+		useProgrammaticCardMovesMock.mockReturnValue({
+			handleProgrammaticCardMoveReady: () => {},
+			setRequestMoveTaskToTrashHandler: () => {},
+			// Another card's drag animation is still running.
+			tryProgrammaticCardMove: () => "blocked" as const,
+			consumeProgrammaticCardMove: () => ({}),
+			resolvePendingProgrammaticTrashMove: () => {},
+			waitForProgrammaticCardMoveAvailability: async () => {},
+			resetProgrammaticCardMoves: () => {},
+			requestMoveTaskToTrashWithAnimation: async () => {},
+			programmaticCardMoveCycle: 0,
+		});
+		useLinkedBacklogTaskActionsMock.mockReturnValue({
+			handleCreateDependency: () => {},
+			handleDeleteDependency: () => {},
+			confirmMoveTaskToTrash: async () => {},
+			requestMoveTaskToTrash: async () => {},
+		});
+
+		const trashTask = createTask("task-blocked", "Blocked restore", 1);
+		let currentBoard: BoardData = {
+			columns: [
+				{ id: "backlog", title: "Backlog", cards: [] },
+				{ id: "in_progress", title: "In Progress", cards: [] },
+				{ id: "review", title: "Review", cards: [] },
+				{ id: "trash", title: "Done", cards: [trashTask] },
+			],
+			dependencies: [],
+		};
+		const setBoard = vi.fn<Dispatch<SetStateAction<BoardData>>>((nextBoard) => {
+			currentBoard = typeof nextBoard === "function" ? nextBoard(currentBoard) : nextBoard;
+		});
+		const ensureTaskWorkspace = vi.fn(async () => ({
+			ok: true as const,
+			response: {
+				ok: true as const,
+				path: "/tmp/task-blocked",
+				baseRef: "main",
+				baseCommit: "abc123",
+			},
+		}));
+		const startTaskSession = vi.fn(async () => ({ ok: true as const }));
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					board={currentBoard}
+					setBoard={setBoard}
+					ensureTaskWorkspace={ensureTaskWorkspace}
+					startTaskSession={startTaskSession}
+					onSnapshot={(snapshot) => {
+						latestSnapshot = snapshot;
+					}}
+				/>,
+			);
+		});
+
+		if (!latestSnapshot) {
+			throw new Error("Expected a hook snapshot.");
+		}
+
+		await act(async () => {
+			latestSnapshot!.handleResumeTaskSession("task-blocked");
+			for (let i = 0; i < 10; i++) {
+				await Promise.resolve();
+			}
+		});
+
+		// "blocked" must not bail out: the immediate path moves the card and starts
+		// the session, which is the visible outcome the click promised.
+		expect(ensureTaskWorkspace).toHaveBeenCalledTimes(1);
+		expect(startTaskSession).toHaveBeenCalledTimes(1);
+		expect(currentBoard.columns.find((column) => column.id === "review")?.cards.map((card) => card.id)).toEqual([
+			"task-blocked",
+		]);
+		expect(currentBoard.columns.find((column) => column.id === "trash")?.cards).toEqual([]);
+		expect(notifyErrorMock).not.toHaveBeenCalled();
+		expect(getTaskRestoreFailure("task-blocked")).toBeNull();
+	});
+
+	it("drops a stale phantom session summary and starts the restore in the ensured worktree", async () => {
+		const snapshots: HookSnapshot[] = [];
+
+		useProgrammaticCardMovesMock.mockReturnValue({
+			handleProgrammaticCardMoveReady: () => {},
+			setRequestMoveTaskToTrashHandler: () => {},
+			tryProgrammaticCardMove: () => "unavailable" as const,
+			consumeProgrammaticCardMove: () => ({}),
+			resolvePendingProgrammaticTrashMove: () => {},
+			waitForProgrammaticCardMoveAvailability: async () => {},
+			resetProgrammaticCardMoves: () => {},
+			requestMoveTaskToTrashWithAnimation: async () => {},
+			programmaticCardMoveCycle: 0,
+		});
+		useLinkedBacklogTaskActionsMock.mockReturnValue({
+			handleCreateDependency: () => {},
+			handleDeleteDependency: () => {},
+			confirmMoveTaskToTrash: async () => {},
+			requestMoveTaskToTrash: async () => {},
+		});
+
+		const trashTask = createTask("task-stale", "Stale restore", 1);
+		const board: BoardData = {
+			columns: [
+				{ id: "backlog", title: "Backlog", cards: [] },
+				{ id: "in_progress", title: "In Progress", cards: [] },
+				{ id: "review", title: "Review", cards: [] },
+				{ id: "trash", title: "Done", cards: [trashTask] },
+			],
+			dependencies: [],
+		};
+		const setBoard = vi.fn<Dispatch<SetStateAction<BoardData>>>((_nextBoard) => {});
+		const ensureTaskWorkspace = vi.fn(async () => ({
+			ok: true as const,
+			response: {
+				ok: true as const,
+				path: "/tmp/task-stale-new",
+				baseRef: "main",
+				baseCommit: "abc123",
+			},
+		}));
+		const fetchTaskWorkspaceInfo = vi.fn(async () => ({
+			taskId: "task-stale",
+			path: "/tmp/task-stale-new",
+			exists: true,
+			baseRef: "main",
+			branch: null,
+			isDetached: true,
+			headCommit: "abc123",
+		}));
+		const stopTaskSession = vi.fn(async (_taskId: string) => {});
+		const startTaskSession = vi.fn(async () => ({ ok: true as const }));
+		// The shape from the incident: a phantom `running` summary (no pid) whose
+		// workspace was deleted when the card was cleared to Done.
+		const staleSummary = createSessionSummaryWithOverrides({
+			taskId: "task-stale",
+			state: "running",
+			pid: null,
+			workspacePath: "/tmp/deleted-worktree",
+		});
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					board={board}
+					setBoard={setBoard}
+					ensureTaskWorkspace={ensureTaskWorkspace}
+					fetchTaskWorkspaceInfo={fetchTaskWorkspaceInfo}
+					startTaskSession={startTaskSession}
+					stopTaskSession={stopTaskSession}
+					initialSessions={{ "task-stale": staleSummary }}
+					onSnapshot={(snapshot) => {
+						snapshots.push(snapshot);
+					}}
+				/>,
+			);
+		});
+
+		const initialSnapshot = snapshots.at(-1);
+		if (!initialSnapshot) {
+			throw new Error("Expected a hook snapshot.");
+		}
+		expect(initialSnapshot.sessions["task-stale"]).toEqual(staleSummary);
+
+		await act(async () => {
+			initialSnapshot.handleResumeTaskSession("task-stale");
+			for (let i = 0; i < 10; i++) {
+				await Promise.resolve();
+			}
+		});
+
+		// The stale summary is cleared before the session starts, so nothing resumes it.
+		expect(stopTaskSession).toHaveBeenCalledWith("task-stale");
+		expect(snapshots.at(-1)?.sessions["task-stale"]).toBeUndefined();
+		// ...and the resumed session is pinned to the worktree `ensure` just created.
+		expect(startTaskSession).toHaveBeenCalledWith(expect.objectContaining({ id: "task-stale" }), {
+			resumeFromTrash: true,
+			workspacePath: "/tmp/task-stale-new",
+		});
+	});
+
+	it("fails visibly instead of starting a session when the restored worktree is missing", async () => {
+		let latestSnapshot: HookSnapshot | null = null;
+
+		useProgrammaticCardMovesMock.mockReturnValue({
+			handleProgrammaticCardMoveReady: () => {},
+			setRequestMoveTaskToTrashHandler: () => {},
+			tryProgrammaticCardMove: () => "unavailable" as const,
+			consumeProgrammaticCardMove: () => ({}),
+			resolvePendingProgrammaticTrashMove: () => {},
+			waitForProgrammaticCardMoveAvailability: async () => {},
+			resetProgrammaticCardMoves: () => {},
+			requestMoveTaskToTrashWithAnimation: async () => {},
+			programmaticCardMoveCycle: 0,
+		});
+		useLinkedBacklogTaskActionsMock.mockReturnValue({
+			handleCreateDependency: () => {},
+			handleDeleteDependency: () => {},
+			confirmMoveTaskToTrash: async () => {},
+			requestMoveTaskToTrash: async () => {},
+		});
+
+		const missingTask = createTask("task-missing-worktree", "Missing worktree", 1);
+		let currentBoard: BoardData = {
+			columns: [
+				{ id: "backlog", title: "Backlog", cards: [] },
+				{ id: "in_progress", title: "In Progress", cards: [] },
+				{ id: "review", title: "Review", cards: [] },
+				{ id: "trash", title: "Done", cards: [missingTask] },
+			],
+			dependencies: [],
+		};
+		const setBoard = vi.fn<Dispatch<SetStateAction<BoardData>>>((nextBoard) => {
+			currentBoard = typeof nextBoard === "function" ? nextBoard(currentBoard) : nextBoard;
+		});
+		const ensureTaskWorkspace = vi.fn(async () => ({
+			ok: true as const,
+			response: {
+				ok: true as const,
+				path: "/tmp/task-missing-worktree",
+				baseRef: "main",
+				baseCommit: "abc123",
+			},
+		}));
+		const fetchTaskWorkspaceInfo = vi.fn(async () => ({
+			taskId: "task-missing-worktree",
+			path: "/tmp/task-missing-worktree",
+			exists: false,
+			baseRef: "main",
+			branch: null,
+			isDetached: true,
+			headCommit: null,
+		}));
+		const startTaskSession = vi.fn(async () => ({ ok: true as const }));
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					board={currentBoard}
+					setBoard={setBoard}
+					ensureTaskWorkspace={ensureTaskWorkspace}
+					fetchTaskWorkspaceInfo={fetchTaskWorkspaceInfo}
+					startTaskSession={startTaskSession}
+					onSnapshot={(snapshot) => {
+						latestSnapshot = snapshot;
+					}}
+				/>,
+			);
+		});
+
+		if (!latestSnapshot) {
+			throw new Error("Expected a hook snapshot.");
+		}
+
+		await act(async () => {
+			latestSnapshot!.handleResumeTaskSession("task-missing-worktree");
+			for (let i = 0; i < 10; i++) {
+				await Promise.resolve();
+			}
+		});
+
+		// No session in a directory that is not there...
+		expect(startTaskSession).not.toHaveBeenCalled();
+		expect(notifyErrorMock).toHaveBeenCalledWith(expect.stringContaining("/tmp/task-missing-worktree"));
+		// ...the card goes back to Done...
+		expect(currentBoard.columns.find((column) => column.id === "review")?.cards).toEqual([]);
+		expect(currentBoard.columns.find((column) => column.id === "trash")?.cards.map((card) => card.id)).toEqual([
+			"task-missing-worktree",
+		]);
+		// ...and the reason stays on the card instead of only in a toast.
+		const failure = getTaskRestoreFailure("task-missing-worktree");
+		expect(failure?.reason).toContain("/tmp/task-missing-worktree");
+		expect(failure?.columnId).toBe("trash");
+		expect(failure?.targetColumnId).toBe("review");
 	});
 
 	it("allows opening a completed task from the Done column", async () => {

@@ -15,9 +15,11 @@ import type {
 	RuntimeTaskSessionCapacity,
 	RuntimeTaskSessionStartRequest,
 	RuntimeTaskSessionStartResponse,
+	RuntimeTaskSessionSummary,
 } from "../core/api-contract";
 import { isHomeAgentSessionId } from "../core/home-agent-session";
 import { resolveTaskTitle } from "../core/task-title.js";
+import { pathExists } from "../fs/path-exists";
 import { resolveAgentCommand } from "../terminal/agent-registry";
 import type { TerminalSessionManager } from "../terminal/session-manager";
 import type { RuntimeTrpcWorkspaceScope } from "../trpc/app-router";
@@ -51,6 +53,16 @@ function listStartingTaskSessionIds(): string[] {
 	return taskIds;
 }
 
+/**
+ * A `running` summary with no pid is the corpse of a session the runtime never
+ * got to close (crash, hard kill, host restart). Startup reconciliation turns
+ * those into `interrupted`, but a restore can still meet one that was written
+ * after reconciliation ran.
+ */
+function isPhantomRunningSummary(summary: RuntimeTaskSessionSummary): boolean {
+	return summary.state === "running" && summary.pid === null;
+}
+
 export interface StartWorkspaceTaskSessionDependencies {
 	getScopedTerminalManager: (scope: RuntimeTrpcWorkspaceScope) => Promise<TerminalSessionManager>;
 	getScopedClineTaskSessionService: (scope: RuntimeTrpcWorkspaceScope) => Promise<ClineTaskSessionService>;
@@ -64,6 +76,12 @@ export interface StartWorkspaceTaskSessionDependencies {
 	listRunningTaskSessionIds?: () => readonly string[];
 	broadcastTaskChatCleared?: (workspaceId: string, taskId: string) => void;
 	clineProviderService?: ReturnType<typeof createClineProviderService>;
+	/**
+	 * Journalled one-line diagnostics: a start refused because the worktree is
+	 * gone, or a client path that disagreed with the task worktree. Every runtime
+	 * caller passes its logger; a caller without one stays silent.
+	 */
+	warn?: (message: string) => void;
 }
 
 async function resolveExistingTaskCwdOrEnsure(options: {
@@ -158,6 +176,9 @@ async function startReservedTaskSession(
 		requestedClineTaskMode: "act" | "plan";
 	},
 ): Promise<RuntimeTaskSessionStartResponse> {
+	// Every real caller (the browser API, queued starts, linked auto-start,
+	// startup auto-resume) threads the runtime journal in here.
+	const warn = deps.warn ?? (() => {});
 	if (body.resumeFromTrash) {
 		deps.broadcastTaskChatCleared?.(workspaceScope.workspaceId, body.taskId);
 	}
@@ -171,6 +192,31 @@ async function startReservedTaskSession(
 				worktreeSetup: scopedRuntimeConfig.worktreeSetup,
 			});
 	const shouldCaptureTurnCheckpoint = !body.resumeFromTrash && !isHomeAgentSessionId(body.taskId);
+
+	// A caller may pin the worktree it just verified (a restore ensures one and
+	// then asks for the session there). The canonical task worktree always wins:
+	// a stale client path must never become the agent's cwd, because a session
+	// in a deleted directory fails every command with a misleading
+	// `spawn /bin/bash ENOENT`. Log the disagreement instead of obeying it.
+	const requestedWorkspacePath = body.workspacePath?.trim() ?? "";
+	if (requestedWorkspacePath && requestedWorkspacePath !== taskCwd) {
+		warn(
+			`Task ${body.taskId}: ignoring requested workspace ${requestedWorkspacePath}; the task worktree is ${taskCwd}.`,
+		);
+	}
+	// The path above is normally re-created on demand, so a miss here means the
+	// worktree vanished between resolution and start. Refuse loudly: starting an
+	// agent in a missing directory is what surfaces as an unrelated-looking
+	// shell error later.
+	if (!isHomeAgentSessionId(body.taskId) && !(await pathExists(taskCwd))) {
+		const reason = `The task worktree is missing at ${taskCwd}.`;
+		warn(`Task ${body.taskId}: task session not started. ${reason}`);
+		return {
+			ok: false,
+			summary: null,
+			error: `${reason} Restore the task to create a fresh worktree, then start it again.`,
+		};
+	}
 
 	// Per-task config source-of-truth precedence:
 	//
@@ -186,9 +232,18 @@ async function startReservedTaskSession(
 	//   if the user changes the model on the card, the next session launch
 	//   (including trash-restore) uses the updated values.
 	const terminalManager = await deps.getScopedTerminalManager(workspaceScope);
-	const previousTerminalAgentId = body.resumeFromTrash
-		? (terminalManager.getSummary(body.taskId)?.agentId ?? null)
-		: null;
+	const previousTerminalSummary = body.resumeFromTrash ? terminalManager.getSummary(body.taskId) : null;
+	// A restore starts from the summary left by the session that died on the
+	// card's old worktree. When that summary still claims `running` with no pid
+	// there is no process behind it - it is the phantom a crash or hard kill
+	// leaves - so its agent id must not decide how the restored task runs.
+	// Anything else (idle, awaiting_review, interrupted) is a real record of the
+	// last run and keeps deciding, which is what makes a restore resume with the
+	// same agent runtime.
+	const previousTerminalAgentId =
+		previousTerminalSummary && !isPhantomRunningSummary(previousTerminalSummary)
+			? (previousTerminalSummary.agentId ?? null)
+			: null;
 	const effectiveAgentId = previousTerminalAgentId ?? body.agentId ?? scopedRuntimeConfig.selectedAgentId;
 	let useClinePath = effectiveAgentId === "cline";
 	const shouldProbePersistedClineSession = body.resumeFromTrash && !useClinePath && previousTerminalAgentId === null;

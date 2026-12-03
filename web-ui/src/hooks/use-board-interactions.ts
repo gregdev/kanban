@@ -4,6 +4,7 @@ import pLimit from "p-limit";
 import type { Dispatch, SetStateAction } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { notifyError, showAppToast } from "@/components/app-toaster";
+import { getBoardColumnTitle } from "@/data/board-data";
 import { useLinkedBacklogTaskActions } from "@/hooks/use-linked-backlog-task-actions";
 import { formatStartAllQueueMessage } from "@/hooks/use-task-start-actions";
 import {
@@ -24,6 +25,11 @@ import {
 	updateTask,
 } from "@/state/board-state";
 import { setQueuedTaskStartIds } from "@/stores/queued-task-starts-store";
+import {
+	clearTaskRestoreFailure,
+	resetTaskRestoreFailures,
+	setTaskRestoreFailure,
+} from "@/stores/task-restore-failure-store";
 import { clearTaskWorkspaceInfo, setTaskWorkspaceInfo } from "@/stores/workspace-metadata-store";
 import type { SendTerminalInputOptions } from "@/terminal/terminal-input";
 import type { BoardCard, BoardColumnId, BoardData } from "@/types";
@@ -48,6 +54,42 @@ import {
 // with a large column that means 100+ simultaneous git operations against the
 // shared repo, which can freeze or crash the runtime. Bound the fan-out instead.
 const CLEAR_TRASH_CLEANUP_CONCURRENCY = 4;
+
+/**
+ * Where "Restore session in new worktree" puts the card. Kept as a constant so
+ * the optimistic move, the revert, and the messages that name the destination
+ * cannot drift apart.
+ */
+const RESTORE_TARGET_COLUMN_ID: BoardColumnId = "review";
+
+/**
+ * Confirms the worktree the runtime reported really is on disk.
+ *
+ * `ensureWorktree` can only describe what it believes it created, and the
+ * incident this guards against is a restore that reported a path the filesystem
+ * did not have: the session then started with a dead cwd, and every command in it
+ * failed with a misleading `spawn /bin/bash ENOENT`. The runtime is the only
+ * party that can stat the directory, so ask it, and refuse to start on a
+ * definite "missing". An unanswerable query (`null`) is not proof either way, so
+ * the ensured path is used.
+ */
+async function verifyRestoredWorkspacePath(input: {
+	task: BoardCard;
+	ensuredPath: string | null;
+	fetchTaskWorkspaceInfo: UseBoardInteractionsInput["fetchTaskWorkspaceInfo"];
+}): Promise<{ ok: true; workspacePath: string } | { ok: false; reason: string }> {
+	if (!input.ensuredPath) {
+		return { ok: false, reason: "the runtime did not report a worktree path." };
+	}
+	const workspaceInfo = await input.fetchTaskWorkspaceInfo(input.task);
+	if (!workspaceInfo) {
+		return { ok: true, workspacePath: input.ensuredPath };
+	}
+	if (!workspaceInfo.exists) {
+		return { ok: false, reason: `the task worktree is missing at ${workspaceInfo.path || input.ensuredPath}.` };
+	}
+	return { ok: true, workspacePath: workspaceInfo.path || input.ensuredPath };
+}
 
 interface SelectedBoardCard {
 	card: BoardCard;
@@ -158,6 +200,8 @@ export function useBoardInteractions({
 	>({});
 	const pendingTaskStartFlowByTaskIdRef = useRef<Record<string, PendingTaskStartFlow>>({});
 	const startingTaskIdsRef = useRef<Record<string, true>>({});
+	/** Task ids with a trash restore in flight (see `resumeTaskSession`). */
+	const restoringTaskIdRef = useRef<Record<string, true>>({});
 	const [moveToTrashLoadingById, setMoveToTrashLoadingById] = useState<Record<string, boolean>>({});
 	// Handlers below are passed down to every board card, so they must keep their
 	// identity across board changes or `React.memo` on the card is defeated and
@@ -529,6 +573,9 @@ export function useBoardInteractions({
 					return moved.moved ? moved.board : currentBoard;
 				});
 			}
+			// The task is running again, so an earlier "restore failed" marker is
+			// obsolete however the user got here.
+			clearTaskRestoreFailure(taskId);
 			return true;
 		},
 		[
@@ -795,6 +842,35 @@ export function useBoardInteractions({
 		setRequestMoveTaskToTrashHandler(requestMoveTaskToTrash);
 	}, [requestMoveTaskToTrash, setRequestMoveTaskToTrashHandler]);
 
+	/**
+	 * Forgets the session summary a restore would otherwise inherit.
+	 *
+	 * A Done card's session died with the worktree it ran in, but its summary
+	 * outlives it: it can still claim `running` with `pid: null`, and its
+	 * `workspacePath` points at the directory the restore is replacing. Dropping
+	 * it (client state and runtime) is what stops a restore from resuming the
+	 * corpse - or from having the board effect treat the freshly restored card as
+	 * a live session and bounce it straight back out of Review.
+	 *
+	 * The state drop is deliberately synchronous - it runs before the first
+	 * `await`, so it lands in the same React batch as the card's move to Review -
+	 * and only the runtime-side stop is awaited.
+	 */
+	const forgetStaleTaskSessionSummary = useCallback(
+		async (taskId: string): Promise<void> => {
+			setSessions((currentSessions) => {
+				if (!(taskId in currentSessions)) {
+					return currentSessions;
+				}
+				const nextSessions = { ...currentSessions };
+				delete nextSessions[taskId];
+				return nextSessions;
+			});
+			await stopTaskSession(taskId);
+		},
+		[setSessions, stopTaskSession],
+	);
+
 	const resumeTaskSession = useCallback(
 		async (task: BoardCard, taskId: string, options?: { restoreFromTrash?: boolean }): Promise<void> => {
 			const restoreFromTrash = options?.restoreFromTrash ?? false;
@@ -816,33 +892,106 @@ export function useBoardInteractions({
 					return reverted.moved ? reverted.board : currentBoard;
 				});
 			};
-			const ensured = await ensureTaskWorkspace(task);
-			if (!ensured.ok) {
-				notifyError(ensured.message ?? "Could not set up task workspace.");
-				revertOptimisticRestore();
-				return;
-			}
-			if (ensured.response?.warning) {
-				showAppToast({
-					intent: "warning",
-					icon: "warning-sign",
-					message: ensured.response.warning,
-					timeout: 7000,
-				});
-			}
-			const resumed = await startTaskSession(task, { resumeFromTrash: true });
-			if (resumed.ok) {
-				setBoard((currentBoard) => {
-					const disabledAutoReview = disableTaskAutoReview(currentBoard, taskId);
-					return disabledAutoReview.updated ? disabledAutoReview.board : currentBoard;
-				});
-				return;
+			// A restore can be triggered twice: the click falls back to the immediate
+			// path while the dnd animation of the first attempt is still running, and
+			// its drop handler restores again. Two starts would race two sessions onto
+			// one card, so the second one is dropped.
+			if (restoreFromTrash) {
+				if (restoringTaskIdRef.current[taskId]) {
+					return;
+				}
+				restoringTaskIdRef.current[taskId] = true;
 			}
 
-			notifyError(resumed.message ?? "Could not resume task session.");
-			revertOptimisticRestore();
+			try {
+				// Durable failure report. A toast alone is easy to miss, and a card that
+				// silently snaps back to Done is indistinguishable from a dead button.
+				const failRestore = (reason: string) => {
+					setTaskRestoreFailure({
+						taskId,
+						reason,
+						columnId: "trash",
+						targetColumnId: RESTORE_TARGET_COLUMN_ID,
+						recordedAt: Date.now(),
+					});
+					notifyError(`Could not restore the task: ${reason}`);
+					revertOptimisticRestore();
+				};
+
+				if (restoreFromTrash) {
+					await forgetStaleTaskSessionSummary(taskId);
+				}
+
+				const ensured = await ensureTaskWorkspace(task);
+				if (!ensured.ok) {
+					const message = ensured.message ?? "Could not set up task workspace.";
+					if (restoreFromTrash) {
+						failRestore(message);
+						return;
+					}
+					notifyError(message);
+					revertOptimisticRestore();
+					return;
+				}
+				if (ensured.response?.warning) {
+					showAppToast({
+						intent: "warning",
+						icon: "warning-sign",
+						message: ensured.response.warning,
+						timeout: 7000,
+					});
+				}
+
+				let restoredWorkspacePath: string | null = null;
+				if (restoreFromTrash) {
+					const verification = await verifyRestoredWorkspacePath({
+						task,
+						ensuredPath: ensured.response?.path ?? null,
+						fetchTaskWorkspaceInfo,
+					});
+					if (!verification.ok) {
+						failRestore(verification.reason);
+						return;
+					}
+					restoredWorkspacePath = verification.workspacePath;
+				}
+
+				const resumed = await startTaskSession(task, {
+					resumeFromTrash: true,
+					...(restoredWorkspacePath ? { workspacePath: restoredWorkspacePath } : {}),
+				});
+				if (resumed.ok) {
+					clearTaskRestoreFailure(taskId);
+					setBoard((currentBoard) => {
+						const disabledAutoReview = disableTaskAutoReview(currentBoard, taskId);
+						return disabledAutoReview.updated ? disabledAutoReview.board : currentBoard;
+					});
+					if (restoreFromTrash) {
+						// Say where the card went: the incident report was "the card never
+						// moved at all", which is impossible to disprove without naming it.
+						showAppToast({
+							intent: "primary",
+							message: `Task restored to ${getBoardColumnTitle(RESTORE_TARGET_COLUMN_ID)}.`,
+							timeout: 6000,
+						});
+					}
+					return;
+				}
+
+				const reason = resumed.message ?? "Could not resume task session.";
+				if (restoreFromTrash) {
+					failRestore(reason);
+					return;
+				}
+				notifyError(reason);
+				revertOptimisticRestore();
+			} finally {
+				if (restoreFromTrash) {
+					delete restoringTaskIdRef.current[taskId];
+				}
+			}
 		},
-		[ensureTaskWorkspace, setBoard, startTaskSession],
+		[ensureTaskWorkspace, fetchTaskWorkspaceInfo, forgetStaleTaskSessionSummary, setBoard, startTaskSession],
 	);
 
 	const handleDragEnd = useCallback(
@@ -1120,13 +1269,24 @@ export function useBoardInteractions({
 				return;
 			}
 
-			const programmaticMoveAttempt = tryProgrammaticCardMove(taskId, "trash", "review");
-			if (programmaticMoveAttempt === "started" || programmaticMoveAttempt === "blocked") {
+			const programmaticMoveAttempt = tryProgrammaticCardMove(taskId, "trash", RESTORE_TARGET_COLUMN_ID);
+			if (programmaticMoveAttempt === "started") {
+				// Only dnd can finish this one: its drop handler moves the card and
+				// resumes the session, so returning here is not a silent no-op.
 				return;
 			}
 
-			const moved = moveTaskToColumn(latestBoardRef.current, taskId, "review", { insertAtTop: true });
+			// "blocked" (another programmatic card move was still animating) and
+			// "unavailable" (no dnd surface) both take the immediate path. Treating
+			// "blocked" as a no-op is what made the click look dead: the card stayed
+			// in Done with no session and no message.
+			const moved = moveTaskToColumn(latestBoardRef.current, taskId, RESTORE_TARGET_COLUMN_ID, {
+				insertAtTop: true,
+			});
 			if (!moved.moved) {
+				notifyError(
+					`Could not restore the task: it is no longer in ${getBoardColumnTitle("trash")}. Open it from the board and try again.`,
+				);
 				return;
 			}
 			setBoard(moved.board);
@@ -1184,6 +1344,10 @@ export function useBoardInteractions({
 			}
 			return nextSessions;
 		});
+		// The card is gone, so its restore-failure marker must not linger.
+		for (const taskId of taskIds) {
+			clearTaskRestoreFailure(taskId);
+		}
 		if (selectedTaskId && taskIds.includes(selectedTaskId)) {
 			setSelectedTaskId(null);
 			clearTaskWorkspaceInfo(selectedTaskId);
@@ -1214,6 +1378,7 @@ export function useBoardInteractions({
 	const resetBoardInteractionsState = useCallback(() => {
 		previousSessionsRef.current = {};
 		moveToTrashLoadingByIdRef.current = {};
+		restoringTaskIdRef.current = {};
 		setMoveToTrashLoadingById({});
 		pendingTaskStartFlowByTaskIdRef.current = {};
 		startingTaskIdsRef.current = {};
@@ -1221,6 +1386,8 @@ export function useBoardInteractions({
 			resolvePendingProgrammaticStartMove(taskId, false);
 		}
 		resetProgrammaticCardMoves();
+		// Restore failures are per task id, and the ids belong to one project.
+		resetTaskRestoreFailures();
 		setIsClearTrashDialogOpen(false);
 	}, [resetProgrammaticCardMoves, resolvePendingProgrammaticStartMove, setIsClearTrashDialogOpen]);
 

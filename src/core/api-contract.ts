@@ -1339,6 +1339,13 @@ export const runtimeTaskSessionStartRequestSchema = z.object({
 	mode: runtimeTaskSessionModeSchema.optional(),
 	resumeFromTrash: z.boolean().optional(),
 	baseRef: z.string(),
+	/**
+	 * Worktree the caller verified just before starting (a restore ensures one
+	 * first). Advisory only: the runtime always starts in the canonical task
+	 * worktree and logs a line when the two disagree, so a stale client path can
+	 * never become the agent's cwd.
+	 */
+	workspacePath: z.string().optional(),
 	cols: z.number().int().positive().optional(),
 	rows: z.number().int().positive().optional(),
 	agentId: runtimeAgentIdSchema.optional(),

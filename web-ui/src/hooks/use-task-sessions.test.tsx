@@ -357,4 +357,62 @@ describe("useTaskSessions", () => {
 		expect(result?.message).toContain("occupying-task");
 		expect(trackTaskResumedFromTrashMock).not.toHaveBeenCalled();
 	});
+
+	it("forwards the verified worktree path of a restore to the runtime", async () => {
+		let latestSnapshot: HookSnapshot | null = null;
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					onSnapshot={(snapshot) => {
+						latestSnapshot = snapshot;
+					}}
+				/>,
+			);
+		});
+
+		if (latestSnapshot === null) {
+			throw new Error("Expected a hook snapshot.");
+		}
+
+		await act(async () => {
+			await latestSnapshot?.startTaskSession(createTask(), {
+				resumeFromTrash: true,
+				workspacePath: "/tmp/task-1-new",
+			});
+		});
+
+		expect(startTaskSessionMutateMock).toHaveBeenCalledWith(
+			expect.objectContaining({
+				resumeFromTrash: true,
+				workspacePath: "/tmp/task-1-new",
+			}),
+		);
+	});
+
+	it("leaves the worktree path out when the caller has none to pin", async () => {
+		let latestSnapshot: HookSnapshot | null = null;
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					onSnapshot={(snapshot) => {
+						latestSnapshot = snapshot;
+					}}
+				/>,
+			);
+		});
+
+		if (latestSnapshot === null) {
+			throw new Error("Expected a hook snapshot.");
+		}
+
+		await act(async () => {
+			await latestSnapshot?.startTaskSession(createTask());
+		});
+
+		// The runtime resolves the canonical worktree itself; an `undefined` key
+		// would read like an explicit "no path" in the request payload.
+		expect(startTaskSessionMutateMock.mock.calls.at(-1)?.[0]).not.toHaveProperty("workspacePath");
+	});
 });

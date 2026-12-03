@@ -55,6 +55,13 @@ interface StartTaskSessionResult {
 
 interface StartTaskSessionOptions {
 	resumeFromTrash?: boolean;
+	/**
+	 * Worktree this caller just ensured and verified. The runtime always starts
+	 * in the task's canonical worktree, so this is an assertion: pass the path
+	 * you believe the session will use and the runtime logs a line if it
+	 * disagrees instead of silently resuming somewhere else.
+	 */
+	workspacePath?: string;
 }
 
 export interface StartTaskSessionsResult {
@@ -187,6 +194,7 @@ export function useTaskSessions({ currentProjectId, setSessions }: UseTaskSessio
 					images: options?.resumeFromTrash ? undefined : task.images,
 					startInPlanMode: options?.resumeFromTrash ? undefined : task.startInPlanMode,
 					resumeFromTrash: options?.resumeFromTrash,
+					...(options?.workspacePath ? { workspacePath: options.workspacePath } : {}),
 					baseRef: task.baseRef,
 					cols: geometry.cols,
 					rows: geometry.rows,

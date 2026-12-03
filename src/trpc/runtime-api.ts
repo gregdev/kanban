@@ -96,6 +96,8 @@ export interface CreateRuntimeApiDependencies {
 	prepareForStateReset?: () => Promise<void>;
 	getUpdateStatus: () => RuntimeUpdateStatusResponse;
 	runUpdateNow: () => Promise<RuntimeRunUpdateResponse>;
+	/** Journalled one-line diagnostics; a no-op when the runtime has no logger. */
+	warn?: (message: string) => void;
 }
 
 export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrpcContext["runtimeApi"] {
@@ -244,6 +246,7 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 						listRunningTaskSessionIds: deps.listRunningTaskSessionIds,
 						broadcastTaskChatCleared: deps.broadcastTaskChatCleared,
 						clineProviderService,
+						warn: deps.warn,
 					},
 					workspaceScope,
 					body,

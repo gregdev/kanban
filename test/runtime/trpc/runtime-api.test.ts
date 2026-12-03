@@ -18,6 +18,13 @@ const turnCheckpointMocks = vi.hoisted(() => ({
 	captureTaskTurnCheckpoint: vi.fn(),
 }));
 
+// The task worktrees in these tests are fake paths, so the existence probe the
+// start path runs before handing a cwd to an agent has to be stubbed. One test
+// flips it to `false` to cover the missing-worktree refusal.
+const pathExistsMocks = vi.hoisted(() => ({
+	pathExists: vi.fn(),
+}));
+
 const oauthMocks = vi.hoisted(() => ({
 	addLocalProvider: vi.fn(),
 	ensureCustomProvidersLoaded: vi.fn(),
@@ -65,6 +72,10 @@ vi.mock("../../../src/terminal/agent-registry.js", () => ({
 
 vi.mock("../../../src/workspace/task-worktree.js", () => ({
 	resolveTaskCwd: taskWorktreeMocks.resolveTaskCwd,
+}));
+
+vi.mock("../../../src/fs/path-exists.js", () => ({
+	pathExists: pathExistsMocks.pathExists,
 }));
 
 vi.mock("../../../src/workspace/turn-checkpoints.js", () => ({
@@ -287,6 +298,8 @@ describe("createRuntimeApi startTaskSession", () => {
 		agentRegistryMocks.resolveAgentCommand.mockReset();
 		agentRegistryMocks.buildRuntimeConfigResponse.mockReset();
 		taskWorktreeMocks.resolveTaskCwd.mockReset();
+		pathExistsMocks.pathExists.mockReset();
+		pathExistsMocks.pathExists.mockResolvedValue(true);
 		turnCheckpointMocks.captureTaskTurnCheckpoint.mockReset();
 		oauthMocks.addLocalProvider.mockReset();
 		oauthMocks.ensureCustomProvidersLoaded.mockReset();
@@ -2844,6 +2857,143 @@ describe("createRuntimeApi startTaskSession", () => {
 			}
 			rmSync(tempHome, { recursive: true, force: true });
 		}
+	});
+
+	it("refuses to start a task session when the task worktree is missing", async () => {
+		taskWorktreeMocks.resolveTaskCwd.mockResolvedValue("/tmp/worktrees/missing-task");
+		pathExistsMocks.pathExists.mockResolvedValue(false);
+
+		const terminalManager = {
+			startTaskSession: vi.fn(async () => createSummary()),
+			applyTurnCheckpoint: vi.fn(),
+		};
+		const warn = vi.fn();
+		const api = createTestRuntimeApi({
+			getActiveWorkspaceId: vi.fn(() => "workspace-1"),
+			loadScopedRuntimeConfig: vi.fn(async () => createRuntimeConfigState()),
+			setActiveRuntimeConfig: vi.fn(),
+			getScopedTerminalManager: vi.fn(async () => terminalManager as never),
+			getScopedClineTaskSessionService: vi.fn(async () => createClineTaskSessionServiceMock() as never),
+			resolveInteractiveShellCommand: vi.fn(),
+			runCommand: vi.fn(),
+			warn,
+		});
+
+		const response = await api.startTaskSession(
+			{
+				workspaceId: "workspace-1",
+				workspacePath: "/tmp/repo",
+			},
+			{
+				taskId: "task-1",
+				baseRef: "main",
+				prompt: "Restore me",
+			},
+		);
+
+		expect(response.ok).toBe(false);
+		expect(response.error).toContain("missing-task");
+		expect(terminalManager.startTaskSession).not.toHaveBeenCalled();
+		// One server-side line naming the task and the reason, so a failed restore
+		// is traceable even when the browser toast was missed.
+		expect(warn).toHaveBeenCalledWith(expect.stringContaining("task-1"));
+		expect(warn).toHaveBeenCalledWith(expect.stringContaining("not started"));
+	});
+
+	it("ignores a phantom running summary when choosing the restore agent", async () => {
+		taskWorktreeMocks.resolveTaskCwd.mockResolvedValue("/tmp/existing-worktree");
+		agentRegistryMocks.resolveAgentCommand.mockReturnValue({
+			agentId: "claude",
+			label: "Claude Code",
+			command: "claude",
+			binary: "claude",
+			args: [],
+		});
+
+		// `running` with no pid is a session the runtime never closed; the card's own
+		// agent must win instead of the corpse's.
+		const terminalManager = {
+			getSummary: vi.fn(() => createSummary({ agentId: "codex", state: "running", pid: null })),
+			startTaskSession: vi.fn(async () => createSummary({ agentId: "claude" })),
+			applyTurnCheckpoint: vi.fn(),
+		};
+		const api = createTestRuntimeApi({
+			getActiveWorkspaceId: vi.fn(() => "workspace-1"),
+			loadScopedRuntimeConfig: vi.fn(async () => createRuntimeConfigState()),
+			setActiveRuntimeConfig: vi.fn(),
+			getScopedTerminalManager: vi.fn(async () => terminalManager as never),
+			getScopedClineTaskSessionService: vi.fn(async () => createClineTaskSessionServiceMock() as never),
+			resolveInteractiveShellCommand: vi.fn(),
+			runCommand: vi.fn(),
+		});
+
+		const response = await api.startTaskSession(
+			{
+				workspaceId: "workspace-1",
+				workspacePath: "/tmp/repo",
+			},
+			{
+				taskId: "task-1",
+				baseRef: "main",
+				prompt: "",
+				resumeFromTrash: true,
+				agentId: "claude",
+			},
+		);
+
+		expect(response.ok).toBe(true);
+		expect(terminalManager.startTaskSession).toHaveBeenCalledWith(
+			expect.objectContaining({ agentId: "claude", cwd: "/tmp/existing-worktree" }),
+		);
+	});
+
+	it("starts in the canonical worktree and logs a client path that disagrees", async () => {
+		taskWorktreeMocks.resolveTaskCwd.mockResolvedValue("/tmp/existing-worktree");
+		agentRegistryMocks.resolveAgentCommand.mockReturnValue({
+			agentId: "claude",
+			label: "Claude Code",
+			command: "claude",
+			binary: "claude",
+			args: [],
+		});
+
+		const terminalManager = {
+			getSummary: vi.fn(() => null),
+			startTaskSession: vi.fn(async () => createSummary()),
+			applyTurnCheckpoint: vi.fn(),
+		};
+		const warn = vi.fn();
+		const api = createTestRuntimeApi({
+			getActiveWorkspaceId: vi.fn(() => "workspace-1"),
+			loadScopedRuntimeConfig: vi.fn(async () => createRuntimeConfigState()),
+			setActiveRuntimeConfig: vi.fn(),
+			getScopedTerminalManager: vi.fn(async () => terminalManager as never),
+			getScopedClineTaskSessionService: vi.fn(async () => createClineTaskSessionServiceMock() as never),
+			resolveInteractiveShellCommand: vi.fn(),
+			runCommand: vi.fn(),
+			warn,
+		});
+
+		const response = await api.startTaskSession(
+			{
+				workspaceId: "workspace-1",
+				workspacePath: "/tmp/repo",
+			},
+			{
+				taskId: "task-1",
+				baseRef: "main",
+				prompt: "",
+				resumeFromTrash: true,
+				// The stale path a restarted client could still hold.
+				workspacePath: "/tmp/deleted-worktree",
+			},
+		);
+
+		expect(response.ok).toBe(true);
+		expect(terminalManager.startTaskSession).toHaveBeenCalledWith(
+			expect.objectContaining({ cwd: "/tmp/existing-worktree" }),
+		);
+		expect(warn).toHaveBeenCalledWith(expect.stringContaining("/tmp/deleted-worktree"));
 	});
 });
 
