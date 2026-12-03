@@ -1,3 +1,5 @@
+import { resolveSessionColumnId } from "@runtime-task-session-column";
+
 import type { RuntimeTaskSessionSummary, RuntimeTaskSessionState } from "@/runtime/types";
 import type { BoardColumnId } from "@/types";
 
@@ -8,9 +10,14 @@ import type { BoardColumnId } from "@/types";
  * to `running` - so `running` and `awaiting_review` are the whole set. `idle`,
  * `failed` and `interrupted` are at-rest states a start may proceed from (that
  * is exactly what resume does).
+ *
+ * Defined as "the session pins a column" rather than as its own list: a live
+ * session is exactly a session that owns a column, and `task-session-column.ts`
+ * is the one mapping of that (used here, by the runtime's board repair and by
+ * the stale-card marker alike).
  */
 export function isLiveTaskSessionState(state: RuntimeTaskSessionState | null | undefined): boolean {
-	return state === "running" || state === "awaiting_review";
+	return resolveSessionColumnId(state) !== null;
 }
 
 export function getTaskSessionState(

@@ -1,5 +1,5 @@
 import type { DropResult } from "@hello-pangea/dnd";
-import { resolveSessionColumnId } from "@runtime-task-session-column";
+import { findSessionColumnMismatch, resolveSessionColumnId } from "@runtime-task-session-column";
 import pLimit from "p-limit";
 import type { Dispatch, SetStateAction } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -268,19 +268,24 @@ export function useBoardInteractions({
 	 * Puts a card in the column its live session belongs to.
 	 *
 	 * A card can sit in backlog while the runtime already runs it (the linked-task
-	 * auto-start used to leave tasks e2877/be604 exactly there). Starting it again
+	 * auto-start used to leave tasks e2877/be604 exactly there), and a start flow
+	 * parked earlier can outlive the runtime's own move. Starting such a card again
 	 * would restart the agent, so the click's visible outcome is the card agreeing
-	 * with the session it already has.
+	 * with the session it already has - through `findSessionColumnMismatch`, the
+	 * same mapping the runtime repairs the persisted board with (including the
+	 * Done exemption), so the two cannot disagree.
 	 */
 	const agreeCardWithLiveSession = useCallback(
 		(taskId: string, fromColumnId: BoardColumnId) => {
-			const sessionState = getTaskSessionState(latestSessionsRef.current, taskId);
-			if (!isLiveTaskSessionState(sessionState)) {
-				return;
-			}
-			const targetColumnId: BoardColumnId = sessionState === "awaiting_review" ? "review" : "in_progress";
 			setBoard((currentBoard) => {
 				if (getTaskColumnId(currentBoard, taskId) !== fromColumnId) {
+					return currentBoard;
+				}
+				const targetColumnId = findSessionColumnMismatch({
+					columnId: fromColumnId,
+					sessionState: getTaskSessionState(latestSessionsRef.current, taskId),
+				});
+				if (!targetColumnId) {
 					return currentBoard;
 				}
 				const moved = moveTaskToColumn(currentBoard, taskId, targetColumnId, { insertAtTop: true });
