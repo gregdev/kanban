@@ -51,10 +51,11 @@ import { createHooksApi } from "../trpc/hooks-api";
 import { createProjectsApi } from "../trpc/projects-api";
 import { createRuntimeApi } from "../trpc/runtime-api";
 import { createWorkspaceApi } from "../trpc/workspace-api";
-import { getWebUiDir, normalizeRequestPath, readAsset } from "./assets";
+import { getWebUiDir, normalizeRequestPath } from "./assets";
 import { startReadyDependentTasks } from "./linked-task-autostart";
 import { handleHttpRequest, handleSocketUpgrade } from "./middleware";
 import type { RuntimeStateHub } from "./runtime-state-hub";
+import { createStaticAssetResponse } from "./static-assets";
 import type { WebhookDispatcher } from "./webhook-dispatcher";
 import { runStartupAutoResume, type StartupAutoResumeSession } from "./startup-auto-resume";
 import {
@@ -667,12 +668,16 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 				return;
 			}
 
-			const asset = await readAsset(webUiDir, pathname);
-			res.writeHead(200, {
-				"Content-Type": asset.contentType,
-				"Cache-Control": asset.cacheControl,
+			// Static assets are served unauthenticated on purpose (see the
+			// passcode gate above): they carry no user data and the React app
+			// needs them to render the gate itself.
+			const assetResponse = await createStaticAssetResponse({
+				webUiDir,
+				requestPathname: pathname,
+				acceptEncoding: req.headers["accept-encoding"],
 			});
-			res.end(asset.content);
+			res.writeHead(assetResponse.statusCode, assetResponse.headers);
+			res.end(assetResponse.body);
 		} catch {
 			res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
 			res.end("Not Found");

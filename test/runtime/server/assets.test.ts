@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { readAsset } from "../../../src/server/assets";
@@ -7,13 +7,18 @@ import { createTempDir } from "../../utilities/temp-dir";
 const INDEX_HTML = '<!doctype html><html><body><div id="root"></div></body></html>';
 const MANIFEST_JSON = '{"name":"Kanban","start_url":"/","icons":[]}';
 const BOARD_JSON = '{"version":1}';
+const HASHED_SCRIPT = "export const boot = () => 1;\n";
 
 /** A minimal stand-in for a built web-ui directory. */
 function createWebUiFixture(): { path: string; cleanup: () => void } {
 	const fixture = createTempDir("kanban-assets-");
+	mkdirSync(join(fixture.path, "assets"), { recursive: true });
 	writeFileSync(join(fixture.path, "index.html"), INDEX_HTML);
 	writeFileSync(join(fixture.path, "manifest.json"), MANIFEST_JSON);
 	writeFileSync(join(fixture.path, "board.json"), BOARD_JSON);
+	writeFileSync(join(fixture.path, "sw.js"), "self.skipWaiting();\n");
+	writeFileSync(join(fixture.path, "assets", "index-BZqxkw-r.js"), HASHED_SCRIPT);
+	writeFileSync(join(fixture.path, "assets", "icon-192.png"), Buffer.alloc(64, 0x89));
 	return fixture;
 }
 
@@ -88,6 +93,37 @@ describe("readAsset", () => {
 
 		try {
 			await expect(readAsset(root, "/missing.json")).rejects.toThrow();
+		} finally {
+			cleanup();
+		}
+	});
+
+	it("caches a content-hashed asset for a year and leaves the other build files alone", async () => {
+		const { path: root, cleanup } = createWebUiFixture();
+
+		try {
+			const hashed = await readAsset(root, "/assets/index-BZqxkw-r.js");
+			expect(hashed.content.toString("utf8")).toBe(HASHED_SCRIPT);
+			expect(hashed.cacheControl).toBe("public, max-age=31536000, immutable");
+
+			// A public asset copied verbatim next to the hashed chunks keeps its
+			// human name, so it must not inherit the immutable policy.
+			expect((await readAsset(root, "/assets/icon-192.png")).cacheControl).toBe("no-store");
+			// The service worker is the PWA update channel and must revalidate.
+			expect((await readAsset(root, "/sw.js")).cacheControl).toBe("no-cache");
+		} finally {
+			cleanup();
+		}
+	});
+
+	it("reports the file the payload came from, so compression can be cached by mtime", async () => {
+		const { path: root, cleanup } = createWebUiFixture();
+
+		try {
+			const asset = await readAsset(root, "/assets/index-BZqxkw-r.js");
+
+			expect(asset.filePath).toBe(join(root, "assets", "index-BZqxkw-r.js"));
+			expect(asset.mtimeMs).toBeGreaterThan(0);
 		} finally {
 			cleanup();
 		}

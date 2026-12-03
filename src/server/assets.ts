@@ -1,9 +1,10 @@
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { basename, dirname, extname, join, normalize, resolve, sep } from "node:path";
+import { readFile, stat } from "node:fs/promises";
+import { basename, dirname, extname, join, normalize, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const MANIFEST_FILE_NAME = "manifest.json";
+const SERVICE_WORKER_FILE_NAME = "sw.js";
 
 // Web App Manifests have their own media type. Browsers accept
 // `application/json` in practice, but the spec-defined type keeps devtools and
@@ -31,6 +32,10 @@ export interface RuntimeAsset {
 	contentType: string;
 	/** Value for the `Cache-Control` response header. */
 	cacheControl: string;
+	/** Absolute path the payload was read from; the compression cache key. */
+	filePath: string;
+	/** Modification time, so a rebuilt file is recompressed instead of reused. */
+	mtimeMs: number;
 }
 
 export function getWebUiDir(): string {
@@ -85,23 +90,68 @@ function resolveContentType(filePath: string): string {
 	return MIME_TYPES[extension] ?? "application/octet-stream";
 }
 
+/** Content-hashed build output: the name changes whenever the bytes do. */
+export const IMMUTABLE_ASSET_CACHE_CONTROL = "public, max-age=31536000, immutable";
+
+/** Revalidate before every reuse; never blindly serve a stored copy. */
+export const REVALIDATE_ASSET_CACHE_CONTROL = "no-cache";
+
+/** Never store. */
+export const NO_STORE_ASSET_CACHE_CONTROL = "no-store";
+
 /**
- * The manifest must never be replayed from a browser cache. Behind a
- * Cloudflare Access tunnel an unauthenticated request for it is answered with
- * an Access login page, and a cached copy of that HTML would keep the browser
- * from offering install even after the session exists. `no-cache` forces a
- * revalidation on every load, and the runtime sends no validators, so every
- * revalidation is a full fetch. Everything else keeps `no-store`.
+ * Vite names emitted chunks and assets `<name>-<hash>.<ext>` with an 8
+ * character base64url hash. The `{8}` is deliberate, not a shortcut: a looser
+ * `{8,}` also matches public files that were copied verbatim, such as
+ * `icon-maskable-512.png`, and caching those for a year would pin an outdated
+ * app icon. `index-BZqxkw-r.js` shows why the hash cannot be matched as "the
+ * last dash-separated segment" - the hash itself contains a dash.
  */
-function resolveCacheControl(filePath: string): string {
-	return isWebAppManifest(filePath) ? "no-cache" : "no-store";
+const CONTENT_HASHED_ASSET_PATTERN = /-[A-Za-z0-9_-]{8}\.[^/]+$/;
+
+/** Whether `assetPath` is a content-hashed file under `/assets/`. */
+export function isHashedAssetPath(assetPath: string): boolean {
+	return assetPath.startsWith("/assets/") && CONTENT_HASHED_ASSET_PATTERN.test(assetPath);
 }
 
-function buildAsset(filePath: string, content: Buffer): RuntimeAsset {
+/**
+ * Cache policy per asset class, keyed by the root-relative path actually served
+ * (so an SPA fallback to `index.html` is never cached by its request URL).
+ *
+ * - content-hashed files under `/assets/*` are immutable for a year: a reload
+ *   re-downloads nothing, while a deploy changes the file names the new
+ *   `index.html` references.
+ * - `index.html` stays `no-store`: it is the map from a deploy (or a passcode
+ *   change) to the current bundles, so it must be re-fetched on every load.
+ * - the manifest and the service worker are `no-cache` (revalidate, never
+ *   blind reuse). A cached Access login page would keep the browser from
+ *   offering install, and a pinned `sw.js` would freeze the offline fallback
+ *   page. The runtime sends no validators, so a revalidation is a full fetch.
+ * - everything else stays `no-store`.
+ */
+export function resolveAssetCacheControl(assetPath: string): string {
+	if (isHashedAssetPath(assetPath)) {
+		return IMMUTABLE_ASSET_CACHE_CONTROL;
+	}
+	const fileName = basename(assetPath);
+	if (fileName === MANIFEST_FILE_NAME || fileName === SERVICE_WORKER_FILE_NAME) {
+		return REVALIDATE_ASSET_CACHE_CONTROL;
+	}
+	return NO_STORE_ASSET_CACHE_CONTROL;
+}
+
+function toRootRelativeAssetPath(rootDir: string, filePath: string): string {
+	return `/${relative(rootDir, filePath).split(sep).join("/")}`;
+}
+
+async function buildAsset(rootDir: string, filePath: string): Promise<RuntimeAsset> {
+	const [stats, content] = await Promise.all([stat(filePath), readFile(filePath)]);
 	return {
 		content,
 		contentType: resolveContentType(filePath),
-		cacheControl: resolveCacheControl(filePath),
+		cacheControl: resolveAssetCacheControl(toRootRelativeAssetPath(rootDir, filePath)),
+		filePath,
+		mtimeMs: stats.mtimeMs,
 	};
 }
 
@@ -109,12 +159,12 @@ export async function readAsset(rootDir: string, requestPathname: string): Promi
 	let resolvedPath = resolveAssetPath(rootDir, requestPathname);
 
 	try {
-		return buildAsset(resolvedPath, await readFile(resolvedPath));
+		return await buildAsset(rootDir, resolvedPath);
 	} catch (error) {
 		if (!shouldFallbackToIndexHtml(requestPathname)) {
 			throw error;
 		}
 		resolvedPath = resolve(rootDir, "index.html");
-		return buildAsset(resolvedPath, await readFile(resolvedPath));
+		return await buildAsset(rootDir, resolvedPath);
 	}
 }
