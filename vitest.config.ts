@@ -15,6 +15,9 @@ export default defineConfig({
 	test: {
 		globals: true,
 		environment: "node",
+		// Integration tests spawn the CLI. Bundle it once per run so each
+		// scenario is a plain module load instead of a full tsx transform.
+		globalSetup: ["./test/utilities/integration-global-setup.ts"],
 		// `packages/**` excluded: those workspaces have their own vitest
 		// configs and runtime shapes (e.g. Electron) and are run explicitly by
 		// CI. New workspaces under `packages/` MUST get matching install/test

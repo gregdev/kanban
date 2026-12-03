@@ -1,6 +1,8 @@
 node_modules
 dist
 coverage
+# Integration-test CLI bundle (built once per run by test/utilities/integration-global-setup.ts)
+.test-artifacts
 .DS_Store
 test-results
 playwright-report

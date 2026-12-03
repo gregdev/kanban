@@ -3,9 +3,7 @@ import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { createServer } from "node:http";
-import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
@@ -27,9 +25,8 @@ import type {
 	RuntimeWorktreeEnsureResponse,
 } from "../../src/core/api-contract";
 import { createGitTestEnv } from "../utilities/git-env";
+import { resolveSourceCliSpawnPrefix } from "../utilities/source-cli";
 import { createTempDir } from "../utilities/temp-dir";
-
-const requireFromHere = createRequire(import.meta.url);
 
 interface RuntimeStreamClient {
 	socket: WebSocket;
@@ -164,10 +161,6 @@ function resolveShutdownIpcHookPath(): string {
 	return resolve(process.cwd(), "test/integration/shutdown-ipc-hook.cjs");
 }
 
-function resolveTsxLoaderImportSpecifier(): string {
-	return pathToFileURL(requireFromHere.resolve("tsx")).href;
-}
-
 // Booting the source CLI (tsx + full runtime graph) normally takes ~1-2s, but
 // when the whole unit suite is running in parallel the machine can be CPU
 // saturated. A tight timeout there produces false failures rather than real
@@ -270,20 +263,10 @@ async function startKanbanServer(input: { cwd: string; homeDir: string; port: nu
 	runtimeUrl: string;
 	stop: () => Promise<void>;
 }> {
-	const cliEntrypoint = resolve(process.cwd(), "src/cli.ts");
 	const shutdownIpcHookPath = resolveShutdownIpcHookPath();
-	const tsxLoaderImportSpecifier = resolveTsxLoaderImportSpecifier();
 	const child = spawn(
 		process.execPath,
-		[
-			"--require",
-			shutdownIpcHookPath,
-			"--import",
-			tsxLoaderImportSpecifier,
-			cliEntrypoint,
-			"--no-open",
-			...(input.extraArgs ?? []),
-		],
+		["--require", shutdownIpcHookPath, ...resolveSourceCliSpawnPrefix(), "--no-open", ...(input.extraArgs ?? [])],
 		{
 			cwd: input.cwd,
 			env: createGitTestEnv({

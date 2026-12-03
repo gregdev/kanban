@@ -1,25 +1,18 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { createRequire } from "node:module";
 import { delimiter, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
 import type { RuntimeTaskSessionSummary } from "../../src/core/api-contract";
 import { mutateWorkspaceState } from "../../src/state/workspace-state";
 import { createGitTestEnv } from "../utilities/git-env";
+import { resolveSourceCliSpawnPrefix } from "../utilities/source-cli";
 import { createTempDir } from "../utilities/temp-dir";
-
-const requireFromHere = createRequire(import.meta.url);
 
 function resolveShutdownIpcHookPath(): string {
 	return resolve(process.cwd(), "test/integration/shutdown-ipc-hook.cjs");
-}
-
-function resolveTsxLoaderImportSpecifier(): string {
-	return pathToFileURL(requireFromHere.resolve("tsx")).href;
 }
 
 function initGitRepository(path: string): void {
@@ -197,8 +190,7 @@ function spawnSourceCli(
 	args: string[],
 	options: { cwd: string; env: NodeJS.ProcessEnv; stdio?: ChildProcess["stdio"] },
 ) {
-	const cliEntrypoint = resolve(process.cwd(), "src/cli.ts");
-	return spawn(process.execPath, ["--import", resolveTsxLoaderImportSpecifier(), cliEntrypoint, ...args], {
+	return spawn(process.execPath, [...resolveSourceCliSpawnPrefix(), ...args], {
 		cwd: options.cwd,
 		env: options.env,
 		stdio: options.stdio ?? ["ignore", "pipe", "pipe"],
@@ -418,14 +410,7 @@ describe("source task commands", () => {
 
 			const serverProcess = spawn(
 				process.execPath,
-				[
-					"--require",
-					resolveShutdownIpcHookPath(),
-					"--import",
-					resolveTsxLoaderImportSpecifier(),
-					resolve(process.cwd(), "src/cli.ts"),
-					"--no-open",
-				],
+				["--require", resolveShutdownIpcHookPath(), ...resolveSourceCliSpawnPrefix(), "--no-open"],
 				{
 					cwd: projectPath,
 					env,
@@ -513,14 +498,7 @@ describe("source task commands", () => {
 
 			const serverProcess = spawn(
 				process.execPath,
-				[
-					"--require",
-					resolveShutdownIpcHookPath(),
-					"--import",
-					resolveTsxLoaderImportSpecifier(),
-					resolve(process.cwd(), "src/cli.ts"),
-					"--no-open",
-				],
+				["--require", resolveShutdownIpcHookPath(), ...resolveSourceCliSpawnPrefix(), "--no-open"],
 				{
 					cwd: projectPath,
 					env,
@@ -609,14 +587,7 @@ describe("source task commands", () => {
 
 			const serverProcess = spawn(
 				process.execPath,
-				[
-					"--require",
-					resolveShutdownIpcHookPath(),
-					"--import",
-					resolveTsxLoaderImportSpecifier(),
-					resolve(process.cwd(), "src/cli.ts"),
-					"--no-open",
-				],
+				["--require", resolveShutdownIpcHookPath(), ...resolveSourceCliSpawnPrefix(), "--no-open"],
 				{
 					cwd: projectPath,
 					env,
@@ -689,14 +660,7 @@ describe("source task commands", () => {
 
 			const serverProcess = spawn(
 				process.execPath,
-				[
-					"--require",
-					resolveShutdownIpcHookPath(),
-					"--import",
-					resolveTsxLoaderImportSpecifier(),
-					resolve(process.cwd(), "src/cli.ts"),
-					"--no-open",
-				],
+				["--require", resolveShutdownIpcHookPath(), ...resolveSourceCliSpawnPrefix(), "--no-open"],
 				{
 					cwd: projectPath,
 					env,
@@ -843,14 +807,7 @@ describe("source task commands", () => {
 
 			const serverProcess = spawn(
 				process.execPath,
-				[
-					"--require",
-					resolveShutdownIpcHookPath(),
-					"--import",
-					resolveTsxLoaderImportSpecifier(),
-					resolve(process.cwd(), "src/cli.ts"),
-					"--no-open",
-				],
+				["--require", resolveShutdownIpcHookPath(), ...resolveSourceCliSpawnPrefix(), "--no-open"],
 				{
 					cwd: projectPath,
 					env,
@@ -966,14 +923,7 @@ describe("source task commands", () => {
 
 			const serverProcess = spawn(
 				process.execPath,
-				[
-					"--require",
-					resolveShutdownIpcHookPath(),
-					"--import",
-					resolveTsxLoaderImportSpecifier(),
-					resolve(process.cwd(), "src/cli.ts"),
-					"--no-open",
-				],
+				["--require", resolveShutdownIpcHookPath(), ...resolveSourceCliSpawnPrefix(), "--no-open"],
 				{
 					cwd: projectPath,
 					env,
@@ -1065,14 +1015,7 @@ describe("source task move command", () => {
 
 			const serverProcess = spawn(
 				process.execPath,
-				[
-					"--require",
-					resolveShutdownIpcHookPath(),
-					"--import",
-					resolveTsxLoaderImportSpecifier(),
-					resolve(process.cwd(), "src/cli.ts"),
-					"--no-open",
-				],
+				["--require", resolveShutdownIpcHookPath(), ...resolveSourceCliSpawnPrefix(), "--no-open"],
 				{
 					cwd: projectPath,
 					env,
@@ -1208,14 +1151,7 @@ describe("source task move command", () => {
 
 				const serverProcess = spawn(
 					process.execPath,
-					[
-						"--require",
-						resolveShutdownIpcHookPath(),
-						"--import",
-						resolveTsxLoaderImportSpecifier(),
-						resolve(process.cwd(), "src/cli.ts"),
-						"--no-open",
-					],
+					["--require", resolveShutdownIpcHookPath(), ...resolveSourceCliSpawnPrefix(), "--no-open"],
 					{
 						cwd: projectPath,
 						env,
@@ -1386,14 +1322,7 @@ describe("global session cap", () => {
 
 				const serverProcess = spawn(
 					process.execPath,
-					[
-						"--require",
-						resolveShutdownIpcHookPath(),
-						"--import",
-						resolveTsxLoaderImportSpecifier(),
-						resolve(process.cwd(), "src/cli.ts"),
-						"--no-open",
-					],
+					["--require", resolveShutdownIpcHookPath(), ...resolveSourceCliSpawnPrefix(), "--no-open"],
 					{
 						cwd: projectPath,
 						env,
@@ -1496,14 +1425,7 @@ describe("keep task worktrees on done", () => {
 
 				const serverProcess = spawn(
 					process.execPath,
-					[
-						"--require",
-						resolveShutdownIpcHookPath(),
-						"--import",
-						resolveTsxLoaderImportSpecifier(),
-						resolve(process.cwd(), "src/cli.ts"),
-						"--no-open",
-					],
+					["--require", resolveShutdownIpcHookPath(), ...resolveSourceCliSpawnPrefix(), "--no-open"],
 					{
 						cwd: projectPath,
 						env,
