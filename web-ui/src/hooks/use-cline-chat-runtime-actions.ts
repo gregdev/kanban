@@ -83,7 +83,15 @@ export function useClineChatRuntimeActions({
 			}
 			try {
 				const payload = await getRuntimeTrpcClient(currentProjectId).runtime.getTaskChatMessages.query({ taskId });
-				return payload.ok ? payload.messages : null;
+				if (payload.ok) {
+					return payload.messages;
+				}
+				// No summary and no transcript: the panel says "transcript unavailable"
+				// instead of failing, because retention removing it is a normal outcome.
+				if (payload.transcriptUnavailable) {
+					return null;
+				}
+				throw new Error(payload.error ?? "Could not load the task transcript.");
 			} catch {
 				return null;
 			}

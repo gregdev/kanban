@@ -45,8 +45,10 @@ import {
 	parseQueuedTaskStartMaxAgeHoursDraft,
 	parseTaskTitleMaxCharsDraft,
 	parseTerminalScrollbackLinesDraft,
+	parseTranscriptRetentionDaysDraft,
 } from "@/components/advanced-settings-draft";
 import { AdvancedSettingsSection } from "@/components/advanced-settings-section";
+import { ClearFinishedTaskHistorySection } from "@/components/clear-finished-task-history-section";
 import { WebhookSettingsSection } from "@/components/webhook-settings-section";
 import {
 	areWebhookEndpointDraftsEqual,
@@ -536,6 +538,7 @@ export function RuntimeSettingsDialog({
 			config?.queuedTaskStartMaxAgeHours,
 			config?.taskTitleMaxChars,
 			config?.terminalScrollbackLines,
+			config?.transcriptRetentionDays,
 			config?.clineContextCompaction?.reserveTokens,
 			config?.clineContextCompaction?.preserveRecentTokens,
 		],
@@ -639,6 +642,12 @@ export function RuntimeSettingsDialog({
 			return true;
 		}
 		if (
+			parseTranscriptRetentionDaysDraft(advancedSettings.transcriptRetentionDays) !==
+			parseTranscriptRetentionDaysDraft(initialAdvancedSettings.transcriptRetentionDays)
+		) {
+			return true;
+		}
+		if (
 			parseCompactionTokenDraft(advancedSettings.compactionReserveTokens) !==
 			parseCompactionTokenDraft(initialAdvancedSettings.compactionReserveTokens)
 		) {
@@ -692,6 +701,7 @@ export function RuntimeSettingsDialog({
 		advancedSettings.queuedTaskStartMaxAgeHours,
 		advancedSettings.taskTitleMaxChars,
 		advancedSettings.terminalScrollbackLines,
+		advancedSettings.transcriptRetentionDays,
 		agentAutonomousModeEnabled,
 		agentCommandTimeoutSec,
 		autoResumeInterruptedTasks,
@@ -756,6 +766,9 @@ export function RuntimeSettingsDialog({
 		config?.linkedTaskAutostartEnabled,
 		config?.maxConcurrentTaskSessions,
 		config?.queuedTaskStartMaxAgeHours,
+		config?.taskTitleMaxChars,
+		config?.terminalScrollbackLines,
+		config?.transcriptRetentionDays,
 		config?.openPrPromptTemplate,
 		config?.readyForReviewNotificationsEnabled,
 		config?.selectedAgentId,
@@ -970,6 +983,7 @@ export function RuntimeSettingsDialog({
 			queuedTaskStartMaxAgeHours: parseQueuedTaskStartMaxAgeHoursDraft(advancedSettings.queuedTaskStartMaxAgeHours),
 			terminalScrollbackLines: parseTerminalScrollbackLinesDraft(advancedSettings.terminalScrollbackLines),
 			taskTitleMaxChars: parseTaskTitleMaxCharsDraft(advancedSettings.taskTitleMaxChars),
+			transcriptRetentionDays: parseTranscriptRetentionDaysDraft(advancedSettings.transcriptRetentionDays),
 			readyForReviewNotificationsEnabled,
 			autoResumeInterruptedTasks,
 			shortcuts,
@@ -1403,6 +1417,7 @@ export function RuntimeSettingsDialog({
 						disabled={controlsDisabled}
 						showCompactionTuning={selectedAgentId === "cline"}
 					/>
+					<ClearFinishedTaskHistorySection workspaceId={workspaceId} disabled={controlsDisabled} />
 
 					<div data-settings-section="project" />
 					<div className="sticky top-0 -mx-5 px-5 pt-4 pb-2 bg-surface-1 z-10">

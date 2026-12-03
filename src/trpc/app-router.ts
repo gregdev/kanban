@@ -36,10 +36,12 @@ import type {
 	RuntimeCommandRunResponse,
 	RuntimeConfigResponse,
 	RuntimeConfigSaveRequest,
+	RuntimeClearFinishedTranscriptsResponse,
 	RuntimeDebugResetAllStateResponse,
 	RuntimeDirectoryListRequest,
 	RuntimeDirectoryListResponse,
 	RuntimeFeaturebaseTokenResponse,
+	RuntimeFinishedTranscriptPreview,
 	RuntimeGitCheckoutRequest,
 	RuntimeGitCheckoutResponse,
 	RuntimeGitCommitDiffRequest,
@@ -136,10 +138,12 @@ import {
 	runtimeCommandRunResponseSchema,
 	runtimeConfigResponseSchema,
 	runtimeConfigSaveRequestSchema,
+	runtimeClearFinishedTranscriptsResponseSchema,
 	runtimeDebugResetAllStateResponseSchema,
 	runtimeDirectoryListRequestSchema,
 	runtimeDirectoryListResponseSchema,
 	runtimeFeaturebaseTokenResponseSchema,
+	runtimeFinishedTranscriptPreviewSchema,
 	runtimeGitCheckoutRequestSchema,
 	runtimeGitCheckoutResponseSchema,
 	runtimeGitCommitDiffRequestSchema,
@@ -227,6 +231,10 @@ export interface RuntimeTrpcContext {
 			scope: RuntimeTrpcWorkspaceScope,
 			input: RuntimeWebhookTestRequest,
 		) => Promise<RuntimeWebhookTestResponse>;
+		/** What "Clear finished task history" would delete right now. */
+		getFinishedTranscriptPreview: () => Promise<RuntimeFinishedTranscriptPreview>;
+		/** Deletes finished (Done) task transcripts and their summary entries. */
+		clearFinishedTaskHistory: () => Promise<RuntimeClearFinishedTranscriptsResponse>;
 		saveClineProviderSettings: (
 			scope: RuntimeTrpcWorkspaceScope | null,
 			input: RuntimeClineProviderSettingsSaveRequest,
@@ -484,6 +492,16 @@ export const runtimeAppRouter = t.router({
 			.output(runtimeWebhookTestResponseSchema)
 			.mutation(async ({ ctx, input }) => {
 				return await ctx.runtimeApi.testWebhook(ctx.workspaceScope, input);
+			}),
+		getFinishedTranscriptPreview: t.procedure
+			.output(runtimeFinishedTranscriptPreviewSchema)
+			.query(async ({ ctx }) => {
+				return await ctx.runtimeApi.getFinishedTranscriptPreview();
+			}),
+		clearFinishedTaskHistory: t.procedure
+			.output(runtimeClearFinishedTranscriptsResponseSchema)
+			.mutation(async ({ ctx }) => {
+				return await ctx.runtimeApi.clearFinishedTaskHistory();
 			}),
 		saveClineProviderSettings: t.procedure
 			.input(runtimeClineProviderSettingsSaveRequestSchema)

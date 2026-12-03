@@ -325,6 +325,65 @@ async function readWorkspaceSessions(workspaceId: string): Promise<Record<string
 	return parsePersistedStateFile(sessionsPath, SESSIONS_FILENAME, rawSessions, workspaceSessionsSchema, {});
 }
 
+/**
+ * Persisted session summaries for a workspace, without touching git.
+ *
+ * Transcript retention runs off the request path and only needs this file, so it
+ * takes the narrow reader: `loadWorkspaceState` would spend four `spawnSync` git
+ * probes on the runtime's event loop for metadata it never looks at.
+ */
+export async function loadWorkspaceSessionsById(
+	workspaceId: string,
+): Promise<Record<string, RuntimeTaskSessionSummary>> {
+	return await readWorkspaceSessions(workspaceId);
+}
+
+export interface PruneWorkspaceSessionsResult {
+	/** Task ids that were present and got removed. */
+	removedTaskIds: string[];
+	saved: boolean;
+}
+
+/**
+ * Drop summary entries for tasks whose transcripts are gone.
+ *
+ * Only `sessions.json` (and the revision counter) is written: the board belongs
+ * to the browser and a transcript prune must never move a card. The workspace
+ * directory lock is held for the read-modify-write, and the caller deletes the
+ * session directories *outside* it, because deleting trees under a lock would
+ * block every board save for as long as the disk takes.
+ */
+export async function pruneWorkspaceSessionsById(
+	workspaceId: string,
+	taskIds: readonly string[],
+): Promise<PruneWorkspaceSessionsResult> {
+	const requestedTaskIds = [...new Set(taskIds.filter((taskId) => taskId.length > 0))];
+	if (requestedTaskIds.length === 0) {
+		return { removedTaskIds: [], saved: false };
+	}
+	return await lockedFileSystem.withLock(getWorkspaceDirectoryLockRequest(workspaceId), async () => {
+		const currentSessions = await readWorkspaceSessions(workspaceId);
+		const removedTaskIds = requestedTaskIds.filter((taskId) => Object.hasOwn(currentSessions, taskId));
+		if (removedTaskIds.length === 0) {
+			return { removedTaskIds: [], saved: false };
+		}
+		const nextSessions = { ...currentSessions };
+		for (const taskId of removedTaskIds) {
+			delete nextSessions[taskId];
+		}
+		const currentMeta = await readWorkspaceMeta(workspaceId);
+		await lockedFileSystem.writeJsonFileAtomic(getWorkspaceSessionsPath(workspaceId), nextSessions, {
+			lock: null,
+		});
+		await lockedFileSystem.writeJsonFileAtomic(
+			getWorkspaceMetaPath(workspaceId),
+			{ revision: currentMeta.revision + 1, updatedAt: Date.now() } satisfies WorkspaceStateMeta,
+			{ lock: null },
+		);
+		return { removedTaskIds, saved: true };
+	});
+}
+
 async function readWorkspaceMeta(workspaceId: string): Promise<WorkspaceStateMeta> {
 	const metaPath = getWorkspaceMetaPath(workspaceId);
 	const rawMeta = await readJsonFile(metaPath);

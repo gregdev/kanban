@@ -15,7 +15,9 @@ import type { ClineTaskSessionService } from "../cline-sdk/cline-task-session-se
 import type { RuntimeConfigState } from "../config/runtime-config";
 import { updateGlobalRuntimeConfig, updateRuntimeConfig } from "../config/runtime-config";
 import type {
+	RuntimeClearFinishedTranscriptsResponse,
 	RuntimeCommandRunResponse,
+	RuntimeFinishedTranscriptPreview,
 	RuntimeQueuedTaskStartCancelResponse,
 	RuntimeRunUpdateResponse,
 	RuntimeTaskSessionStartManyResponse,
@@ -25,6 +27,7 @@ import type {
 	RuntimeWebhookTestResponse,
 } from "../core/api-contract";
 import { isSupportedWebhookUrl } from "../core/webhooks";
+import type { TranscriptRetentionService } from "../server/transcript-retention";
 import type { WebhookDispatcher } from "../server/webhook-dispatcher";
 import {
 	parseClineAccountSwitchRequest,
@@ -85,6 +88,11 @@ export interface CreateRuntimeApiDependencies {
 	 * project config file and are saved through `saveConfig`.
 	 */
 	webhookDispatcher?: Pick<WebhookDispatcher, "getStatuses" | "deliverTest" | "invalidateEndpoints">;
+	/**
+	 * Finished-transcript retention: the settings preview and the manual clear.
+	 * The scheduled pass runs from the server, not from a request.
+	 */
+	transcriptRetention?: Pick<TranscriptRetentionService, "previewFinishedTranscripts" | "clearFinishedTranscripts">;
 	prepareForStateReset?: () => Promise<void>;
 	getUpdateStatus: () => RuntimeUpdateStatusResponse;
 	runUpdateNow: () => Promise<RuntimeRunUpdateResponse>;
@@ -188,6 +196,24 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 				statusCode: result.statusCode,
 				error: result.error,
 			};
+		},
+		getFinishedTranscriptPreview: async (): Promise<RuntimeFinishedTranscriptPreview> => {
+			if (!deps.transcriptRetention) {
+				return { taskCount: 0, sessionCount: 0, totalBytes: 0 };
+			}
+			return await deps.transcriptRetention.previewFinishedTranscripts();
+		},
+		clearFinishedTaskHistory: async (): Promise<RuntimeClearFinishedTranscriptsResponse> => {
+			if (!deps.transcriptRetention) {
+				return {
+					ok: false,
+					removedSessionCount: 0,
+					removedTaskCount: 0,
+					reclaimedBytes: 0,
+					error: "Transcript retention is not available in this runtime.",
+				};
+			}
+			return await deps.transcriptRetention.clearFinishedTranscripts();
 		},
 		saveClineProviderSettings: async (_workspaceScope, input) => {
 			const body = parseClineProviderSettingsSaveRequest(input);
@@ -336,10 +362,13 @@ export function createRuntimeApi(deps: CreateRuntimeApiDependencies): RuntimeTrp
 				const summary = clineTaskSessionService.getSummary(body.taskId);
 				const messages = await clineTaskSessionService.loadTaskSessionMessages(body.taskId);
 				if (!summary && messages.length === 0) {
+					// No summary and no transcript: either the task never ran or transcript
+					// retention already removed it. The panel says so instead of guessing.
 					return {
 						ok: false,
 						messages: [],
 						error: "Task chat session is not available.",
+						transcriptUnavailable: true,
 					};
 				}
 				return {

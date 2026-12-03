@@ -11,6 +11,7 @@ interface HookSnapshot {
 	lastMessageHookEvent: string | null;
 	error: string | null;
 	isSending: boolean;
+	isTranscriptUnavailable: boolean;
 	sendMessage: (
 		text: string,
 		options?: { mode?: RuntimeTaskSessionMode; images?: RuntimeTaskImage[] },
@@ -66,6 +67,7 @@ function HookHarness({
 			lastMessageHookEvent: lastMessage?.meta?.hookEventName ?? null,
 			error: state.error,
 			isSending: state.isSending,
+			isTranscriptUnavailable: state.isTranscriptUnavailable,
 			sendMessage: state.sendMessage,
 		});
 	}, [onSnapshot, state.error, state.isSending, state.messages, state.sendMessage]);
@@ -525,5 +527,43 @@ describe("useClineChatSession", () => {
 		});
 
 		expect(snapshots.at(-1)?.messageIds).toEqual(["loaded-1", "loaded-2"]);
+	});
+
+	it("reports an unavailable transcript instead of failing the load", async () => {
+		const onLoadMessages = vi.fn(async () => null);
+		const snapshots: HookSnapshot[] = [];
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					taskId="task-1"
+					onLoadMessages={onLoadMessages}
+					onSnapshot={(snapshot) => snapshots.push(snapshot)}
+				/>,
+			);
+			await Promise.resolve();
+		});
+
+		expect(snapshots.at(-1)?.isTranscriptUnavailable).toBe(true);
+		expect(snapshots.at(-1)?.error).toBeNull();
+		expect(snapshots.at(-1)?.messageIds).toEqual([]);
+	});
+
+	it("does not report an unavailable transcript for an empty one", async () => {
+		const onLoadMessages = vi.fn(async () => []);
+		const snapshots: HookSnapshot[] = [];
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					taskId="task-1"
+					onLoadMessages={onLoadMessages}
+					onSnapshot={(snapshot) => snapshots.push(snapshot)}
+				/>,
+			);
+			await Promise.resolve();
+		});
+
+		expect(snapshots.at(-1)?.isTranscriptUnavailable).toBe(false);
 	});
 });

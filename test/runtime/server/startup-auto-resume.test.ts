@@ -107,6 +107,7 @@ function createRuntimeConfig(overrides: Partial<RuntimeConfigState> = {}): Runti
 		queuedTaskStartMaxAgeHours: 24,
 		terminalScrollbackLines: 10_000,
 		taskTitleMaxChars: 80,
+		transcriptRetentionDays: 0,
 		taskDefaults: null,
 		worktreeSetup: null,
 		webhooks: [],

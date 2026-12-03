@@ -66,6 +66,7 @@ import {
 	sweepQueuedTaskStarts,
 } from "./task-start-queue";
 import { startWorkspaceTaskSession } from "./task-session-start";
+import { createTranscriptRetentionService, startTranscriptRetentionSchedule } from "./transcript-retention";
 import type { WorkspaceRegistry } from "./workspace-registry";
 import { ensureTaskWorktreeIfDoesntExist } from "../workspace/task-worktree";
 
@@ -193,6 +194,20 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 		}
 		return [...taskIds];
 	};
+	/**
+	 * Finished-transcript retention. The settings preview and the manual clear go
+	 * through tRPC; the scheduled pass below runs on the server's own timers.
+	 *
+	 * `listRuntimeOwnedTaskIds` is the same cross-workspace running set the
+	 * session cap uses: a transcript the runtime is still writing must never be a
+	 * prune candidate, even if `sessions.json` has not caught up yet.
+	 */
+	const transcriptRetention = createTranscriptRetentionService({
+		listRuntimeOwnedTaskIds: listRunningTaskSessionIds,
+		log: deps.log,
+		warn: deps.warn,
+	});
+
 	/**
 	 * Queued backlog starts ("start these when a slot frees").
 	 *
@@ -413,6 +428,7 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 				broadcastTaskChatCleared: deps.runtimeStateHub.broadcastTaskChatCleared,
 				bumpClineSessionContextVersion: deps.runtimeStateHub.bumpClineSessionContextVersion,
 				webhookDispatcher: deps.webhookDispatcher,
+				transcriptRetention,
 				prepareForStateReset,
 				getUpdateStatus: deps.getUpdateStatus,
 				runUpdateNow: deps.runUpdateNow,
@@ -736,6 +752,14 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 		? buildKanbanRuntimeUrl(`/${encodeURIComponent(activeWorkspaceId)}`)
 		: getKanbanRuntimeOrigin();
 
+	// Retention is housekeeping, not startup work: the first pass waits for the
+	// server to be serving (and for auto-resume to claim its sessions, which makes
+	// them runtime-owned and therefore never expirable), then it repeats daily.
+	const stopTranscriptRetention = startTranscriptRetentionSchedule({
+		service: transcriptRetention,
+		warn: deps.warn,
+	});
+
 	// Opt-in only: reconcile already made every stale task safe to restore. When
 	// the user asked for auto-resume, start a bounded number of them now without
 	// blocking server startup or waiting for a browser session.
@@ -785,6 +809,7 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 	return {
 		url,
 		close: async () => {
+			stopTranscriptRetention();
 			unsubscribeQueuedTaskSweep();
 			if (queueSweepTimer) {
 				clearTimeout(queueSweepTimer);

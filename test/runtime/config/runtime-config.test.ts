@@ -1433,4 +1433,53 @@ describe("runtime-config auto agent selection", { concurrent: false }, () => {
 			cleanupHome();
 		}
 	});
+
+	it("round-trips and clamps the transcript retention window", async () => {
+		const { path: tempHome, cleanup: cleanupHome } = createTempDir("kanban-home-runtime-config-retention-");
+		const { path: tempProject, cleanup: cleanupProject } = createTempDir("kanban-project-runtime-config-retention-");
+		const readPayload = () =>
+			JSON.parse(readFileSync(join(tempHome, ".cline", "kanban", "config.json"), "utf8")) as {
+				transcriptRetentionDays?: number;
+			};
+
+		try {
+			// Seed an empty config so the file exists even when no agent is
+			// auto-selected on this machine.
+			mkdirSync(join(tempHome, ".cline", "kanban"), { recursive: true });
+			writeFileSync(join(tempHome, ".cline", "kanban", "config.json"), "{}", "utf8");
+
+			await withTemporaryEnv({ home: tempHome }, async () => {
+				// The default is "keep forever", and it is not materialized on disk.
+				const initial = await loadRuntimeConfig(tempProject);
+				expect(initial.transcriptRetentionDays).toBe(0);
+				expect(readPayload().transcriptRetentionDays).toBeUndefined();
+
+				const updated = await updateRuntimeConfig(tempProject, { transcriptRetentionDays: 30 });
+				expect(updated.transcriptRetentionDays).toBe(30);
+				expect(readPayload().transcriptRetentionDays).toBe(30);
+				expect((await loadRuntimeConfig(tempProject)).transcriptRetentionDays).toBe(30);
+
+				// Clamped to the supported window in both directions.
+				expect(
+					(await updateRuntimeConfig(tempProject, { transcriptRetentionDays: 99_999 })).transcriptRetentionDays,
+				).toBe(3650);
+				expect(
+					(await updateRuntimeConfig(tempProject, { transcriptRetentionDays: -12 })).transcriptRetentionDays,
+				).toBe(0);
+				// A stale value on disk is clamped on read too, not just on save.
+				writeFileSync(
+					join(tempHome, ".cline", "kanban", "config.json"),
+					JSON.stringify({ transcriptRetentionDays: 1_000_000 }),
+					"utf8",
+				);
+				expect((await loadRuntimeConfig(tempProject)).transcriptRetentionDays).toBe(3650);
+				// Returning to the default drops the key again.
+				await updateRuntimeConfig(tempProject, { transcriptRetentionDays: 0 });
+				expect(readPayload().transcriptRetentionDays).toBeUndefined();
+			});
+		} finally {
+			cleanupProject();
+			cleanupHome();
+		}
+	});
 });

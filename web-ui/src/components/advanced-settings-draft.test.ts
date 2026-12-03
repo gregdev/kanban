@@ -10,6 +10,7 @@ import {
 	looksLikeAbsoluteAgentPath,
 	normalizeAgentPathPrependDraft,
 	parseCompactionTokenDraft,
+	parseTranscriptRetentionDaysDraft,
 } from "@/components/advanced-settings-draft";
 import type { RuntimeConfigResponse } from "@/runtime/types";
 
@@ -37,9 +38,25 @@ describe("createAdvancedSettingsDraft", () => {
 			{ key: "CA_BUNDLE", value: "~/ca.pem" },
 		]);
 		expect(draft.dependencyHandoffContextEnabled).toBe(false);
+		expect(draft.transcriptRetentionDays).toBe("0");
 		expect(draft.compactionReserveTokens).toBe("60000");
 		// A null budget is an empty field, so it stays "keep the SDK default".
 		expect(draft.compactionPreserveRecentTokens).toBe("");
+	});
+});
+
+describe("parseTranscriptRetentionDaysDraft", () => {
+	it("treats a blank field as the keep-forever default", () => {
+		expect(parseTranscriptRetentionDaysDraft("")).toBe(0);
+		expect(parseTranscriptRetentionDaysDraft("   ")).toBe(0);
+	});
+
+	it("clamps to the window the runtime accepts", () => {
+		expect(parseTranscriptRetentionDaysDraft("30")).toBe(30);
+		expect(parseTranscriptRetentionDaysDraft("99999")).toBe(3650);
+		expect(parseTranscriptRetentionDaysDraft("-5")).toBe(0);
+		expect(parseTranscriptRetentionDaysDraft("12.6")).toBe(13);
+		expect(parseTranscriptRetentionDaysDraft("forever")).toBe(0);
 	});
 });
 

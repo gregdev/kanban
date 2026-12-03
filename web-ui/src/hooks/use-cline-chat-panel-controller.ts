@@ -39,6 +39,8 @@ interface UseClineChatPanelControllerResult {
 	setDraft: (draft: string) => void;
 	messages: ClineChatMessage[];
 	error: string | null;
+	/** True when the runtime holds no transcript for this task at all. */
+	isTranscriptUnavailable: boolean;
 	isSending: boolean;
 	isCanceling: boolean;
 	isResuming: boolean;
@@ -91,14 +93,15 @@ export function useClineChatPanelController({
 	const draftScopeKey = createTextDraftKey({ kind: "agent-chat", workspaceId, taskId });
 	const [draft, setDraft] = usePersistedTextDraft(draftScopeKey);
 	const reviewWorkspaceSnapshot = useTaskWorkspaceSnapshotValue(taskId);
-	const { messages, isSending, isCanceling, error, sendMessage, cancelTurn } = useClineChatSession({
-		taskId,
-		onSendMessage,
-		onCancelTurn,
-		onLoadMessages,
-		incomingMessages,
-		incomingMessage,
-	});
+	const { messages, isSending, isCanceling, error, isTranscriptUnavailable, sendMessage, cancelTurn } =
+		useClineChatSession({
+			taskId,
+			onSendMessage,
+			onCancelTurn,
+			onLoadMessages,
+			incomingMessages,
+			incomingMessage,
+		});
 	const [isResuming, setIsResuming] = useState(false);
 	const [resumeError, setResumeError] = useState<string | null>(null);
 	useEffect(() => {
@@ -177,6 +180,7 @@ export function useClineChatPanelController({
 		setDraft,
 		messages,
 		error: resumeError ?? error,
+		isTranscriptUnavailable,
 		isSending,
 		isCanceling,
 		isResuming,

@@ -1406,6 +1406,26 @@ describe("ClineAgentChatPanel", () => {
 		expect(container.querySelector(".overflow-y-auto")).toBeNull();
 	});
 
+	it("says the transcript is unavailable when the runtime no longer has one", async () => {
+		await act(async () => {
+			renderPanel(
+				root,
+				<ClineAgentChatPanel
+					taskId="task-1"
+					summary={null}
+					// `null` (not `[]`) is what the runtime answers once retention removed it.
+					onLoadMessages={async () => null}
+					taskColumnId="trash"
+					readOnly
+				/>,
+			);
+			await Promise.resolve();
+		});
+
+		expect(container.textContent).toContain("This task's transcript is no longer available.");
+		expect(container.textContent).not.toContain("No session transcript was recorded for this task.");
+	});
+
 	it("renders recorded messages for a read-only task", async () => {
 		const messages: ClineChatMessage[] = [
 			{ id: "user-1", role: "user", content: "Rename the config flag", createdAt: 1 },

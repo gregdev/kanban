@@ -27,7 +27,9 @@ import type {
 	RuntimeClineUpdateProviderResponse,
 	RuntimeConfigResponse,
 	RuntimeConfigSaveRequest,
+	RuntimeClearFinishedTranscriptsResponse,
 	RuntimeDebugResetAllStateResponse,
+	RuntimeFinishedTranscriptPreview,
 	RuntimeProjectShortcut,
 	RuntimeRunUpdateResponse,
 	RuntimeUpdateStatusResponse,
@@ -72,6 +74,8 @@ export interface RuntimeConfigSaveInput {
 	terminalScrollbackLines?: number;
 	/** Longest title (characters) task-title derivation may produce. */
 	taskTitleMaxChars?: number;
+	/** Days to keep a Done task's transcript; `0` keeps everything forever. */
+	transcriptRetentionDays?: number;
 	commitPromptTemplate?: string;
 	openPrPromptTemplate?: string;
 }
@@ -85,6 +89,20 @@ export async function saveRuntimeConfig(
 }
 
 /** In-memory delivery state for the workspace's configured webhook endpoints. */
+/** What "Clear finished task history" would delete right now. Read-only. */
+export async function fetchFinishedTranscriptPreview(
+	workspaceId: string | null,
+): Promise<RuntimeFinishedTranscriptPreview> {
+	return await getRuntimeTrpcClient(workspaceId).runtime.getFinishedTranscriptPreview.query();
+}
+
+/** Deletes finished (Done) task transcripts and their summary entries. */
+export async function clearFinishedTaskHistory(
+	workspaceId: string | null,
+): Promise<RuntimeClearFinishedTranscriptsResponse> {
+	return await getRuntimeTrpcClient(workspaceId).runtime.clearFinishedTaskHistory.mutate();
+}
+
 export async function fetchWebhookStatuses(workspaceId: string | null): Promise<RuntimeWebhookStatus[]> {
 	if (!workspaceId) {
 		return [];

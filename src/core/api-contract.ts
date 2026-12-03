@@ -1086,6 +1086,20 @@ export const DEFAULT_TERMINAL_SCROLLBACK_LINES = 10_000;
 export const MIN_TERMINAL_SCROLLBACK_LINES = 1_000;
 export const MAX_TERMINAL_SCROLLBACK_LINES = 200_000;
 
+/**
+ * How long a finished task's Cline transcript is kept on disk.
+ *
+ * The SDK writes one directory per session under `~/.cline/data/sessions`, and
+ * the per-workspace `sessions.json` keeps a summary entry for each of them, so
+ * neither ever reclaimed space without a retention rule. `0` (the default) means
+ * "keep forever", which is what every existing install already has, so nothing
+ * disappears on upgrade. The ceiling is deliberately generous (10 years): the
+ * setting exists to bound unbounded growth, not to police long archives.
+ */
+export const DEFAULT_TRANSCRIPT_RETENTION_DAYS = 0;
+export const MIN_TRANSCRIPT_RETENTION_DAYS = 0;
+export const MAX_TRANSCRIPT_RETENTION_DAYS = 3650;
+
 export const runtimeConfigResponseSchema = z.object({
 	selectedAgentId: runtimeAgentIdSchema,
 	selectedShortcutLabel: z.string().nullable(),
@@ -1140,6 +1154,16 @@ export const runtimeConfigResponseSchema = z.object({
 		.optional(),
 	/** Longest title (characters) the task-title derivation may produce. */
 	taskTitleMaxChars: z.number().int().min(MIN_TASK_TITLE_MAX_CHARS).max(MAX_TASK_TITLE_MAX_CHARS).optional(),
+	/**
+	 * Days to keep a finished task's transcript before the runtime prunes it.
+	 * `0` means keep forever, which is the default.
+	 */
+	transcriptRetentionDays: z
+		.number()
+		.int()
+		.min(MIN_TRANSCRIPT_RETENTION_DAYS)
+		.max(MAX_TRANSCRIPT_RETENTION_DAYS)
+		.optional(),
 	detectedCommands: z.array(z.string()),
 	agents: z.array(runtimeAgentDefinitionSchema),
 	shortcuts: z.array(runtimeProjectShortcutSchema),
@@ -1232,10 +1256,42 @@ export const runtimeConfigSaveRequestSchema = z.object({
 		.optional(),
 	/** Longest title (characters) the task-title derivation may produce. */
 	taskTitleMaxChars: z.number().int().min(MIN_TASK_TITLE_MAX_CHARS).max(MAX_TASK_TITLE_MAX_CHARS).optional(),
+	/** Days to keep a finished task's transcript; `0` (the default) keeps forever. */
+	transcriptRetentionDays: z
+		.number()
+		.int()
+		.min(MIN_TRANSCRIPT_RETENTION_DAYS)
+		.max(MAX_TRANSCRIPT_RETENTION_DAYS)
+		.optional(),
 	commitPromptTemplate: z.string().optional(),
 	openPrPromptTemplate: z.string().optional(),
 });
 export type RuntimeConfigSaveRequest = z.infer<typeof runtimeConfigSaveRequestSchema>;
+
+/**
+ * What "Clear finished task history" would delete right now.
+ *
+ * Previewed before the confirmation so the user sees the real counts: this
+ * action only ever touches Done-task transcripts and their `sessions.json`
+ * entries, never board cards or any other column's sessions.
+ */
+export const runtimeFinishedTranscriptPreviewSchema = z.object({
+	taskCount: z.number().int().nonnegative(),
+	sessionCount: z.number().int().nonnegative(),
+	totalBytes: z.number().int().nonnegative(),
+});
+export type RuntimeFinishedTranscriptPreview = z.infer<typeof runtimeFinishedTranscriptPreviewSchema>;
+
+export const runtimeClearFinishedTranscriptsResponseSchema = z.object({
+	ok: z.boolean(),
+	/** Deleted session directories. */
+	removedSessionCount: z.number().int().nonnegative(),
+	/** Done tasks whose `sessions.json` entry was dropped. */
+	removedTaskCount: z.number().int().nonnegative(),
+	reclaimedBytes: z.number().int().nonnegative(),
+	error: z.string().optional(),
+});
+export type RuntimeClearFinishedTranscriptsResponse = z.infer<typeof runtimeClearFinishedTranscriptsResponseSchema>;
 
 /**
  * In-memory delivery state for one configured endpoint. Not persisted: it only
@@ -1419,6 +1475,14 @@ export const runtimeTaskChatMessagesResponseSchema = z.object({
 	ok: z.boolean(),
 	messages: z.array(runtimeTaskChatMessageSchema),
 	error: z.string().optional(),
+	/**
+	 * True when the runtime holds neither a session summary nor a persisted
+	 * transcript for the task. After transcript retention removes a finished
+	 * task's history this is the normal answer, and the panel says the
+	 * transcript is no longer available instead of pretending nothing was
+	 * ever recorded.
+	 */
+	transcriptUnavailable: z.boolean().optional(),
 });
 export type RuntimeTaskChatMessagesResponse = z.infer<typeof runtimeTaskChatMessagesResponseSchema>;
 

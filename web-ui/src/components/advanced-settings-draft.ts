@@ -8,12 +8,15 @@ import {
 	DEFAULT_MAX_CONCURRENT_TASK_SESSIONS,
 	DEFAULT_QUEUED_TASK_START_MAX_AGE_HOURS,
 	DEFAULT_TERMINAL_SCROLLBACK_LINES,
+	DEFAULT_TRANSCRIPT_RETENTION_DAYS,
 	MAX_MAX_CONCURRENT_TASK_SESSIONS,
 	MAX_QUEUED_TASK_START_MAX_AGE_HOURS,
 	MAX_TERMINAL_SCROLLBACK_LINES,
+	MAX_TRANSCRIPT_RETENTION_DAYS,
 	MIN_MAX_CONCURRENT_TASK_SESSIONS,
 	MIN_QUEUED_TASK_START_MAX_AGE_HOURS,
 	MIN_TERMINAL_SCROLLBACK_LINES,
+	MIN_TRANSCRIPT_RETENTION_DAYS,
 } from "@runtime-contract";
 import { DEFAULT_TASK_TITLE_MAX_CHARS, normalizeTaskTitleMaxChars } from "@runtime-task-title";
 
@@ -40,6 +43,11 @@ export interface AdvancedSettingsDraft {
 	terminalScrollbackLines: string;
 	/** Longest title, in characters, that task-title derivation may produce. */
 	taskTitleMaxChars: string;
+	/**
+	 * Days to keep a Done task's transcript, as draft text. `0` means keep
+	 * forever and is the default.
+	 */
+	transcriptRetentionDays: string;
 	/** Empty string means "keep the SDK default" and persists as `null`. */
 	compactionReserveTokens: string;
 	/** Empty string means "keep the SDK default" and persists as `null`. */
@@ -56,6 +64,7 @@ export function createEmptyAdvancedSettingsDraft(): AdvancedSettingsDraft {
 		queuedTaskStartMaxAgeHours: String(DEFAULT_QUEUED_TASK_START_MAX_AGE_HOURS),
 		terminalScrollbackLines: String(DEFAULT_TERMINAL_SCROLLBACK_LINES),
 		taskTitleMaxChars: String(DEFAULT_TASK_TITLE_MAX_CHARS),
+		transcriptRetentionDays: String(DEFAULT_TRANSCRIPT_RETENTION_DAYS),
 		compactionReserveTokens: "",
 		compactionPreserveRecentTokens: "",
 	};
@@ -83,6 +92,7 @@ export function createAdvancedSettingsDraft(config: RuntimeConfigResponse | null
 		queuedTaskStartMaxAgeHours: String(config?.queuedTaskStartMaxAgeHours ?? DEFAULT_QUEUED_TASK_START_MAX_AGE_HOURS),
 		terminalScrollbackLines: String(config?.terminalScrollbackLines ?? DEFAULT_TERMINAL_SCROLLBACK_LINES),
 		taskTitleMaxChars: String(config?.taskTitleMaxChars ?? DEFAULT_TASK_TITLE_MAX_CHARS),
+		transcriptRetentionDays: String(config?.transcriptRetentionDays ?? DEFAULT_TRANSCRIPT_RETENTION_DAYS),
 		compactionReserveTokens: compactionTokensToDraft(config?.clineContextCompaction?.reserveTokens),
 		compactionPreserveRecentTokens: compactionTokensToDraft(config?.clineContextCompaction?.preserveRecentTokens),
 	};
@@ -161,6 +171,23 @@ export function parseTaskTitleMaxCharsDraft(draft: string): number {
 		return DEFAULT_TASK_TITLE_MAX_CHARS;
 	}
 	return normalizeTaskTitleMaxChars(parsed);
+}
+
+/**
+ * Parse the transcript-retention draft. Blank means the default (`0`, keep
+ * forever); out-of-range values clamp to the window the runtime accepts, so the
+ * dialog's dirty check agrees with what gets persisted.
+ */
+export function parseTranscriptRetentionDaysDraft(draft: string): number {
+	const trimmed = draft.trim();
+	if (!trimmed) {
+		return DEFAULT_TRANSCRIPT_RETENTION_DAYS;
+	}
+	const parsed = Number(trimmed);
+	if (!Number.isFinite(parsed)) {
+		return DEFAULT_TRANSCRIPT_RETENTION_DAYS;
+	}
+	return Math.min(MAX_TRANSCRIPT_RETENTION_DAYS, Math.max(MIN_TRANSCRIPT_RETENTION_DAYS, Math.round(parsed)));
 }
 
 export function parseCompactionTokenDraft(draft: string): number | null {

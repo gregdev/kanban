@@ -197,6 +197,7 @@ function createRuntimeConfigState(): RuntimeConfigState {
 		queuedTaskStartMaxAgeHours: 24,
 		terminalScrollbackLines: 10_000,
 		taskTitleMaxChars: 80,
+		transcriptRetentionDays: 0,
 		clineContextCompaction: {
 			enabled: true,
 			strategy: "agentic",
@@ -1619,6 +1620,32 @@ describe("createRuntimeApi startTaskSession", () => {
 		expect(response.ok).toBe(true);
 		expect(response.messages).toEqual([persistedMessage]);
 		expect(clineTaskSessionService.loadTaskSessionMessages).toHaveBeenCalledWith("task-1");
+	});
+
+	it("flags a transcript the runtime no longer has instead of failing the read", async () => {
+		const clineTaskSessionService = createClineTaskSessionServiceMock();
+		clineTaskSessionService.getSummary.mockReturnValue(null);
+		clineTaskSessionService.loadTaskSessionMessages.mockResolvedValue([]);
+
+		const api = createTestRuntimeApi({
+			getActiveWorkspaceId: vi.fn(() => "workspace-1"),
+			loadScopedRuntimeConfig: vi.fn(async () => createRuntimeConfigState()),
+			setActiveRuntimeConfig: vi.fn(),
+			getScopedTerminalManager: vi.fn(async () => ({}) as never),
+			getScopedClineTaskSessionService: vi.fn(async () => clineTaskSessionService as never),
+			resolveInteractiveShellCommand: vi.fn(),
+			runCommand: vi.fn(),
+		});
+
+		const response = await api.getTaskChatMessages(
+			{ workspaceId: "workspace-1", workspacePath: "/tmp/repo" },
+			{ taskId: "task-1" },
+		);
+
+		// Retention deleting a finished transcript lands here: no summary, no
+		// messages. The panel needs to tell that apart from a load failure.
+		expect(response.ok).toBe(false);
+		expect(response.transcriptUnavailable).toBe(true);
 	});
 
 	it("reloads a chat session through the Cline task session service", async () => {

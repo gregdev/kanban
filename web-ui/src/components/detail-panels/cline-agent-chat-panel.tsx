@@ -175,6 +175,7 @@ export const ClineAgentChatPanel = React.forwardRef<ClineAgentChatPanelHandle, C
 			setDraft,
 			messages,
 			error,
+			isTranscriptUnavailable,
 			isSending,
 			canSend,
 			canCancel,
@@ -446,7 +447,9 @@ export const ClineAgentChatPanel = React.forwardRef<ClineAgentChatPanelHandle, C
 			<div className="flex min-h-0 min-w-0 flex-1 flex-col">
 				{readOnly && messages.length === 0 && !isSending ? (
 					<p className="m-0 flex-1 px-1 py-6 text-center text-xs text-text-tertiary">
-						No session transcript was recorded for this task.
+						{isTranscriptUnavailable
+							? "This task's transcript is no longer available. Finished transcripts are deleted by the retention window in Settings, or by Clear finished task history."
+							: "No session transcript was recorded for this task."}
 					</p>
 				) : (
 					<div className="relative flex min-h-0 min-w-0 flex-1 flex-col">

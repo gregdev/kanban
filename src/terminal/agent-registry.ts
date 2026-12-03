@@ -127,6 +127,7 @@ export function buildRuntimeConfigResponse(
 		queuedTaskStartMaxAgeHours: runtimeConfig.queuedTaskStartMaxAgeHours,
 		terminalScrollbackLines: runtimeConfig.terminalScrollbackLines,
 		taskTitleMaxChars: runtimeConfig.taskTitleMaxChars,
+		transcriptRetentionDays: runtimeConfig.transcriptRetentionDays,
 		detectedCommands,
 		agents,
 		shortcuts: runtimeConfig.shortcuts,

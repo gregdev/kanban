@@ -7,12 +7,15 @@ import {
 	DEFAULT_MAX_CONCURRENT_TASK_SESSIONS,
 	DEFAULT_QUEUED_TASK_START_MAX_AGE_HOURS,
 	DEFAULT_TERMINAL_SCROLLBACK_LINES,
+	DEFAULT_TRANSCRIPT_RETENTION_DAYS,
 	MAX_MAX_CONCURRENT_TASK_SESSIONS,
 	MAX_QUEUED_TASK_START_MAX_AGE_HOURS,
 	MAX_TERMINAL_SCROLLBACK_LINES,
+	MAX_TRANSCRIPT_RETENTION_DAYS,
 	MIN_MAX_CONCURRENT_TASK_SESSIONS,
 	MIN_QUEUED_TASK_START_MAX_AGE_HOURS,
 	MIN_TERMINAL_SCROLLBACK_LINES,
+	MIN_TRANSCRIPT_RETENTION_DAYS,
 } from "@runtime-contract";
 import { DEFAULT_TASK_TITLE_MAX_CHARS, MAX_TASK_TITLE_MAX_CHARS, MIN_TASK_TITLE_MAX_CHARS } from "@runtime-task-title";
 import {
@@ -441,6 +444,37 @@ export function AdvancedSettingsSection({
 						first prompt only and is never written back to the card.
 					</p>
 				</div>
+			</div>
+
+			<div className="rounded-lg border border-border bg-surface-0 px-4 py-3 mb-4">
+				<h6 className="text-[12px] font-semibold uppercase tracking-wider text-text-secondary m-0 mb-1">
+					Task transcript retention
+				</h6>
+				<label
+					htmlFor="runtime-settings-transcript-retention-days"
+					className="block text-[13px] text-text-primary mb-1"
+				>
+					Keep finished task transcripts for (days)
+				</label>
+				<input
+					id="runtime-settings-transcript-retention-days"
+					type="number"
+					min={MIN_TRANSCRIPT_RETENTION_DAYS}
+					max={MAX_TRANSCRIPT_RETENTION_DAYS}
+					step={1}
+					value={draft.transcriptRetentionDays}
+					placeholder={String(DEFAULT_TRANSCRIPT_RETENTION_DAYS)}
+					onChange={(event) => onChange({ transcriptRetentionDays: event.target.value })}
+					disabled={disabled}
+					className={cn(FIELD_CLASS_NAME, "w-20")}
+				/>
+				<p className={cn(HELP_CLASS_NAME, "mt-1")}>
+					{`0 keeps every transcript forever, which is the default. When a task is in Done and has been idle longer than this, the runtime deletes exactly two things: that task's transcript directory under ~/.cline/data/sessions (the session record and its messages), and its entry in this project's sessions.json. It runs on startup and then once a day. Nothing is deleted for a task in Backlog, In Progress or Review, for a session that is still running, or for a directory no task claims.`}
+				</p>
+				<p className={cn(HELP_CLASS_NAME, "mt-2")}>
+					Transcripts already older than the window are deleted on the next pass. To reclaim space now rather than
+					on a schedule, use the action below.
+				</p>
 			</div>
 
 			{showCompactionTuning ? (

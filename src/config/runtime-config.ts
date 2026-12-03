@@ -10,14 +10,17 @@ import {
 	DEFAULT_MAX_CONCURRENT_TASK_SESSIONS,
 	DEFAULT_QUEUED_TASK_START_MAX_AGE_HOURS,
 	DEFAULT_TERMINAL_SCROLLBACK_LINES,
+	DEFAULT_TRANSCRIPT_RETENTION_DAYS,
 	MAX_AGENT_COMMAND_TIMEOUT_SEC,
 	MAX_MAX_CONCURRENT_TASK_SESSIONS,
 	MAX_QUEUED_TASK_START_MAX_AGE_HOURS,
 	MAX_TERMINAL_SCROLLBACK_LINES,
+	MAX_TRANSCRIPT_RETENTION_DAYS,
 	MIN_AGENT_COMMAND_TIMEOUT_SEC,
 	MIN_MAX_CONCURRENT_TASK_SESSIONS,
 	MIN_QUEUED_TASK_START_MAX_AGE_HOURS,
 	MIN_TERMINAL_SCROLLBACK_LINES,
+	MIN_TRANSCRIPT_RETENTION_DAYS,
 	type RuntimeAgentId,
 	type RuntimeProjectShortcut,
 } from "../core/api-contract";
@@ -107,6 +110,11 @@ interface RuntimeGlobalConfigFileShape {
 	/** Longest title (characters) task-title derivation may produce. */
 	taskTitleMaxChars?: number;
 	/**
+	 * Days to keep a Done task's Cline transcript. `0` (the default) keeps them
+	 * forever, which is what every install had before this knob existed.
+	 */
+	transcriptRetentionDays?: number;
+	/**
 	 * SDK-side context compaction for native Cline sessions. Only overrides are
 	 * persisted; absence means the defaults (enabled, `agentic`).
 	 */
@@ -167,6 +175,12 @@ export interface RuntimeConfigState {
 	terminalScrollbackLines: number;
 	/** Longest title (characters) task-title derivation may produce. */
 	taskTitleMaxChars: number;
+
+	/**
+	 * Days to keep a Done task's transcript before the runtime prunes it; `0`
+	 * keeps everything forever.
+	 */
+	transcriptRetentionDays: number;
 	/** SDK-side context compaction for native Cline task sessions. */
 	clineContextCompaction: RuntimeClineContextCompactionConfig;
 	/**
@@ -230,6 +244,8 @@ export interface RuntimeConfigUpdateInput {
 	terminalScrollbackLines?: number;
 	/** Longest title (characters) task-title derivation may produce. */
 	taskTitleMaxChars?: number;
+	/** Days to keep a Done task's transcript; `0` keeps everything forever. */
+	transcriptRetentionDays?: number;
 	/** Partial patch merged onto the current compaction settings. */
 	clineContextCompaction?: RuntimeClineContextCompactionConfigPatch;
 }
@@ -405,6 +421,18 @@ function normalizeTerminalScrollbackLines(value: unknown): number {
 	return Math.min(MAX_TERMINAL_SCROLLBACK_LINES, Math.max(MIN_TERMINAL_SCROLLBACK_LINES, rounded));
 }
 
+/**
+ * Clamps the transcript retention window. `0` is meaningful ("keep forever"),
+ * so only a value that is not a number at all falls back to the default.
+ */
+export function normalizeTranscriptRetentionDays(value: unknown): number {
+	if (typeof value !== "number" || !Number.isFinite(value)) {
+		return DEFAULT_TRANSCRIPT_RETENTION_DAYS;
+	}
+	const rounded = Math.round(value);
+	return Math.min(MAX_TRANSCRIPT_RETENTION_DAYS, Math.max(MIN_TRANSCRIPT_RETENTION_DAYS, rounded));
+}
+
 function normalizeShortcutLabel(value: unknown): string | null {
 	if (typeof value !== "string") {
 		return null;
@@ -528,6 +556,7 @@ function toRuntimeConfigState({
 		queuedTaskStartMaxAgeHours: normalizeQueuedTaskStartMaxAgeHours(globalConfig?.queuedTaskStartMaxAgeHours),
 		terminalScrollbackLines: normalizeTerminalScrollbackLines(globalConfig?.terminalScrollbackLines),
 		taskTitleMaxChars: normalizeTaskTitleMaxChars(globalConfig?.taskTitleMaxChars),
+		transcriptRetentionDays: normalizeTranscriptRetentionDays(globalConfig?.transcriptRetentionDays),
 		clineContextCompaction: normalizeRuntimeClineContextCompactionConfig(globalConfig?.clineContextCompaction),
 		// `null` keeps "this project has not stored task defaults yet" visible to
 		// the client, which is what drives the one-time localStorage migration.
@@ -565,6 +594,7 @@ async function writeRuntimeGlobalConfigFile(
 		queuedTaskStartMaxAgeHours?: number;
 		terminalScrollbackLines?: number;
 		taskTitleMaxChars?: number;
+		transcriptRetentionDays?: number;
 		clineContextCompaction?: RuntimeClineContextCompactionConfig;
 	},
 ): Promise<void> {
@@ -633,6 +663,13 @@ async function writeRuntimeGlobalConfigFile(
 		config.taskTitleMaxChars === undefined
 			? existingTaskTitleMaxChars
 			: normalizeTaskTitleMaxChars(config.taskTitleMaxChars);
+	const existingTranscriptRetentionDays = hasOwnKey(existing, "transcriptRetentionDays")
+		? normalizeTranscriptRetentionDays(existing?.transcriptRetentionDays)
+		: DEFAULT_TRANSCRIPT_RETENTION_DAYS;
+	const transcriptRetentionDays =
+		config.transcriptRetentionDays === undefined
+			? existingTranscriptRetentionDays
+			: normalizeTranscriptRetentionDays(config.transcriptRetentionDays);
 	const commitPromptTemplate =
 		config.commitPromptTemplate === undefined
 			? DEFAULT_COMMIT_PROMPT_TEMPLATE
@@ -712,6 +749,10 @@ async function writeRuntimeGlobalConfigFile(
 	}
 	if (taskTitleMaxChars !== DEFAULT_TASK_TITLE_MAX_CHARS) {
 		payload.taskTitleMaxChars = taskTitleMaxChars;
+	}
+	// Same rule: `0` (keep forever) is represented by the key's absence.
+	if (transcriptRetentionDays !== DEFAULT_TRANSCRIPT_RETENTION_DAYS) {
+		payload.transcriptRetentionDays = transcriptRetentionDays;
 	}
 	if (hasOwnKey(existing, "commitPromptTemplate") || commitPromptTemplate !== DEFAULT_COMMIT_PROMPT_TEMPLATE) {
 		payload.commitPromptTemplate = commitPromptTemplate;
@@ -867,6 +908,7 @@ function createRuntimeConfigStateFromValues(input: {
 	queuedTaskStartMaxAgeHours?: number;
 	terminalScrollbackLines?: number;
 	taskTitleMaxChars?: number;
+	transcriptRetentionDays?: number;
 	clineContextCompaction?: RuntimeClineContextCompactionConfig;
 	taskDefaults?: RuntimeTaskDefaults | null;
 	worktreeSetup?: RuntimeWorktreeSetup | null;
@@ -913,6 +955,7 @@ function createRuntimeConfigStateFromValues(input: {
 		queuedTaskStartMaxAgeHours: normalizeQueuedTaskStartMaxAgeHours(input.queuedTaskStartMaxAgeHours),
 		terminalScrollbackLines: normalizeTerminalScrollbackLines(input.terminalScrollbackLines),
 		taskTitleMaxChars,
+		transcriptRetentionDays: normalizeTranscriptRetentionDays(input.transcriptRetentionDays),
 		clineContextCompaction: normalizeRuntimeClineContextCompactionConfig(input.clineContextCompaction),
 		taskDefaults: input.taskDefaults ? normalizeRuntimeTaskDefaults(input.taskDefaults) : null,
 		worktreeSetup: normalizeRuntimeWorktreeSetup(input.worktreeSetup),
@@ -945,6 +988,7 @@ export function toGlobalRuntimeConfigState(current: RuntimeConfigState): Runtime
 		queuedTaskStartMaxAgeHours: current.queuedTaskStartMaxAgeHours,
 		terminalScrollbackLines: current.terminalScrollbackLines,
 		taskTitleMaxChars: current.taskTitleMaxChars,
+		transcriptRetentionDays: current.transcriptRetentionDays,
 		clineContextCompaction: current.clineContextCompaction,
 	});
 }
@@ -991,6 +1035,7 @@ export async function saveRuntimeConfig(
 		queuedTaskStartMaxAgeHours?: number;
 		terminalScrollbackLines?: number;
 		taskTitleMaxChars?: number;
+		transcriptRetentionDays?: number;
 		clineContextCompaction?: RuntimeClineContextCompactionConfig;
 		/** `undefined` leaves whatever the project config already stores. */
 		taskDefaults?: RuntimeTaskDefaults | null;
@@ -1019,6 +1064,7 @@ export async function saveRuntimeConfig(
 			queuedTaskStartMaxAgeHours: config.queuedTaskStartMaxAgeHours,
 			terminalScrollbackLines: config.terminalScrollbackLines,
 			taskTitleMaxChars: config.taskTitleMaxChars,
+			transcriptRetentionDays: config.transcriptRetentionDays,
 			clineContextCompaction: config.clineContextCompaction,
 		});
 		await writeRuntimeProjectConfigFile(projectConfigPath, {
@@ -1047,6 +1093,7 @@ export async function saveRuntimeConfig(
 			queuedTaskStartMaxAgeHours: config.queuedTaskStartMaxAgeHours,
 			terminalScrollbackLines: config.terminalScrollbackLines,
 			taskTitleMaxChars: config.taskTitleMaxChars,
+			transcriptRetentionDays: config.transcriptRetentionDays,
 			taskDefaults: config.taskDefaults ?? null,
 			worktreeSetup: config.worktreeSetup ?? null,
 			webhooks: config.webhooks,
@@ -1113,6 +1160,10 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 				updates.taskTitleMaxChars === undefined
 					? current.taskTitleMaxChars
 					: normalizeTaskTitleMaxChars(updates.taskTitleMaxChars),
+			transcriptRetentionDays:
+				updates.transcriptRetentionDays === undefined
+					? current.transcriptRetentionDays
+					: normalizeTranscriptRetentionDays(updates.transcriptRetentionDays),
 			clineContextCompaction:
 				updates.clineContextCompaction === undefined
 					? current.clineContextCompaction
@@ -1159,6 +1210,7 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			nextConfig.queuedTaskStartMaxAgeHours !== current.queuedTaskStartMaxAgeHours ||
 			nextConfig.terminalScrollbackLines !== current.terminalScrollbackLines ||
 			nextConfig.taskTitleMaxChars !== current.taskTitleMaxChars ||
+			nextConfig.transcriptRetentionDays !== current.transcriptRetentionDays ||
 			!areRuntimeClineContextCompactionConfigsEqual(
 				nextConfig.clineContextCompaction,
 				current.clineContextCompaction,
@@ -1189,6 +1241,7 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			queuedTaskStartMaxAgeHours: nextConfig.queuedTaskStartMaxAgeHours,
 			terminalScrollbackLines: nextConfig.terminalScrollbackLines,
 			taskTitleMaxChars: nextConfig.taskTitleMaxChars,
+			transcriptRetentionDays: nextConfig.transcriptRetentionDays,
 			clineContextCompaction: nextConfig.clineContextCompaction,
 		});
 		await writeRuntimeProjectConfigFile(projectConfigPath, {
@@ -1217,6 +1270,7 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			queuedTaskStartMaxAgeHours: nextConfig.queuedTaskStartMaxAgeHours,
 			terminalScrollbackLines: nextConfig.terminalScrollbackLines,
 			taskTitleMaxChars: nextConfig.taskTitleMaxChars,
+			transcriptRetentionDays: nextConfig.transcriptRetentionDays,
 			clineContextCompaction: nextConfig.clineContextCompaction,
 			taskDefaults: nextConfig.taskDefaults,
 			worktreeSetup: nextConfig.worktreeSetup,
@@ -1279,6 +1333,10 @@ export async function updateGlobalRuntimeConfig(
 					updates.taskTitleMaxChars === undefined
 						? current.taskTitleMaxChars
 						: normalizeTaskTitleMaxChars(updates.taskTitleMaxChars),
+				transcriptRetentionDays:
+					updates.transcriptRetentionDays === undefined
+						? current.transcriptRetentionDays
+						: normalizeTranscriptRetentionDays(updates.transcriptRetentionDays),
 				clineContextCompaction:
 					updates.clineContextCompaction === undefined
 						? current.clineContextCompaction
@@ -1305,6 +1363,7 @@ export async function updateGlobalRuntimeConfig(
 				nextConfig.queuedTaskStartMaxAgeHours !== current.queuedTaskStartMaxAgeHours ||
 				nextConfig.terminalScrollbackLines !== current.terminalScrollbackLines ||
 				nextConfig.taskTitleMaxChars !== current.taskTitleMaxChars ||
+				nextConfig.transcriptRetentionDays !== current.transcriptRetentionDays ||
 				!areRuntimeClineContextCompactionConfigsEqual(
 					nextConfig.clineContextCompaction,
 					current.clineContextCompaction,
@@ -1331,6 +1390,7 @@ export async function updateGlobalRuntimeConfig(
 				queuedTaskStartMaxAgeHours: nextConfig.queuedTaskStartMaxAgeHours,
 				terminalScrollbackLines: nextConfig.terminalScrollbackLines,
 				taskTitleMaxChars: nextConfig.taskTitleMaxChars,
+				transcriptRetentionDays: nextConfig.transcriptRetentionDays,
 				clineContextCompaction: nextConfig.clineContextCompaction,
 			});
 
@@ -1354,6 +1414,7 @@ export async function updateGlobalRuntimeConfig(
 				queuedTaskStartMaxAgeHours: nextConfig.queuedTaskStartMaxAgeHours,
 				terminalScrollbackLines: nextConfig.terminalScrollbackLines,
 				taskTitleMaxChars: nextConfig.taskTitleMaxChars,
+				transcriptRetentionDays: nextConfig.transcriptRetentionDays,
 				clineContextCompaction: nextConfig.clineContextCompaction,
 				// Global saves never carry project-scoped settings; keep whatever the
 				// caller's state already had (normally null / empty).

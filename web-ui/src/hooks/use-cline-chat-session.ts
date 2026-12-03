@@ -15,6 +15,11 @@ interface UseClineChatSessionInput {
 		options?: { mode?: RuntimeTaskSessionMode; images?: RuntimeTaskImage[] },
 	) => Promise<ClineChatActionResult>;
 	onCancelTurn?: (taskId: string) => Promise<{ ok: boolean; message?: string }>;
+	/**
+	 * Loads the stored transcript. `null` (as opposed to `[]`) means the runtime
+	 * has no transcript and no session record for the task, which is what a task
+	 * whose transcript retention already removed looks like.
+	 */
 	onLoadMessages?: (taskId: string) => Promise<ClineChatMessage[] | null>;
 	incomingMessages?: ClineChatMessage[] | null;
 	incomingMessage?: ClineChatMessage | null;
@@ -25,6 +30,8 @@ interface UseClineChatSessionResult {
 	isSending: boolean;
 	isCanceling: boolean;
 	error: string | null;
+	/** True when the runtime has no transcript for this task at all. */
+	isTranscriptUnavailable: boolean;
 	sendMessage: (
 		text: string,
 		options?: { mode?: RuntimeTaskSessionMode; images?: RuntimeTaskImage[] },
@@ -72,15 +79,18 @@ export function useClineChatSession({
 	const [isCanceling, setIsCanceling] = useState(false);
 	const [isLoading, setIsLoading] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const [isTranscriptUnavailable, setIsTranscriptUnavailable] = useState(false);
 
 	useEffect(() => {
 		setMessages([]);
 		setError(null);
+		setIsTranscriptUnavailable(false);
 	}, [taskId]);
 
 	useEffect(() => {
 		if (!onLoadMessages) {
 			setMessages([]);
+			setIsTranscriptUnavailable(false);
 			return;
 		}
 		setError(null);
@@ -91,6 +101,7 @@ export function useClineChatSession({
 				if (cancelled) {
 					return;
 				}
+				setIsTranscriptUnavailable(loadedMessages === null);
 				setMessages((currentMessages) => mergeMessages(loadedMessages ?? [], currentMessages));
 			})
 			.catch((loadError) => {
@@ -99,6 +110,7 @@ export function useClineChatSession({
 				}
 				const message = loadError instanceof Error ? loadError.message : String(loadError);
 				setError(message);
+				setIsTranscriptUnavailable(false);
 			})
 			.finally(() => {
 				if (!cancelled) {
@@ -197,6 +209,7 @@ export function useClineChatSession({
 		isSending: isSending || isLoading,
 		isCanceling,
 		error,
+		isTranscriptUnavailable,
 		sendMessage,
 		cancelTurn,
 	};
