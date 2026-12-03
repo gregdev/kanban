@@ -1434,6 +1434,10 @@ export function RuntimeSettingsDialog({
 							Project
 						</h2>
 					</div>
+					<p className="text-text-secondary text-[13px] m-0 mb-1">
+						Local settings for this machine. Kanban writes this file itself, so it is gitignored and never
+						committed:
+					</p>
 					<p
 						className="text-text-secondary font-mono text-xs m-0 mb-3 break-all"
 						style={{ cursor: config?.projectConfigPath ? "pointer" : undefined }}
@@ -1448,17 +1452,42 @@ export function RuntimeSettingsDialog({
 							: "<project>/.cline/kanban/config.json"}
 						{config?.projectConfigPath ? <ExternalLink size={12} className="inline ml-1.5 align-middle" /> : null}
 					</p>
+					<p className="text-text-secondary text-[13px] m-0 mb-1">
+						Shared policy for everyone who clones this repository. Hand-edited and committed; Kanban only reads
+						it:
+					</p>
+					<p
+						className="text-text-secondary font-mono text-xs m-0 mb-4 break-all"
+						style={{ cursor: config?.projectPolicyConfigPath ? "pointer" : undefined }}
+						onClick={() => {
+							if (config?.projectPolicyConfigPath) {
+								handleOpenFilePath(config.projectPolicyConfigPath);
+							}
+						}}
+					>
+						{config?.projectPolicyConfigPath
+							? formatPathForDisplay(config.projectPolicyConfigPath)
+							: "<project>/kanban.project.json"}
+						{config?.projectPolicyConfigPath ? (
+							<ExternalLink size={12} className="inline ml-1.5 align-middle" />
+						) : null}
+						<span className="font-sans text-text-tertiary"> (optional - missing means built-in defaults)</span>
+					</p>
 					<TaskDefaultsSettingsSection
 						draft={taskDefaults}
 						onChange={handleTaskDefaultsChange}
 						disabled={controlsDisabled}
 						hasProjectScope={hasProjectScope}
+						source={config?.taskDefaultsSource}
+						policyConfigPath={config?.projectPolicyConfigPath}
 					/>
 					<WorktreeSetupSettingsSection
 						draft={worktreeSetup}
 						onChange={handleWorktreeSetupChange}
 						disabled={controlsDisabled}
 						hasProjectScope={hasProjectScope}
+						source={config?.worktreeSetupSource}
+						policyConfigPath={config?.projectPolicyConfigPath}
 					/>
 					<WebhookSettingsSection
 						draft={webhooks}
@@ -1467,6 +1496,7 @@ export function RuntimeSettingsDialog({
 						hasProjectScope={hasProjectScope}
 						workspaceId={workspaceId}
 						open={open}
+						globalConfigPath={config?.globalConfigPath}
 					/>
 					<div className="rounded-lg border border-border bg-surface-0 px-4 py-3 mb-4">
 						<div className="flex items-center justify-between mb-2">
@@ -1499,6 +1529,10 @@ export function RuntimeSettingsDialog({
 								Add
 							</Button>
 						</div>
+						<p className="text-text-secondary text-[13px] m-0 mb-2" data-testid="shortcuts-storage-hint">
+							Shortcuts are per-machine conveniences, saved only to this project's local config - never to the
+							shared policy file.
+						</p>
 
 						{shortcuts.map((shortcut, shortcutIndex) => (
 							<div

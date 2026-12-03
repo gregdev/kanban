@@ -956,12 +956,13 @@ describe("runtime-config auto agent selection", { concurrent: false }, () => {
 		}
 	});
 
-	it("round-trips project webhook endpoints and keeps them project-scoped", async () => {
+	it("stores webhook endpoints in the global config and never in a project file", async () => {
 		const { path: tempHome, cleanup: cleanupHome } = createTempDir("kanban-home-runtime-config-webhooks-");
 		const { path: tempProject, cleanup: cleanupProject } = createTempDir("kanban-project-runtime-config-webhooks-");
 		const projectConfigPath = join(tempProject, ".cline", "kanban", "config.json");
-		const readProjectPayload = () =>
-			JSON.parse(readFileSync(projectConfigPath, "utf8")) as {
+		const globalConfigPath = join(tempHome, ".cline", "kanban", "config.json");
+		const readGlobalPayload = () =>
+			JSON.parse(readFileSync(globalConfigPath, "utf8")) as {
 				webhooks?: Array<{ id: string; url: string; events: string[]; secret: string | null }>;
 			};
 
@@ -989,25 +990,35 @@ describe("runtime-config auto agent selection", { concurrent: false }, () => {
 						secret: "s3cret",
 					},
 				]);
-				expect(readProjectPayload().webhooks).toEqual(updated.webhooks);
+				// The endpoints (and the plaintext secret) live in the global
+				// config; a repo file must never carry them.
+				expect(readGlobalPayload().webhooks).toEqual(updated.webhooks);
+				expect(existsSync(projectConfigPath)).toBe(false);
 
 				// A save that does not mention webhooks keeps them on disk.
 				const otherUpdate = await updateRuntimeConfig(tempProject, { agentAutonomousModeEnabled: false });
 				expect(otherUpdate.webhooks).toEqual(updated.webhooks);
 				expect((await loadRuntimeConfig(tempProject)).webhooks).toEqual(updated.webhooks);
 
-				// The global scope never sees them, and cannot save them.
-				expect(toGlobalRuntimeConfigState(otherUpdate).webhooks).toEqual([]);
-				await expect(
-					updateRuntimeConfig(tempHome, {
-						webhooks: updated.webhooks,
-					}),
-				).rejects.toThrow(/without a selected project/);
+				// They are instance-wide: the global scope reports the same list
+				// and can replace them without a selected project.
+				expect(toGlobalRuntimeConfigState(otherUpdate).webhooks).toEqual(updated.webhooks);
+				const globalUpdate = await updateRuntimeConfig(tempHome, {
+					webhooks: [
+						...updated.webhooks,
+						{ id: "ci", url: "https://ci.example.test/hook", events: [], secret: null },
+					],
+				});
+				expect(globalUpdate.webhooks.map((endpoint) => endpoint.id)).toEqual(["slack", "ci"]);
+				expect((await loadRuntimeConfig(tempProject)).webhooks.map((endpoint) => endpoint.id)).toEqual([
+					"slack",
+					"ci",
+				]);
 
-				// Clearing the list removes the file when nothing else is stored.
+				// Clearing the list drops the key from the global file.
 				const cleared = await updateRuntimeConfig(tempProject, { webhooks: [] });
 				expect(cleared.webhooks).toEqual([]);
-				expect(existsSync(projectConfigPath)).toBe(false);
+				expect(readGlobalPayload().webhooks).toBeUndefined();
 			});
 		} finally {
 			cleanupProject();

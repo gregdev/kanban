@@ -218,8 +218,11 @@ function createRuntimeConfigState(): RuntimeConfigState {
 		},
 		globalConfigPath: "/tmp/global-config.json",
 		projectConfigPath: "/tmp/project-config.json",
+		projectPolicyConfigPath: "/tmp/kanban.project.json",
 		taskDefaults: null,
+		taskDefaultsSource: null,
 		worktreeSetup: null,
+		worktreeSetupSource: null,
 		webhooks: [],
 	};
 }

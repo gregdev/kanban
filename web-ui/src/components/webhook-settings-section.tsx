@@ -1,9 +1,11 @@
-// Project-scoped outbound webhooks.
+// Instance-wide outbound webhooks.
 //
-// Endpoints are part of the project config file, so this section only edits the
-// draft list; the settings dialog saves it with everything else. Secrets are
-// rendered masked (they are stored in plaintext in that file) and the per-row
-// test button delivers one `ping` without saving.
+// Endpoints are per-instance integrations, not project policy: they live in the
+// global config (`~/.cline/kanban/config.json`) next to `agentEnv`, never in a
+// repository file. This section only edits the draft list; the settings dialog
+// saves it with everything else. Secrets are rendered masked (they are stored in
+// plaintext in that file) and the per-row test button delivers one `ping`
+// without saving.
 import { runtimeWebhookSubscribableEventNames, type RuntimeWebhookSubscribableEventName } from "@runtime-webhooks";
 import { Eye, EyeOff, Plus, Send, Trash2 } from "lucide-react";
 import { useState, type ReactElement } from "react";
@@ -18,6 +20,7 @@ import {
 } from "@/components/webhook-settings-draft";
 import { useWebhookSettings } from "@/hooks/use-webhook-settings";
 import type { RuntimeWebhookStatus } from "@/runtime/types";
+import { formatPathForDisplay } from "@/utils/path-display";
 
 const FIELD_CLASS_NAME =
 	"h-7 w-full rounded-md border border-border bg-surface-2 px-2 text-xs text-text-primary placeholder:text-text-tertiary focus:border-border-focus focus:outline-none disabled:cursor-default disabled:opacity-40";
@@ -65,14 +68,21 @@ export function WebhookSettingsSection({
 	hasProjectScope,
 	workspaceId,
 	open,
+	globalConfigPath,
 }: {
 	draft: WebhookEndpointDraft[];
 	onChange: (next: WebhookEndpointDraft[]) => void;
 	disabled: boolean;
-	/** Webhooks belong to a project; without one there is nowhere to save them. */
+	/**
+	 * Saving goes through the workspace-scoped `runtime.saveConfig` mutation, so
+	 * the section still needs an open project even though the endpoints are
+	 * instance-wide.
+	 */
 	hasProjectScope: boolean;
 	workspaceId: string | null;
 	open: boolean;
+	/** Global config path, shown so the storage location is not a mystery. */
+	globalConfigPath?: string | null;
 }): ReactElement {
 	const controlsDisabled = disabled || !hasProjectScope;
 	const [revealedSecretIds, setRevealedSecretIds] = useState<string[]>([]);
@@ -101,12 +111,27 @@ export function WebhookSettingsSection({
 					Add
 				</Button>
 			</div>
-			<p className={cn(HELP_CLASS_NAME, "mb-3")}>
-				POST a JSON body for task and session events to an http(s) URL. Secrets are stored in plaintext in the
-				project config file and are used for the X-Kanban-Signature header.
+			<p className={cn(HELP_CLASS_NAME, "mb-2")}>
+				POST a JSON body for task and session events to an http(s) URL. Endpoints are instance-wide: they apply to
+				every project on this Kanban instance and are stored in the global config
+				{globalConfigPath ? (
+					<>
+						{" at "}
+						<span className="font-mono">{formatPathForDisplay(globalConfigPath)}</span>
+					</>
+				) : (
+					" (~/.cline/kanban/config.json)"
+				)}
+				, not in the repository.
+			</p>
+			<p className={cn(HELP_CLASS_NAME, "mb-3")} data-testid="webhook-storage-warning">
+				Signing secrets are stored locally in plaintext in that file (used for the X-Kanban-Signature header). They
+				are never sent back through the API, so treat the file as a credential.
 			</p>
 			{hasProjectScope ? null : (
-				<p className="text-status-orange text-[13px] m-0 mb-3">Select a project to configure its webhooks.</p>
+				<p className="text-status-orange text-[13px] m-0 mb-3">
+					Open a project to edit the instance-wide webhook list.
+				</p>
 			)}
 
 			{draft.length === 0 ? <p className={cn(HELP_CLASS_NAME, "mb-1")}>No endpoints configured.</p> : null}

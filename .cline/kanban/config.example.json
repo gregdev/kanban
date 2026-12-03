@@ -1,0 +1,27 @@
+{
+  "shortcuts": [
+    {
+      "label": "Run",
+      "command": "pnpm run dev",
+      "icon": "play"
+    },
+    {
+      "label": "Test",
+      "command": "pnpm run test:fast",
+      "icon": "terminal"
+    }
+  ],
+  "taskDefaults": {
+    "autoReviewEnabled": true,
+    "autoReviewMode": "commit",
+    "startInPlanMode": false,
+    "primaryStartAction": "start",
+    "defaultBaseRef": null
+  },
+  "worktreeSetup": {
+    "command": "pnpm install --frozen-lockfile --offline",
+    "timeoutMs": 600000,
+    "continueOnError": false,
+    "skipMirrorPaths": []
+  }
+}

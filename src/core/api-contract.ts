@@ -1187,7 +1187,16 @@ export const runtimeConfigResponseSchema = z.object({
 	debugModeEnabled: z.boolean().optional(),
 	effectiveCommand: z.string().nullable(),
 	globalConfigPath: z.string(),
+	/**
+	 * Local, runtime-written project config (`<project>/.cline/kanban/config.json`).
+	 * Gitignored: the app rewrites it on every settings change.
+	 */
 	projectConfigPath: z.string().nullable(),
+	/**
+	 * Tracked, hand-authored project policy (`<project>/kanban.project.json`).
+	 * The app never writes it. Absent on older runtimes.
+	 */
+	projectPolicyConfigPath: z.string().nullable().optional(),
 	readyForReviewNotificationsEnabled: z.boolean(),
 	/** Opt-in: resume tasks that were running when the previous runtime died. */
 	autoResumeInterruptedTasks: z.boolean().optional(),
@@ -1249,12 +1258,19 @@ export const runtimeConfigResponseSchema = z.object({
 	 */
 	taskDefaults: runtimeTaskDefaultsSchema.nullable().optional(),
 	/**
+	 * Which file supplied `taskDefaults`: the local runtime config or the
+	 * tracked policy file. `null` means neither configured it.
+	 */
+	taskDefaultsSource: z.enum(["local", "policy"]).nullable().optional(),
+	/**
 	 * Per-project worktree setup command. `null`/absent means no configured
 	 * command, in which case the built-in pnpm default may still apply.
 	 */
 	worktreeSetup: runtimeWorktreeSetupSchema.nullable().optional(),
+	/** Which file supplied `worktreeSetup`; see `taskDefaultsSource`. */
+	worktreeSetupSource: z.enum(["local", "policy"]).nullable().optional(),
 	/**
-	 * Project-scoped outbound webhook endpoints from the project config file.
+	 * Instance-wide outbound webhook endpoints from the global config file.
 	 * Secrets are included so the settings UI can edit them; it masks the value
 	 * and never logs it.
 	 */
@@ -1295,9 +1311,9 @@ export const runtimeConfigSaveRequestSchema = z.object({
 	 */
 	worktreeSetup: runtimeWorktreeSetupSchema.nullable().optional(),
 	/**
-	 * Full replacement of the project's webhook endpoints. Omit the key to keep
-	 * whatever the project config already stores. Endpoints are configured here
-	 * because there is deliberately no separate registration API.
+	 * Full replacement of the instance-wide webhook endpoints (stored in the
+	 * global config). Omit the key to keep whatever is stored. Endpoints are
+	 * configured here because there is deliberately no separate registration API.
 	 */
 	webhooks: z.array(runtimeWebhookEndpointSchema).optional(),
 	readyForReviewNotificationsEnabled: z.boolean().optional(),

@@ -821,4 +821,46 @@ describe("RuntimeSettingsDialog", () => {
 		expect(runtimeConfigSaveMock).not.toHaveBeenCalled();
 		expect(document.body.textContent).toContain('Environment variable "HTTPS_PROXY" is defined more than once');
 	});
+
+	it("names the file each setting lives in", async () => {
+		await act(async () => {
+			root.render(
+				<RuntimeSettingsDialog
+					open={true}
+					workspaceId={"workspace-1"}
+					initialConfig={
+						{
+							...savedProjectScopeConfig,
+							projectPolicyConfigPath: "/tmp/project/kanban.project.json",
+							taskDefaultsSource: "policy",
+							worktreeSetupSource: "local",
+							globalConfigPath: "/home/dev/.cline/kanban/config.json",
+						} as RuntimeConfigResponse
+					}
+					onOpenChange={() => {}}
+				/>,
+			);
+		});
+
+		// Local runtime state vs tracked policy are named separately.
+		expect(document.body.textContent).toContain("/tmp/project/.cline/kanban/config.json");
+		expect(document.body.textContent).toContain("/tmp/project/kanban.project.json");
+
+		// A policy-provided value says so, instead of pretending it is local state.
+		const taskDefaultsHint = document.body.querySelector('[data-testid="task-defaults-source-hint"]');
+		expect(taskDefaultsHint?.textContent).toContain("shared policy");
+		const worktreeSetupHint = document.body.querySelector('[data-testid="worktree-setup-source-hint"]');
+		expect(worktreeSetupHint?.textContent).toContain("local override");
+
+		// Webhooks are instance-wide and their secrets are stored in plaintext.
+		const webhookWarning = document.body.querySelector('[data-testid="webhook-storage-warning"]');
+		expect(webhookWarning?.textContent).toContain("plaintext");
+		// `formatPathForDisplay` shortens the home directory, so the global path
+		// renders as `~/...` no matter where the test runs.
+		expect(document.body.textContent).toContain("~/.cline/kanban/config.json");
+
+		// Shortcuts are local conveniences, never policy.
+		const shortcutsHint = document.body.querySelector('[data-testid="shortcuts-storage-hint"]');
+		expect(shortcutsHint?.textContent).toContain("local config");
+	});
 });

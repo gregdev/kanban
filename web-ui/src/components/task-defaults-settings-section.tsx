@@ -2,8 +2,10 @@
 //
 // These live in the project config (`taskDefaults`) instead of per-browser
 // localStorage, so every browser and machine that opens this project creates
-// tasks the same way. The section renders the controls and owns the pure
-// draft <-> config conversions; the dialog only seeds, compares and saves.
+// tasks the same way. The tracked policy file (`kanban.project.json`) can set
+// the shared default; this machine's local file overlays it. The section
+// renders the controls and owns the pure draft <-> config conversions; the
+// dialog only seeds, compares and saves.
 import { DEFAULT_RUNTIME_TASK_DEFAULTS, type RuntimeTaskDefaults } from "@runtime-task-defaults";
 import type { ReactElement } from "react";
 
@@ -11,6 +13,25 @@ import { cn } from "@/components/ui/cn";
 import { NativeSelect } from "@/components/ui/native-select";
 import { SettingsSwitch } from "@/components/ui/settings-switch";
 import type { RuntimeConfigResponse } from "@/runtime/types";
+import { formatPathForDisplay } from "@/utils/path-display";
+
+/**
+ * Which file the effective values come from. Saying this out loud is what keeps
+ * "saved locally" and "committed as shared policy" from being confused.
+ */
+function describeTaskDefaultsSource(
+	source: RuntimeConfigResponse["taskDefaultsSource"],
+	policyConfigPath: string | null | undefined,
+): string {
+	const policyLabel = policyConfigPath ? formatPathForDisplay(policyConfigPath) : "kanban.project.json";
+	if (source === "policy") {
+		return `Currently from the shared policy in ${policyLabel}. Changing them here saves a local override for this machine, not a policy edit.`;
+	}
+	if (source === "local") {
+		return `Currently a local override for this machine. Delete it here to fall back to the shared policy in ${policyLabel}.`;
+	}
+	return `Saved to this machine's local config. To share them with everyone, hand-edit ${policyLabel} and commit it.`;
+}
 
 const FIELD_CLASS_NAME =
 	"h-7 w-full rounded-md border border-border bg-surface-2 px-2 text-xs text-text-primary placeholder:text-text-tertiary focus:border-border-focus focus:outline-none disabled:cursor-default disabled:opacity-40";
@@ -75,12 +96,18 @@ export function TaskDefaultsSettingsSection({
 	onChange,
 	disabled,
 	hasProjectScope,
+	source,
+	policyConfigPath,
 }: {
 	draft: TaskDefaultsSettingsDraft;
 	onChange: (patch: Partial<TaskDefaultsSettingsDraft>) => void;
 	disabled: boolean;
 	/** Task defaults belong to a project; without one there is nowhere to save them. */
 	hasProjectScope: boolean;
+	/** Which file supplied the values currently shown. */
+	source?: RuntimeConfigResponse["taskDefaultsSource"];
+	/** Path of the tracked `kanban.project.json`, when the project has one. */
+	policyConfigPath?: string | null;
 }): ReactElement {
 	const controlsDisabled = disabled || !hasProjectScope;
 	const baseRefInputId = "runtime-settings-task-default-base-ref";
@@ -90,9 +117,12 @@ export function TaskDefaultsSettingsSection({
 			<h6 className="text-[12px] font-semibold uppercase tracking-wider text-text-secondary m-0 mb-1">
 				New task defaults
 			</h6>
-			<p className={cn(HELP_CLASS_NAME, "mb-3")}>
+			<p className={cn(HELP_CLASS_NAME, "mb-2")}>
 				Applied to every task created from this project in the Kanban UI, on any browser or machine. Individual
 				tasks can still override these in the new-task card.
+			</p>
+			<p className={cn(HELP_CLASS_NAME, "mb-3")} data-testid="task-defaults-source-hint">
+				{describeTaskDefaultsSource(source, policyConfigPath)}
 			</p>
 			{hasProjectScope ? null : (
 				<p className="text-status-orange text-[13px] m-0 mb-3">

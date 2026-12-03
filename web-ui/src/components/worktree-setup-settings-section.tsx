@@ -23,6 +23,7 @@ import type { ReactElement } from "react";
 import { SettingsSwitch } from "@/components/ui/settings-switch";
 import { cn } from "@/components/ui/cn";
 import type { RuntimeConfigResponse } from "@/runtime/types";
+import { formatPathForDisplay } from "@/utils/path-display";
 
 const FIELD_CLASS_NAME =
 	"w-full rounded-md border border-border bg-surface-2 px-2 py-1.5 text-xs text-text-primary font-mono placeholder:text-text-tertiary focus:border-border-focus focus:outline-none disabled:cursor-default disabled:opacity-40";
@@ -94,17 +95,41 @@ export function areWorktreeSetupDraftsEqual(
 	);
 }
 
+/**
+ * Which file the effective command comes from. The tracked policy file can set
+ * a shared default; a change made here is a local override for this machine.
+ */
+function describeWorktreeSetupSource(
+	source: RuntimeConfigResponse["worktreeSetupSource"],
+	policyConfigPath: string | null | undefined,
+): string {
+	const policyLabel = policyConfigPath ? formatPathForDisplay(policyConfigPath) : "kanban.project.json";
+	if (source === "policy") {
+		return `Currently from the shared policy in ${policyLabel}. Changing it here saves a local override for this machine, not a policy edit.`;
+	}
+	if (source === "local") {
+		return `Currently a local override for this machine. Empty the command (or set it back) to fall back to the shared policy in ${policyLabel}.`;
+	}
+	return `Saved to this machine's local config. To share it with everyone, hand-edit ${policyLabel} and commit it.`;
+}
+
 export function WorktreeSetupSettingsSection({
 	draft,
 	onChange,
 	disabled,
 	hasProjectScope,
+	source,
+	policyConfigPath,
 }: {
 	draft: WorktreeSetupSettingsDraft;
 	onChange: (patch: Partial<WorktreeSetupSettingsDraft>) => void;
 	disabled: boolean;
 	/** The command lives in the project config, so it needs a project. */
 	hasProjectScope: boolean;
+	/** Which file supplied the command currently shown. */
+	source?: RuntimeConfigResponse["worktreeSetupSource"];
+	/** Path of the tracked `kanban.project.json`, when the project has one. */
+	policyConfigPath?: string | null;
 }): ReactElement {
 	const controlsDisabled = disabled || !hasProjectScope;
 	const commandInputId = "runtime-settings-worktree-setup-command";
@@ -118,10 +143,13 @@ export function WorktreeSetupSettingsSection({
 			<h6 className="text-[12px] font-semibold uppercase tracking-wider text-text-secondary m-0 mb-1">
 				Worktree setup command
 			</h6>
-			<p className="text-text-secondary text-[13px] m-0 mb-3">
+			<p className="text-text-secondary text-[13px] m-0 mb-2">
 				Runs once after Kanban creates a task worktree, in that worktree, before the agent starts. Use it for{" "}
 				<span className="font-mono">cargo fetch</span>, <span className="font-mono">poetry install</span>,{" "}
 				<span className="font-mono">bundle install</span>, codegen, or copying secret files.
+			</p>
+			<p className="text-text-secondary text-[13px] m-0 mb-3" data-testid="worktree-setup-source-hint">
+				{describeWorktreeSetupSource(source, policyConfigPath)}
 			</p>
 			{hasProjectScope ? null : (
 				<p className="text-status-orange text-[13px] m-0 mb-3">
