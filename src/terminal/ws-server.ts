@@ -9,6 +9,13 @@ import { parseTerminalWsClientMessage } from "../core/api-validation";
 import { getKanbanRuntimeOrigin } from "../core/runtime-endpoint";
 import { handleSocketUpgrade } from "../server/middleware";
 import type { TerminalSessionService } from "./terminal-session-service";
+import type { TerminalRestoreSnapshot } from "./terminal-state-mirror";
+import type { ViewerOutputFlowControl, ViewerOutputFlowControlOptions } from "./viewer-output-flow-control";
+import { createViewerOutputFlowControl } from "./viewer-output-flow-control";
+import type { ViewerRestoreTracker } from "./viewer-restore-tracker";
+import { createViewerRestoreTracker } from "./viewer-restore-tracker";
+import type { TerminalHeartbeatSocket } from "./ws-heartbeat";
+import { startTerminalSocketHeartbeat } from "./ws-heartbeat";
 
 interface TerminalWebSocketConnectionContext {
 	taskId: string;
@@ -34,33 +41,43 @@ export interface CreateTerminalWebSocketBridgeRequest {
 	 * @returns true if the request is authenticated, false otherwise.
 	 */
 	validateUpgradeSession?: (cookieHeader: string | undefined) => boolean;
+	/** How often viewer sockets are pinged. */
+	heartbeatIntervalMs?: number;
+	/** Consecutive unanswered pings tolerated before a viewer socket is dropped. */
+	heartbeatMissedPongLimit?: number;
+	/** How long a backpressured viewer may go without acknowledging any output. */
+	ackStallTimeoutMs?: number;
+	/** Wall-clock budget a single viewer may hold the shared PTY paused. */
+	pauseBudgetMs?: number;
+	/** Byte budget a single viewer may hold the shared PTY paused for. */
+	pauseBudgetBytes?: number;
+	/** Cap on output buffered for a viewer that has not finished restoring. */
+	pendingOutputBudgetBytes?: number;
+	/** Consecutive forced re-restores before a viewer is evicted instead. */
+	maxConsecutiveForcedRestores?: number;
+	/** Sink for the one line logged per evicted viewer. */
+	onViewerEvicted?: (event: TerminalViewerEvictionEvent) => void;
+}
+
+export type TerminalViewerEvictionReason = "ack_stall" | "heartbeat_timeout" | "restore_loop";
+
+export interface TerminalViewerEvictionEvent {
+	reason: TerminalViewerEvictionReason;
+	workspaceId: string;
+	taskId: string;
+	clientId: string;
+	discardedBytes: number;
 }
 
 export interface TerminalWebSocketBridge {
 	close: () => Promise<void>;
 }
 
-interface IoOutputState {
-	enqueueOutput: (chunk: Buffer) => void;
-	acknowledgeOutput: (bytes: number) => void;
-	dispose: () => void;
-}
-
-// One PTY session can have many browser viewers at the same time.
-// Keep shared stream ownership at the task level, then isolate restore,
-// buffering, and socket replacement per clientId so one tab cannot evict another.
-interface TerminalViewerState {
-	clientId: string;
-	pendingOutputChunks: Buffer[];
-	restoreComplete: boolean;
-	ioState: IoOutputState | null;
-	ioSocket: WebSocket | null;
-	controlSocket: WebSocket | null;
-	detachControlListener: (() => void) | null;
-	flushPendingOutput: () => void;
-}
-
 interface TerminalStreamState {
+	connectionKey: string;
+	workspaceId: string;
+	taskId: string;
+	terminalManager: TerminalSessionService;
 	viewers: Map<string, TerminalViewerState>;
 	// There is one real terminal process, but many browser tabs can watch it.
 	// If one tab falls behind, we pause the shared PTY so it does not get flooded.
@@ -68,19 +85,35 @@ interface TerminalStreamState {
 	// VS Code does the same basic thing for one terminal view by tracking unacknowledged
 	// output and pausing once it crosses a high watermark, then resuming below a low watermark.
 	// Our extra wrinkle is that one PTY can have many viewers, so we track every backpressured
-	// viewer here and only resume once the last slow viewer catches up or disconnects.
+	// viewer here and only resume once the last slow viewer catches up, is re-restored, or is
+	// evicted (a viewer that can never catch up must not hold the agent process forever).
 	backpressuredViewerIds: Set<string>;
 	detachOutputListener: (() => void) | null;
 }
 
-const OUTPUT_BATCH_INTERVAL_MS = 4;
-const LOW_LATENCY_CHUNK_BYTES = 256;
-const LOW_LATENCY_IDLE_WINDOW_MS = 5;
-const OUTPUT_BUFFER_HIGH_WATER_MARK_BYTES = 16 * 1024;
-const OUTPUT_BUFFER_LOW_WATER_MARK_BYTES = Math.floor(OUTPUT_BUFFER_HIGH_WATER_MARK_BYTES / 4);
-const OUTPUT_ACK_HIGH_WATER_MARK_BYTES = 100_000;
-const OUTPUT_ACK_LOW_WATER_MARK_BYTES = 5_000;
-const OUTPUT_RESUME_CHECK_INTERVAL_MS = 16;
+// One PTY session can have many browser viewers at the same time.
+// Keep shared stream ownership at the task level, then isolate restore,
+// buffering, and socket replacement per clientId so one tab cannot evict another.
+interface TerminalViewerState {
+	clientId: string;
+	streamState: TerminalStreamState;
+	pendingOutputChunks: Buffer[];
+	pendingOutputBytes: number;
+	restoreTracker: ViewerRestoreTracker;
+	ioFlow: ViewerOutputFlowControl | null;
+	ioSocket: WebSocket | null;
+	controlSocket: WebSocket | null;
+	detachControlListener: (() => void) | null;
+	evicted: boolean;
+}
+
+/** `connect` is the restore every new control socket asks for; the rest are repairs. */
+type TerminalViewerRestoreReason = "connect" | "pause_bytes" | "pause_time" | "pending_overflow";
+
+const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
+const DEFAULT_HEARTBEAT_MISSED_PONG_LIMIT = 2;
+const DEFAULT_PENDING_OUTPUT_BUDGET_BYTES = 512 * 1024;
+const DEFAULT_MAX_CONSECUTIVE_FORCED_RESTORES = 3;
 
 function getWebSocketTransportSocket(ws: WebSocket): Socket | null {
 	const transportSocket = (ws as WebSocket & { _socket?: Socket })._socket;
@@ -125,15 +158,51 @@ function getTerminalClientId(url: URL): string {
 	return url.searchParams.get("clientId")?.trim() || "legacy";
 }
 
+function writeTerminalViewerEvictionLog(message: string): void {
+	// oxlint-disable-next-line eslint/no-console -- journal fallback when the caller supplies no sink
+	console.debug(message);
+}
+
+function defaultLogViewerEviction(event: TerminalViewerEvictionEvent): void {
+	writeTerminalViewerEvictionLog(
+		`[kanban] terminal viewer evicted (${event.reason}) workspace=${event.workspaceId} task=${event.taskId} client=${event.clientId} discarded=${event.discardedBytes}B`,
+	);
+}
+
 export function createTerminalWebSocketBridge({
 	server,
 	resolveTerminalManager,
 	isTerminalIoWebSocketPath,
 	isTerminalControlWebSocketPath,
 	validateUpgradeSession,
+	heartbeatIntervalMs = DEFAULT_HEARTBEAT_INTERVAL_MS,
+	heartbeatMissedPongLimit = DEFAULT_HEARTBEAT_MISSED_PONG_LIMIT,
+	ackStallTimeoutMs,
+	pauseBudgetMs,
+	pauseBudgetBytes,
+	pendingOutputBudgetBytes = DEFAULT_PENDING_OUTPUT_BUDGET_BYTES,
+	maxConsecutiveForcedRestores = DEFAULT_MAX_CONSECUTIVE_FORCED_RESTORES,
+	onViewerEvicted = defaultLogViewerEviction,
 }: CreateTerminalWebSocketBridgeRequest): TerminalWebSocketBridge {
 	const activeSockets = new Set<Socket>();
 	const terminalStreamStates = new Map<string, TerminalStreamState>();
+	// Maps a live socket back to its viewer. The heartbeat only sees sockets, but a
+	// dead peer has to be evicted as a *viewer* so its backpressure claim is released.
+	const viewerSockets = new WeakMap<
+		TerminalHeartbeatSocket,
+		{ viewerState: TerminalViewerState; kind: "io" | "control" }
+	>();
+	const flowOptions: Partial<ViewerOutputFlowControlOptions> = {};
+	if (ackStallTimeoutMs !== undefined) {
+		flowOptions.ackStallTimeoutMs = ackStallTimeoutMs;
+	}
+	if (pauseBudgetMs !== undefined) {
+		flowOptions.pauseBudgetMs = pauseBudgetMs;
+	}
+	if (pauseBudgetBytes !== undefined) {
+		flowOptions.pauseBudgetBytes = pauseBudgetBytes;
+	}
+
 	server.on("connection", (socket: Socket) => {
 		socket.setNoDelay(true);
 		activeSockets.add(socket);
@@ -145,12 +214,21 @@ export function createTerminalWebSocketBridge({
 	const ioServer = new WebSocketServer({ noServer: true });
 	const controlServer = new WebSocketServer({ noServer: true });
 
-	const getOrCreateTerminalStreamState = (connectionKey: string): TerminalStreamState => {
+	const getOrCreateTerminalStreamState = (
+		workspaceId: string,
+		taskId: string,
+		terminalManager: TerminalSessionService,
+	): TerminalStreamState => {
+		const connectionKey = buildConnectionKey(workspaceId, taskId);
 		const existing = terminalStreamStates.get(connectionKey);
 		if (existing) {
 			return existing;
 		}
 		const created: TerminalStreamState = {
+			connectionKey,
+			workspaceId,
+			taskId,
+			terminalManager,
 			viewers: new Map(),
 			backpressuredViewerIds: new Set(),
 			detachOutputListener: null,
@@ -159,14 +237,18 @@ export function createTerminalWebSocketBridge({
 		return created;
 	};
 
-	const cleanupTerminalStreamStateIfUnused = (connectionKey: string): void => {
-		const state = terminalStreamStates.get(connectionKey);
-		if (!state || state.viewers.size > 0) {
+	const cleanupTerminalStreamStateIfUnused = (streamState: TerminalStreamState): void => {
+		if (streamState.viewers.size > 0) {
 			return;
 		}
-		state.detachOutputListener?.();
-		state.detachOutputListener = null;
-		terminalStreamStates.delete(connectionKey);
+		streamState.detachOutputListener?.();
+		streamState.detachOutputListener = null;
+		// Safety net: nothing can release these claims once the stream state is gone.
+		if (streamState.backpressuredViewerIds.size > 0) {
+			streamState.backpressuredViewerIds.clear();
+			streamState.terminalManager.resumeOutput(streamState.taskId);
+		}
+		terminalStreamStates.delete(streamState.connectionKey);
 	};
 
 	const getOrCreateViewerState = (streamState: TerminalStreamState, clientId: string): TerminalViewerState => {
@@ -176,200 +258,213 @@ export function createTerminalWebSocketBridge({
 		}
 		const created: TerminalViewerState = {
 			clientId,
+			streamState,
 			pendingOutputChunks: [],
-			restoreComplete: false,
-			ioState: null,
+			pendingOutputBytes: 0,
+			restoreTracker: createViewerRestoreTracker({ maxConsecutiveForcedRestores }),
+			ioFlow: null,
 			ioSocket: null,
 			controlSocket: null,
 			detachControlListener: null,
-			flushPendingOutput: () => {
-				if (!created.restoreComplete || !created.ioState || created.pendingOutputChunks.length === 0) {
-					return;
-				}
-				for (const chunk of created.pendingOutputChunks) {
-					created.ioState.enqueueOutput(chunk);
-				}
-				created.pendingOutputChunks = [];
-			},
+			evicted: false,
 		};
 		streamState.viewers.set(clientId, created);
 		return created;
 	};
 
-	const cleanupViewerStateIfUnused = (
-		connectionKey: string,
-		streamState: TerminalStreamState,
-		viewerState: TerminalViewerState,
-	): void => {
+	const cleanupViewerStateIfUnused = (viewerState: TerminalViewerState): void => {
 		if (viewerState.ioSocket || viewerState.controlSocket) {
 			return;
 		}
 		viewerState.detachControlListener?.();
 		viewerState.detachControlListener = null;
-		streamState.viewers.delete(viewerState.clientId);
-		cleanupTerminalStreamStateIfUnused(connectionKey);
+		viewerState.streamState.viewers.delete(viewerState.clientId);
+		cleanupTerminalStreamStateIfUnused(viewerState.streamState);
 	};
 
-	const createIoOutputState = (
-		ws: WebSocket,
-		streamState: TerminalStreamState,
-		clientId: string,
-		taskId: string,
-		terminalManager: TerminalSessionService,
-	): IoOutputState => {
-		let pendingOutputChunks: Buffer[] = [];
-		let outputFlushTimer: ReturnType<typeof setTimeout> | null = null;
-		let lastOutputSentAt = 0;
-		let outputPaused = false;
-		let resumeCheckTimer: ReturnType<typeof setTimeout> | null = null;
-		// Same idea as VS Code terminal flow control: count output that has been sent
-		// but not yet acknowledged as committed by the terminal renderer. We also look
-		// at the websocket's own bufferedAmount so we catch both xterm lag and socket lag.
-		let unacknowledgedOutputBytes = 0;
+	// The PTY is paused while at least one viewer is behind. Entering is idempotent per
+	// viewer, and the resume decision belongs to whoever removes the *last* claim.
+	const acquireSharedPause = (viewerState: TerminalViewerState): void => {
+		const { streamState } = viewerState;
+		if (streamState.backpressuredViewerIds.has(viewerState.clientId)) {
+			return;
+		}
+		const wasIdle = streamState.backpressuredViewerIds.size === 0;
+		streamState.backpressuredViewerIds.add(viewerState.clientId);
+		if (wasIdle) {
+			streamState.terminalManager.pauseOutput(streamState.taskId);
+		}
+	};
 
-		const shouldPauseOutput = () =>
-			ws.bufferedAmount >= OUTPUT_BUFFER_HIGH_WATER_MARK_BYTES ||
-			unacknowledgedOutputBytes >= OUTPUT_ACK_HIGH_WATER_MARK_BYTES;
+	const resumeSharedOutputIfIdle = (streamState: TerminalStreamState): void => {
+		if (streamState.backpressuredViewerIds.size > 0) {
+			return;
+		}
+		streamState.terminalManager.resumeOutput(streamState.taskId);
+	};
 
-		const canResumeOutput = () =>
-			ws.bufferedAmount < OUTPUT_BUFFER_LOW_WATER_MARK_BYTES &&
-			unacknowledgedOutputBytes < OUTPUT_ACK_LOW_WATER_MARK_BYTES;
+	const releaseSharedPause = (viewerState: TerminalViewerState): void => {
+		const { streamState } = viewerState;
+		if (!streamState.backpressuredViewerIds.delete(viewerState.clientId)) {
+			return;
+		}
+		resumeSharedOutputIfIdle(streamState);
+	};
 
-		const clearResumeCheck = () => {
-			if (resumeCheckTimer !== null) {
-				clearTimeout(resumeCheckTimer);
-				resumeCheckTimer = null;
-			}
-			const transportSocket = getWebSocketTransportSocket(ws);
-			transportSocket?.removeListener("drain", checkResumeAfterBackpressure);
-		};
-
-		const checkResumeAfterBackpressure = () => {
-			if (!outputPaused) {
-				clearResumeCheck();
-				return;
-			}
-			if (ws.readyState !== ws.OPEN) {
-				return;
-			}
-			if (canResumeOutput()) {
-				outputPaused = false;
-				clearResumeCheck();
-				streamState.backpressuredViewerIds.delete(clientId);
-				if (streamState.backpressuredViewerIds.size === 0) {
-					terminalManager.resumeOutput(taskId);
-				}
-				return;
-			}
-			scheduleResumeCheck();
-		};
-
-		const scheduleResumeCheck = () => {
-			if (!outputPaused) {
-				return;
-			}
-			clearResumeCheck();
-			const transportSocket = getWebSocketTransportSocket(ws);
-			transportSocket?.once("drain", checkResumeAfterBackpressure);
-			resumeCheckTimer = setTimeout(() => {
-				resumeCheckTimer = null;
-				checkResumeAfterBackpressure();
-			}, OUTPUT_RESUME_CHECK_INTERVAL_MS);
-		};
-
-		const checkBackpressureAfterSend = (chunk: Buffer) => {
-			if (outputPaused || ws.readyState !== ws.OPEN) {
-				return;
-			}
-			unacknowledgedOutputBytes += chunk.byteLength;
-			if (shouldPauseOutput()) {
-				outputPaused = true;
-				const previouslyPaused = streamState.backpressuredViewerIds.size > 0;
-				streamState.backpressuredViewerIds.add(clientId);
-				if (!previouslyPaused) {
-					terminalManager.pauseOutput(taskId);
-				}
-				scheduleResumeCheck();
-			}
-		};
-
-		const sendOutputChunk = (chunk: Buffer) => {
-			if (ws.readyState !== ws.OPEN) {
-				return;
-			}
-			ws.send(chunk);
-			lastOutputSentAt = Date.now();
-			checkBackpressureAfterSend(chunk);
-		};
-
-		const flushOutputBatch = () => {
-			outputFlushTimer = null;
-			if (pendingOutputChunks.length === 0 || ws.readyState !== ws.OPEN) {
-				pendingOutputChunks = [];
-				return;
-			}
-			sendOutputChunk(Buffer.concat(pendingOutputChunks));
-			pendingOutputChunks = [];
-		};
-
-		return {
-			enqueueOutput: (chunk: Buffer) => {
-				const now = Date.now();
-				const shouldSendImmediately =
-					pendingOutputChunks.length === 0 &&
-					outputFlushTimer === null &&
-					chunk.byteLength <= LOW_LATENCY_CHUNK_BYTES &&
-					now - lastOutputSentAt >= LOW_LATENCY_IDLE_WINDOW_MS;
-				if (shouldSendImmediately) {
-					sendOutputChunk(chunk);
-					return;
-				}
-				pendingOutputChunks.push(chunk);
-				if (outputFlushTimer === null) {
-					outputFlushTimer = setTimeout(flushOutputBatch, OUTPUT_BATCH_INTERVAL_MS);
-				}
-			},
-			acknowledgeOutput: (bytes: number) => {
-				unacknowledgedOutputBytes = Math.max(0, unacknowledgedOutputBytes - Math.max(0, Math.floor(bytes)));
-				checkResumeAfterBackpressure();
-			},
-			dispose: () => {
-				if (outputFlushTimer !== null) {
-					clearTimeout(outputFlushTimer);
-					outputFlushTimer = null;
-				}
-				clearResumeCheck();
-				if (outputPaused) {
-					outputPaused = false;
-					streamState.backpressuredViewerIds.delete(clientId);
-					if (streamState.backpressuredViewerIds.size === 0) {
-						terminalManager.resumeOutput(taskId);
+	const createViewerFlow = (viewerState: TerminalViewerState, ws: WebSocket): ViewerOutputFlowControl =>
+		createViewerOutputFlowControl(
+			{
+				isSocketOpen: () => ws.readyState === ws.OPEN,
+				getBufferedAmount: () => ws.bufferedAmount,
+				sendBytes: (chunk) => {
+					ws.send(chunk);
+				},
+				subscribeToDrain: (listener) => {
+					const transportSocket = getWebSocketTransportSocket(ws);
+					if (!transportSocket) {
+						return () => undefined;
 					}
-				}
-				pendingOutputChunks = [];
+					transportSocket.on("drain", listener);
+					return () => {
+						transportSocket.removeListener("drain", listener);
+					};
+				},
+				onBackpressureStart: () => acquireSharedPause(viewerState),
+				onBackpressureEnd: () => releaseSharedPause(viewerState),
+				onPauseBudgetExceeded: (reason) => requestViewerRestore(viewerState, reason),
+				onAckStalled: () => evictViewer(viewerState, "ack_stall"),
 			},
-		};
+			flowOptions,
+		);
+
+	const discardViewerBufferedOutput = (viewerState: TerminalViewerState): number => {
+		let discardedBytes = viewerState.pendingOutputBytes;
+		viewerState.pendingOutputChunks = [];
+		viewerState.pendingOutputBytes = 0;
+		if (viewerState.ioFlow) {
+			discardedBytes += viewerState.ioFlow.discardBufferedOutput();
+		}
+		return discardedBytes;
 	};
 
-	const ensureOutputListener = (
-		streamState: TerminalStreamState,
-		taskId: string,
-		terminalManager: TerminalSessionService,
-	): void => {
+	const flushViewerPendingOutput = (viewerState: TerminalViewerState): void => {
+		const flow = viewerState.ioFlow;
+		if (!flow || !viewerState.restoreTracker.isRestored() || viewerState.pendingOutputChunks.length === 0) {
+			return;
+		}
+		const chunks = viewerState.pendingOutputChunks;
+		viewerState.pendingOutputChunks = [];
+		viewerState.pendingOutputBytes = 0;
+		for (const chunk of chunks) {
+			flow.enqueueOutput(chunk);
+		}
+	};
+
+	const bufferViewerOutput = (viewerState: TerminalViewerState, chunk: Buffer): void => {
+		viewerState.pendingOutputChunks.push(chunk);
+		viewerState.pendingOutputBytes += chunk.byteLength;
+		if (viewerState.pendingOutputBytes <= pendingOutputBudgetBytes) {
+			return;
+		}
+		// A viewer that never finishes restoring must not grow runtime memory without
+		// bound; replace its buffer with a fresh snapshot instead.
+		requestViewerRestore(viewerState, "pending_overflow");
+	};
+
+	const terminateWebSocket = (ws: WebSocket | null): void => {
+		if (!ws) {
+			return;
+		}
+		try {
+			ws.terminate();
+		} catch {
+			// Already gone.
+		}
+	};
+
+	const evictViewer = (viewerState: TerminalViewerState, reason: TerminalViewerEvictionReason): void => {
+		if (viewerState.evicted) {
+			return;
+		}
+		viewerState.evicted = true;
+		const discardedBytes = discardViewerBufferedOutput(viewerState);
+		// Release the claim before the sockets go away: closing is asynchronous, and the
+		// agent process must not stay blocked in write(2) while it happens.
+		viewerState.ioFlow?.releaseBackpressure();
+		releaseSharedPause(viewerState);
+		onViewerEvicted({
+			reason,
+			workspaceId: viewerState.streamState.workspaceId,
+			taskId: viewerState.streamState.taskId,
+			clientId: viewerState.clientId,
+			discardedBytes,
+		});
+		terminateWebSocket(viewerState.ioSocket);
+		terminateWebSocket(viewerState.controlSocket);
+	};
+
+	const requestViewerRestore = (viewerState: TerminalViewerState, reason: TerminalViewerRestoreReason): void => {
+		const controlSocket = viewerState.controlSocket;
+		if (!controlSocket || controlSocket.readyState !== controlSocket.OPEN) {
+			// Nobody can apply a snapshot, so drop the buffered bytes instead of holding
+			// them (and the shared pause) until a control socket shows up.
+			discardViewerBufferedOutput(viewerState);
+			return;
+		}
+		const { taskId, terminalManager } = viewerState.streamState;
+		const plan = viewerState.restoreTracker.beginRestore({ forced: reason !== "connect" });
+		if (!plan) {
+			// This viewer never finished any of its forced restores; it is not coming back.
+			evictViewer(viewerState, "restore_loop");
+			return;
+		}
+		if (plan.forced) {
+			discardViewerBufferedOutput(viewerState);
+		}
+		const sendRestore = (snapshot: TerminalRestoreSnapshot | null) => {
+			if (
+				!viewerState.restoreTracker.isCurrentGeneration(plan.generation) ||
+				viewerState.controlSocket !== controlSocket
+			) {
+				// A newer restore (or a new control socket) superseded this snapshot, so
+				// sending it would overwrite fresher terminal state with older state.
+				return;
+			}
+			viewerState.restoreTracker.noteRestoreSent(plan.generation);
+			sendControlMessage(controlSocket, {
+				type: "restore",
+				snapshot: snapshot?.snapshot ?? "",
+				cols: snapshot?.cols ?? null,
+				rows: snapshot?.rows ?? null,
+				// The viewer adopts the mirror's buffer size so a restore can never be
+				// longer than the terminal it lands in.
+				scrollback: snapshot?.scrollbackLines ?? null,
+				restoreGeneration: plan.generation,
+			});
+		};
+		void terminalManager
+			.getRestoreSnapshot(taskId)
+			.then(sendRestore)
+			.catch(() => {
+				sendRestore(null);
+			});
+	};
+
+	const ensureOutputListener = (streamState: TerminalStreamState): void => {
 		if (streamState.detachOutputListener) {
 			return;
 		}
 		// Attach PTY output once per task session and fan it out to every viewer.
 		// Earlier code attached per websocket, which made the same task effectively
 		// last-viewer-wins across tabs.
-		streamState.detachOutputListener = terminalManager.attach(taskId, {
+		streamState.detachOutputListener = streamState.terminalManager.attach(streamState.taskId, {
 			onOutput: (chunk) => {
 				for (const viewerState of streamState.viewers.values()) {
-					if (viewerState.restoreComplete && viewerState.ioState) {
-						viewerState.ioState.enqueueOutput(chunk);
+					if (viewerState.restoreTracker.isRestored() && viewerState.ioFlow) {
+						viewerState.ioFlow.enqueueOutput(chunk);
 						continue;
 					}
-					viewerState.pendingOutputChunks.push(chunk);
+					bufferViewerOutput(viewerState, chunk);
 				}
 			},
 		});
@@ -421,20 +516,18 @@ export function createTerminalWebSocketBridge({
 	});
 
 	ioServer.on("connection", (ws: WebSocket, context: unknown) => {
-		const taskId = (context as TerminalWebSocketConnectionContext).taskId;
-		const workspaceId = (context as TerminalWebSocketConnectionContext).workspaceId;
-		const clientId = (context as TerminalWebSocketConnectionContext).clientId;
-		const terminalManager = (context as TerminalWebSocketConnectionContext).terminalManager;
-		const connectionKey = buildConnectionKey(workspaceId, taskId);
+		const { taskId, workspaceId, clientId, terminalManager } = context as TerminalWebSocketConnectionContext;
 		terminalManager.recoverStaleSession(taskId);
-		const streamState = getOrCreateTerminalStreamState(connectionKey);
+		const streamState = getOrCreateTerminalStreamState(workspaceId, taskId, terminalManager);
 		const viewerState = getOrCreateViewerState(streamState, clientId);
 		const previousIoSocket = viewerState.ioSocket;
-		viewerState.ioState?.dispose();
-		viewerState.ioState = createIoOutputState(ws, streamState, clientId, taskId, terminalManager);
+		viewerState.ioFlow?.dispose();
+		viewerState.evicted = false;
 		viewerState.ioSocket = ws;
-		viewerState.flushPendingOutput();
-		ensureOutputListener(streamState, taskId, terminalManager);
+		viewerState.ioFlow = createViewerFlow(viewerState, ws);
+		viewerSockets.set(ws, { viewerState, kind: "io" });
+		flushViewerPendingOutput(viewerState);
+		ensureOutputListener(streamState);
 		if (previousIoSocket && previousIoSocket !== ws) {
 			previousIoSocket.close(1000, "Replaced by newer terminal stream.");
 		}
@@ -456,26 +549,31 @@ export function createTerminalWebSocketBridge({
 				return;
 			}
 			viewerState.ioSocket = null;
-			viewerState.ioState?.dispose();
-			viewerState.ioState = null;
-			cleanupViewerStateIfUnused(connectionKey, streamState, viewerState);
+			viewerState.ioFlow?.dispose();
+			viewerState.ioFlow = null;
+			cleanupViewerStateIfUnused(viewerState);
 		});
 	});
 
 	controlServer.on("connection", (ws: WebSocket, context: unknown) => {
-		const taskId = (context as TerminalWebSocketConnectionContext).taskId;
-		const workspaceId = (context as TerminalWebSocketConnectionContext).workspaceId;
-		const clientId = (context as TerminalWebSocketConnectionContext).clientId;
-		const terminalManager = (context as TerminalWebSocketConnectionContext).terminalManager;
-		const connectionKey = buildConnectionKey(workspaceId, taskId);
+		const { taskId, workspaceId, clientId, terminalManager } = context as TerminalWebSocketConnectionContext;
 		terminalManager.recoverStaleSession(taskId);
-		const streamState = getOrCreateTerminalStreamState(connectionKey);
+		const streamState = getOrCreateTerminalStreamState(workspaceId, taskId, terminalManager);
 		const viewerState = getOrCreateViewerState(streamState, clientId);
 		const previousControlSocket = viewerState.controlSocket;
-		viewerState.restoreComplete = false;
+		viewerState.evicted = false;
+		// A new control socket starts a new restore epoch: anything still in flight from
+		// the previous one must not land afterwards.
+		viewerState.restoreTracker.resetForControlConnection();
 		viewerState.pendingOutputChunks = [];
+		viewerState.pendingOutputBytes = 0;
+		// The snapshot replaces everything this socket pair had not committed yet, and a
+		// stale unacknowledged count would otherwise keep the PTY paused until the budget
+		// expired.
+		viewerState.ioFlow?.discardBufferedOutput();
 		viewerState.controlSocket = ws;
-		ensureOutputListener(streamState, taskId, terminalManager);
+		viewerSockets.set(ws, { viewerState, kind: "control" });
+		ensureOutputListener(streamState);
 		viewerState.detachControlListener?.();
 		viewerState.detachControlListener = terminalManager.attach(taskId, {
 			onState: (summary) => {
@@ -494,31 +592,12 @@ export function createTerminalWebSocketBridge({
 		if (previousControlSocket && previousControlSocket !== ws) {
 			previousControlSocket.close(1000, "Replaced by newer terminal control connection.");
 		}
-
-		void terminalManager
-			.getRestoreSnapshot(taskId)
-			.then((snapshot) => {
-				sendControlMessage(ws, {
-					type: "restore",
-					snapshot: snapshot?.snapshot ?? "",
-					cols: snapshot?.cols ?? null,
-					rows: snapshot?.rows ?? null,
-					// The viewer adopts the mirror's buffer size so a restore can never be
-					// longer than the terminal it lands in.
-					scrollback: snapshot?.scrollbackLines ?? null,
-				});
-			})
-			.catch(() => {
-				sendControlMessage(ws, {
-					type: "restore",
-					snapshot: "",
-					cols: null,
-					rows: null,
-					scrollback: null,
-				});
-			});
+		requestViewerRestore(viewerState, "connect");
 
 		ws.on("message", (rawMessage: RawData) => {
+			if (viewerState.controlSocket !== ws) {
+				return;
+			}
 			const message = parseWebSocketPayload(rawMessage);
 			if (!message) {
 				sendControlMessage(ws, {
@@ -539,13 +618,14 @@ export function createTerminalWebSocketBridge({
 			}
 
 			if (message.type === "output_ack") {
-				viewerState.ioState?.acknowledgeOutput(message.bytes);
+				viewerState.ioFlow?.acknowledgeOutput(message.bytes);
 				return;
 			}
 
 			if (message.type === "restore_complete") {
-				viewerState.restoreComplete = true;
-				viewerState.flushPendingOutput();
+				if (viewerState.restoreTracker.completeRestore(message.restoreGeneration)) {
+					flushViewerPendingOutput(viewerState);
+				}
 			}
 		});
 
@@ -556,12 +636,32 @@ export function createTerminalWebSocketBridge({
 			viewerState.controlSocket = null;
 			viewerState.detachControlListener?.();
 			viewerState.detachControlListener = null;
-			cleanupViewerStateIfUnused(connectionKey, streamState, viewerState);
+			cleanupViewerStateIfUnused(viewerState);
 		});
+	});
+
+	const heartbeat = startTerminalSocketHeartbeat({
+		getSockets: () => [...ioServer.clients, ...controlServer.clients],
+		intervalMs: heartbeatIntervalMs,
+		missedPongLimit: heartbeatMissedPongLimit,
+		onSocketUnresponsive: (socket) => {
+			const registration = viewerSockets.get(socket);
+			if (!registration) {
+				return;
+			}
+			const currentSocket =
+				registration.kind === "io" ? registration.viewerState.ioSocket : registration.viewerState.controlSocket;
+			if (currentSocket !== socket) {
+				// A newer socket already replaced the silent one.
+				return;
+			}
+			evictViewer(registration.viewerState, "heartbeat_timeout");
+		},
 	});
 
 	return {
 		close: async () => {
+			heartbeat.stop();
 			for (const client of ioServer.clients) {
 				try {
 					client.terminate();

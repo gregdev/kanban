@@ -320,6 +320,19 @@ describe("persistent terminal reconnect", () => {
 		expect(harness.reconnectingStates.at(-1)).toBe(false);
 	});
 
+	it("echoes the restore generation so the server can tell stale completions apart", async () => {
+		createHarness();
+		const pair = getLatestPair();
+		pair.control.open();
+		pair.io.open();
+		pair.control.receive(
+			JSON.stringify({ type: "restore", snapshot: "snapshot-gen", cols: 100, rows: 40, restoreGeneration: 7 }),
+		);
+		await flushMicrotasks();
+
+		expect(pair.control.sent).toEqual([JSON.stringify({ type: "restore_complete", restoreGeneration: 7 })]);
+	});
+
 	it("reconnects both sockets when the control socket drops", async () => {
 		const harness = await establishReadyConnection();
 		const pair = getLatestPair();

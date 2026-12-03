@@ -630,13 +630,16 @@ class PersistentTerminal {
 
 			if (payload.type === "restore") {
 				this.restoreCompleted = false;
+				// Echo the generation back so the server can tell this completion apart
+				// from a stale one when it re-restores us again before this lands.
+				const restoreGeneration = payload.restoreGeneration;
 				void this.applyRestore(payload.snapshot, payload.cols, payload.rows, payload.scrollback)
 					.then(() => {
 						if (this.disposed || this.controlSocket !== controlSocket) {
 							return;
 						}
 						this.restoreCompleted = true;
-						this.sendControlMessage({ type: "restore_complete" });
+						this.sendControlMessage({ type: "restore_complete", restoreGeneration });
 						if (this.ioSocket?.readyState === WebSocket.OPEN) {
 							this.requestResize();
 							this.notifyConnectionReady();

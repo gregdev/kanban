@@ -1596,6 +1596,9 @@ export type RuntimeTerminalWsOutputAckMessage = z.infer<typeof runtimeTerminalWs
 
 export const runtimeTerminalWsRestoreCompleteMessageSchema = z.object({
 	type: z.literal("restore_complete"),
+	// Echoed from the `restore` message the client just applied so the server can
+	// tell a stale completion (superseded re-restore) from the current one.
+	restoreGeneration: z.number().int().nonnegative().optional(),
 });
 export type RuntimeTerminalWsRestoreCompleteMessage = z.infer<typeof runtimeTerminalWsRestoreCompleteMessageSchema>;
 
@@ -1635,6 +1638,9 @@ export const runtimeTerminalWsRestoreMessageSchema = z.object({
 	 * adopts it so its own buffer can hold everything a restore can contain.
 	 */
 	scrollback: z.number().int().positive().nullable().optional(),
+	// Monotonic per viewer. A viewer may be re-restored mid-stream, so the client
+	// echoes this back on `restore_complete` and the server drops stale snapshots.
+	restoreGeneration: z.number().int().nonnegative().optional(),
 });
 export type RuntimeTerminalWsRestoreMessage = z.infer<typeof runtimeTerminalWsRestoreMessageSchema>;
 
