@@ -228,6 +228,9 @@ const persistedMessageAdapter: ConversationAdapter<MessageWithMetadata, ContentB
 	createToolResultBlock: (call) => ({
 		type: "tool_result",
 		tool_use_id: call.id,
+		// `ToolResultContent` requires a name as of @cline/core 0.2.x; fall back
+		// to the same placeholder the agent-shaped adapter uses.
+		name: call.name ?? "tool",
 		content: INTERRUPTED_TOOL_RESULT_TEXT,
 		is_error: true,
 	}),

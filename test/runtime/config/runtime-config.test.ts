@@ -564,28 +564,24 @@ describe("runtime-config auto agent selection", { concurrent: false }, () => {
 				expect((await loadRuntimeConfig(tempProject)).clineContextCompaction).toEqual({
 					enabled: true,
 					strategy: "agentic",
-					reserveTokens: null,
 					preserveRecentTokens: null,
 				});
 
 				writeGlobalConfig({
 					enabled: "not-a-boolean",
 					strategy: "unsupported",
-					reserveTokens: 10,
 					preserveRecentTokens: Number.MAX_SAFE_INTEGER,
 				});
 				expect((await loadRuntimeConfig(tempProject)).clineContextCompaction).toEqual({
 					enabled: true,
 					strategy: "agentic",
-					reserveTokens: 1_000,
 					preserveRecentTokens: 1_000_000,
 				});
 
-				writeGlobalConfig({ enabled: false, strategy: "basic", reserveTokens: null });
+				writeGlobalConfig({ enabled: false, strategy: "basic" });
 				expect((await loadRuntimeConfig(tempProject)).clineContextCompaction).toEqual({
 					enabled: false,
 					strategy: "basic",
-					reserveTokens: null,
 					preserveRecentTokens: null,
 				});
 			});
@@ -610,44 +606,40 @@ describe("runtime-config auto agent selection", { concurrent: false }, () => {
 				await loadRuntimeConfig(tempProject);
 
 				const updated = await updateRuntimeConfig(tempProject, {
-					clineContextCompaction: { enabled: false, reserveTokens: 60_000 },
+					clineContextCompaction: { enabled: false, preserveRecentTokens: 60_000 },
 				});
 				expect(updated.clineContextCompaction).toEqual({
 					enabled: false,
 					strategy: "agentic",
-					reserveTokens: 60_000,
-					preserveRecentTokens: null,
+					preserveRecentTokens: 60_000,
 				});
-				expect(readPayload().clineContextCompaction).toEqual({ enabled: false, reserveTokens: 60_000 });
+				expect(readPayload().clineContextCompaction).toEqual({ enabled: false, preserveRecentTokens: 60_000 });
 
 				// A partial patch keeps the settings it does not mention.
 				const patched = await updateRuntimeConfig(tempProject, {
-					clineContextCompaction: { preserveRecentTokens: 12_000 },
+					clineContextCompaction: { strategy: "basic" },
 				});
 				expect(patched.clineContextCompaction).toEqual({
 					enabled: false,
-					strategy: "agentic",
-					reserveTokens: 60_000,
-					preserveRecentTokens: 12_000,
+					strategy: "basic",
+					preserveRecentTokens: 60_000,
 				});
 				expect(readPayload().clineContextCompaction).toEqual({
 					enabled: false,
-					reserveTokens: 60_000,
-					preserveRecentTokens: 12_000,
+					strategy: "basic",
+					preserveRecentTokens: 60_000,
 				});
 
 				const reset = await updateRuntimeConfig(tempProject, {
 					clineContextCompaction: {
 						enabled: true,
 						strategy: "agentic",
-						reserveTokens: null,
 						preserveRecentTokens: null,
 					},
 				});
 				expect(reset.clineContextCompaction).toEqual({
 					enabled: true,
 					strategy: "agentic",
-					reserveTokens: null,
 					preserveRecentTokens: null,
 				});
 				expect(readPayload().clineContextCompaction).toBeUndefined();
@@ -1232,7 +1224,7 @@ describe("runtime-config auto agent selection", { concurrent: false }, () => {
 						"   ": "ignored",
 					},
 					dependencyHandoffContextEnabled: false,
-					clineContextCompaction: { reserveTokens: 64_000, preserveRecentTokens: 8_000 },
+					clineContextCompaction: { preserveRecentTokens: 8_000 },
 				});
 
 				expect(updated.agentPathPrepend).toEqual([join(tempHome, "agent-bin"), "/opt/tools"]);
@@ -1241,7 +1233,6 @@ describe("runtime-config auto agent selection", { concurrent: false }, () => {
 				expect(updated.clineContextCompaction).toEqual({
 					enabled: true,
 					strategy: "agentic",
-					reserveTokens: 64_000,
 					preserveRecentTokens: 8_000,
 				});
 
@@ -1250,7 +1241,6 @@ describe("runtime-config auto agent selection", { concurrent: false }, () => {
 				expect(persisted.agentEnv).toEqual({ AGENT_FLAG: "1", AGENT_HOME: join(tempHome, "agent-home") });
 				expect(persisted.dependencyHandoffContextEnabled).toBe(false);
 				expect(persisted.clineContextCompaction).toEqual({
-					reserveTokens: 64_000,
 					preserveRecentTokens: 8_000,
 				});
 
@@ -1258,7 +1248,6 @@ describe("runtime-config auto agent selection", { concurrent: false }, () => {
 				expect(reloaded.agentPathPrepend).toEqual([join(tempHome, "agent-bin"), "/opt/tools"]);
 				expect(reloaded.agentEnv).toEqual({ AGENT_FLAG: "1", AGENT_HOME: join(tempHome, "agent-home") });
 				expect(reloaded.dependencyHandoffContextEnabled).toBe(false);
-				expect(reloaded.clineContextCompaction.reserveTokens).toBe(64_000);
 				expect(reloaded.clineContextCompaction.preserveRecentTokens).toBe(8_000);
 
 				// Empty lists clear the keys entirely instead of persisting empty objects.
@@ -1288,23 +1277,21 @@ describe("runtime-config auto agent selection", { concurrent: false }, () => {
 				await loadRuntimeConfig(tempProject);
 
 				const clamped = await updateRuntimeConfig(tempProject, {
-					clineContextCompaction: { reserveTokens: 10, preserveRecentTokens: 5_000_000 },
+					clineContextCompaction: { preserveRecentTokens: 5_000_000 },
 				});
 				expect(clamped.clineContextCompaction).toEqual({
 					enabled: true,
 					strategy: "agentic",
-					reserveTokens: 1_000,
 					preserveRecentTokens: 1_000_000,
 				});
 
 				// Clearing a budget writes `null`, which is "no override" rather than 0.
 				const cleared = await updateRuntimeConfig(tempProject, {
-					clineContextCompaction: { reserveTokens: null, preserveRecentTokens: null },
+					clineContextCompaction: { preserveRecentTokens: null },
 				});
 				expect(cleared.clineContextCompaction).toEqual({
 					enabled: true,
 					strategy: "agentic",
-					reserveTokens: null,
 					preserveRecentTokens: null,
 				});
 				expect(readPayload().clineContextCompaction).toBeUndefined();

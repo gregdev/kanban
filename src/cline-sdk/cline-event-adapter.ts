@@ -178,17 +178,31 @@ function readTokenCount(value: unknown): number | null {
 /**
  * The SDK's own status notice message is a machine-ish label
  * ("auto-compacting"). Render a readable line instead and, when the SDK reports
- * them, keep the trigger and context-window token counts so the line explains
- * why compaction fired.
+ * them, keep the trigger and budget token counts so the line explains why
+ * compaction fired.
+ *
+ * @cline/core 0.2.x reports the denominator as `maxInputTokens` (the model's
+ * input budget, which is what `thresholdRatio` is applied to) instead of the raw
+ * context window.
  */
 function formatAutoCompactionNoticeMessage(metadata: unknown): string {
 	const record = asRecord(metadata);
 	const triggerTokens = readTokenCount(record?.triggerTokens);
-	const contextWindowTokens = readTokenCount(record?.contextWindowTokens);
-	if (triggerTokens !== null && contextWindowTokens !== null) {
-		return `${AUTO_COMPACTION_NOTICE_TEXT} (threshold ${triggerTokens} of ${contextWindowTokens} tokens).`;
+	const maxInputTokens = readTokenCount(record?.maxInputTokens);
+	if (triggerTokens !== null && maxInputTokens !== null) {
+		return `${AUTO_COMPACTION_NOTICE_TEXT} (threshold ${triggerTokens} of ${maxInputTokens} input tokens).`;
 	}
 	return `${AUTO_COMPACTION_NOTICE_TEXT}.`;
+}
+
+/**
+ * A compaction notice is a "start" notice unless the SDK labels it with a
+ * terminal phase (`completed` / `skipped`). Older payloads carry no phase at
+ * all, and those are the start notice.
+ */
+function isAutoCompactionStartNotice(metadata: unknown): boolean {
+	const phase = asRecord(metadata)?.phase;
+	return phase === undefined || phase === null || phase === "started";
 }
 
 /**
@@ -438,6 +452,14 @@ export function applyClineSessionEvent(input: ApplyClineSessionEventInput): void
 		}
 		const isAutoCompaction = noticeReason === AUTO_COMPACTION_REASON;
 		if (isAutoCompaction && hasPendingAutoCompactionNotice(entry)) {
+			return;
+		}
+		// @cline/core 0.2.x reports each compaction as up to three notices that
+		// share `reason: "auto_compaction"`: started, then completed or skipped.
+		// Only the started notice says anything the reader needs (which
+		// threshold fired), so the terminal phases are dropped instead of adding
+		// a second and third "Compacting conversation context." line.
+		if (isAutoCompaction && !isAutoCompactionStartNotice(asRecord(agentEvent)?.metadata)) {
 			return;
 		}
 		// A compaction notice is purely informational: it must never move the

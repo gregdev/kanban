@@ -540,7 +540,6 @@ export function RuntimeSettingsDialog({
 			config?.taskTitleMaxChars,
 			config?.terminalScrollbackLines,
 			config?.transcriptRetentionDays,
-			config?.clineContextCompaction?.reserveTokens,
 			config?.clineContextCompaction?.preserveRecentTokens,
 		],
 	);
@@ -652,12 +651,6 @@ export function RuntimeSettingsDialog({
 			return true;
 		}
 		if (
-			parseCompactionTokenDraft(advancedSettings.compactionReserveTokens) !==
-			parseCompactionTokenDraft(initialAdvancedSettings.compactionReserveTokens)
-		) {
-			return true;
-		}
-		if (
 			parseCompactionTokenDraft(advancedSettings.compactionPreserveRecentTokens) !==
 			parseCompactionTokenDraft(initialAdvancedSettings.compactionPreserveRecentTokens)
 		) {
@@ -698,7 +691,6 @@ export function RuntimeSettingsDialog({
 		advancedSettings.agentEnv,
 		advancedSettings.agentPathPrepend,
 		advancedSettings.compactionPreserveRecentTokens,
-		advancedSettings.compactionReserveTokens,
 		advancedSettings.dependencyHandoffContextEnabled,
 		advancedSettings.linkedTaskAutostartEnabled,
 		advancedSettings.keepTaskWorktreesOnDone,
@@ -765,7 +757,6 @@ export function RuntimeSettingsDialog({
 		config?.autoResumeInterruptedTasks,
 		config?.clineContextCompaction?.enabled,
 		config?.clineContextCompaction?.preserveRecentTokens,
-		config?.clineContextCompaction?.reserveTokens,
 		config?.commitPromptTemplate,
 		config?.dependencyHandoffContextEnabled,
 		config?.linkedTaskAutostartEnabled,
@@ -967,7 +958,6 @@ export function RuntimeSettingsDialog({
 		const compactionPatch = normalizeRuntimeClineContextCompactionConfig(
 			{
 				enabled: clineContextCompactionEnabled,
-				reserveTokens: parseCompactionTokenDraft(advancedSettings.compactionReserveTokens),
 				preserveRecentTokens: parseCompactionTokenDraft(advancedSettings.compactionPreserveRecentTokens),
 			},
 			config.clineContextCompaction,
@@ -978,7 +968,6 @@ export function RuntimeSettingsDialog({
 			agentCommandTimeoutSec: clampAgentCommandTimeoutSec(agentCommandTimeoutSec),
 			clineContextCompaction: {
 				enabled: compactionPatch.enabled,
-				reserveTokens: compactionPatch.reserveTokens,
 				preserveRecentTokens: compactionPatch.preserveRecentTokens,
 			},
 			agentPathPrepend: normalizeAgentPathPrependDraft(advancedSettings.agentPathPrepend),

@@ -1,5 +1,5 @@
-import { Agent, createDefaultExecutors, createDefaultTools } from "@clinebot/core";
-import type { AgentModel, AgentModelRequest, AgentTool } from "@clinebot/shared";
+import { Agent, createDefaultExecutors, createDefaultTools } from "@cline/core";
+import type { AgentModel, AgentModelRequest, AgentTool } from "@cline/shared";
 import { describe, expect, it } from "vitest";
 
 const isWindows = process.platform === "win32";

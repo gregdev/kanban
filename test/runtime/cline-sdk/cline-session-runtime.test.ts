@@ -60,6 +60,59 @@ function createPersistedRecord(input: {
 }
 
 describe("InMemoryClineSessionRuntime", () => {
+	it("drops the SDK's queued prompts when a task session is aborted", async () => {
+		// @cline/core 0.2.x only discards the queue when a drain is in flight, so
+		// a prompt queued before Stop can otherwise be submitted by a later
+		// enqueue-triggered drain even though the transcript marks it canceled.
+		const pendingPrompts = {
+			list: vi.fn(async () => [
+				{ id: "prompt-1", prompt: "queued one", delivery: "queue" as const, attachmentCount: 0 },
+				{ id: "prompt-2", prompt: "queued two", delivery: "queue" as const, attachmentCount: 0 },
+			]),
+			delete: vi.fn(async () => ({ sessionId: "session-1", prompts: [] })),
+			update: vi.fn(async () => ({ sessionId: "session-1", prompts: [] })),
+			steerFirst: vi.fn(async () => ({ sessionId: "session-1", prompts: [] })),
+		};
+		const fakeHost = {
+			start: vi.fn(async (input: { config?: { sessionId?: string } }) => ({
+				sessionId: input.config?.sessionId ?? "session-1",
+				result: {},
+			})),
+			send: vi.fn(async () => ({})),
+			stop: vi.fn(async () => {}),
+			abort: vi.fn(async () => {}),
+			delete: vi.fn(async () => true),
+			dispose: vi.fn(async () => {}),
+			get: vi.fn(async () => undefined),
+			list: vi.fn(async () => []),
+			readMessages: vi.fn(async () => []),
+			subscribe: vi.fn(() => () => {}),
+			pendingPrompts,
+		};
+
+		const runtime = createInMemoryClineSessionRuntime({
+			createSessionHost: async () => fakeHost,
+			createMcpRuntimeService: createNoopMcpRuntimeService,
+		});
+
+		await runtime.startTaskSession({
+			taskId: "task-1",
+			cwd: "/tmp/worktree",
+			prompt: "Investigate startup",
+			providerId: "anthropic",
+			modelId: "claude-sonnet-4-6",
+			systemPrompt: "You are a helpful coding assistant.",
+		});
+		const sessionId = runtime.getTaskSessionId("task-1");
+
+		await runtime.abortTaskSession("task-1");
+
+		expect(fakeHost.abort).toHaveBeenCalledWith(sessionId);
+		expect(pendingPrompts.list).toHaveBeenCalledWith({ sessionId });
+		expect(pendingPrompts.delete).toHaveBeenCalledWith({ sessionId, promptId: "prompt-1" });
+		expect(pendingPrompts.delete).toHaveBeenCalledWith({ sessionId, promptId: "prompt-2" });
+	});
+
 	it("disables SDK MCP settings auto-load when Kanban injects MCP tools", async () => {
 		const fakeHost = {
 			start: vi.fn(async (input: { config?: { sessionId?: string } }) => ({
@@ -1474,7 +1527,6 @@ describe("InMemoryClineSessionRuntime", () => {
 			clineContextCompaction: {
 				enabled: true,
 				strategy: "agentic",
-				reserveTokens: 40_000,
 				preserveRecentTokens: 12_000,
 			},
 		});
@@ -1484,7 +1536,6 @@ describe("InMemoryClineSessionRuntime", () => {
 					compaction: {
 						enabled: true,
 						strategy: "agentic",
-						reserveTokens: 40_000,
 						preserveRecentTokens: 12_000,
 					},
 				}),
@@ -1523,7 +1574,6 @@ describe("InMemoryClineSessionRuntime", () => {
 			clineContextCompaction: {
 				enabled: false,
 				strategy: "basic",
-				reserveTokens: null,
 				preserveRecentTokens: null,
 			},
 		});

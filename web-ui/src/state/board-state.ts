@@ -99,10 +99,12 @@ function normalizeTaskImages(rawImages: unknown): TaskImage[] | undefined {
 
 function normalizeTaskClineReasoningEffort(rawReasoningEffort: unknown): RuntimeClineReasoningEffort | undefined {
 	if (
+		rawReasoningEffort === "minimal" ||
 		rawReasoningEffort === "low" ||
 		rawReasoningEffort === "medium" ||
 		rawReasoningEffort === "high" ||
-		rawReasoningEffort === "xhigh"
+		rawReasoningEffort === "xhigh" ||
+		rawReasoningEffort === "max"
 	) {
 		return rawReasoningEffort;
 	}

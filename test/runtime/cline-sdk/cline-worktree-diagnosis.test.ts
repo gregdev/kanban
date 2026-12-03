@@ -25,7 +25,7 @@ function createSpawnEnoentError(executable = "/bin/bash"): Error & { code: strin
 	return error;
 }
 
-// @clinebot/core's bash executor throws this: the spawn error re-wrapped into a
+// @cline/core's bash executor throws this: the spawn error re-wrapped into a
 // plain Error, so `code`/`path`/`syscall` are gone by the time Kanban sees it.
 function createSdkWrappedSpawnError(executable = "/bin/bash"): Error {
 	return new Error(`Failed to execute command: spawn ${executable} ENOENT`);

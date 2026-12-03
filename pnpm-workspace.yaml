@@ -46,7 +46,7 @@ verifyDepsBeforeRun: false
 overrides:
   protobufjs: ">=7.6.1 <8"
   # Must stay on 3.x: simple-git 4.x dropped the default export that
-  # @clinebot/core imports.
+  # @cline/core imports.
   simple-git: ">=3.36.0 <4"
   fast-uri: ">=3.1.5 <4"
   hono: ">=4.12.34 <5"
@@ -64,7 +64,7 @@ overrides:
   # `@vitest/runner` can record OTel spans when an app already instruments
   # itself. `autoInstallPeers: true` therefore installs a copy per importer and
   # resolves the range to whatever is newest in *that* graph: the root graph
-  # already carries 1.9.1 (pulled by `@clinebot/core`/`@sentry/node`, whose OTel
+  # already carries 1.9.1 (pulled by `@cline/core`/`@sentry/node`, whose OTel
   # SDK peers cap at `<1.10.0`), while `web-ui` - which reaches OTel only
   # through `@sentry/react` - got 1.10.0. pnpm keys a peer-suffixed package
   # directory on the peer versions, so that difference alone produced two

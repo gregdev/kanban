@@ -118,7 +118,6 @@ function createRuntimeConfig(overrides: Partial<RuntimeConfigState> = {}): Runti
 		clineContextCompaction: {
 			enabled: true,
 			strategy: "agentic",
-			reserveTokens: null,
 			preserveRecentTokens: null,
 		},
 		...overrides,

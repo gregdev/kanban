@@ -8,14 +8,12 @@
 // their own.
 import { z } from "zod";
 
-/** Compaction strategies supported by `@clinebot/core` (`CoreCompactionStrategy`). */
+/** Compaction strategies supported by `@cline/core` (`CoreCompactionStrategy`). */
 export const runtimeClineContextCompactionStrategySchema = z.enum(["agentic", "basic"]);
 export type RuntimeClineContextCompactionStrategy = z.infer<typeof runtimeClineContextCompactionStrategySchema>;
 
 export const DEFAULT_CLINE_CONTEXT_COMPACTION_ENABLED = true;
 export const DEFAULT_CLINE_CONTEXT_COMPACTION_STRATEGY: RuntimeClineContextCompactionStrategy = "agentic";
-export const MIN_CLINE_CONTEXT_COMPACTION_RESERVE_TOKENS = 1_000;
-export const MAX_CLINE_CONTEXT_COMPACTION_RESERVE_TOKENS = 1_000_000;
 export const MIN_CLINE_CONTEXT_COMPACTION_PRESERVE_RECENT_TOKENS = 1_000;
 export const MAX_CLINE_CONTEXT_COMPACTION_PRESERVE_RECENT_TOKENS = 1_000_000;
 
@@ -23,27 +21,24 @@ export interface RuntimeClineContextCompactionConfig {
 	enabled: boolean;
 	strategy: RuntimeClineContextCompactionStrategy;
 	/**
-	 * Tokens held back from the model window: compaction triggers once the
-	 * request exceeds `contextWindow - reserveTokens`. `null` keeps the SDK's
-	 * default threshold ratio, which is what makes the trigger scale with
-	 * per-model context windows.
+	 * Recent tokens the summariser keeps verbatim. `null` keeps the SDK default.
+	 *
+	 * The SDK's own trigger (`thresholdRatio`, 0.95 of the model's input budget)
+	 * is a fixed constant as of `@cline/core` 0.2.x - the old `reserveTokens`
+	 * knob no longer exists there, so Kanban does not model it either.
 	 */
-	reserveTokens: number | null;
-	/** Recent tokens the summariser keeps verbatim. `null` keeps the SDK default. */
 	preserveRecentTokens: number | null;
 }
 
 export const DEFAULT_RUNTIME_CLINE_CONTEXT_COMPACTION_CONFIG: RuntimeClineContextCompactionConfig = {
 	enabled: DEFAULT_CLINE_CONTEXT_COMPACTION_ENABLED,
 	strategy: DEFAULT_CLINE_CONTEXT_COMPACTION_STRATEGY,
-	reserveTokens: null,
 	preserveRecentTokens: null,
 };
 
 export const runtimeClineContextCompactionConfigSchema = z.object({
 	enabled: z.boolean(),
 	strategy: runtimeClineContextCompactionStrategySchema,
-	reserveTokens: z.number().int().nullable(),
 	preserveRecentTokens: z.number().int().nullable(),
 });
 export type RuntimeClineContextCompactionConfigPayload = z.infer<typeof runtimeClineContextCompactionConfigSchema>;
@@ -55,7 +50,6 @@ export type RuntimeClineContextCompactionConfigPayload = z.infer<typeof runtimeC
 export const runtimeClineContextCompactionConfigPatchSchema = z.object({
 	enabled: z.boolean().optional(),
 	strategy: runtimeClineContextCompactionStrategySchema.optional(),
-	reserveTokens: z.number().int().nullable().optional(),
 	preserveRecentTokens: z.number().int().nullable().optional(),
 });
 export type RuntimeClineContextCompactionConfigPatch = z.infer<typeof runtimeClineContextCompactionConfigPatchSchema>;
@@ -86,12 +80,6 @@ export function normalizeRuntimeClineContextCompactionConfig(
 	return {
 		enabled: typeof record.enabled === "boolean" ? record.enabled : fallback.enabled,
 		strategy: record.strategy === "agentic" || record.strategy === "basic" ? record.strategy : fallback.strategy,
-		reserveTokens: normalizeTokenBudget(
-			record.reserveTokens,
-			MIN_CLINE_CONTEXT_COMPACTION_RESERVE_TOKENS,
-			MAX_CLINE_CONTEXT_COMPACTION_RESERVE_TOKENS,
-			fallback.reserveTokens,
-		),
 		preserveRecentTokens: normalizeTokenBudget(
 			record.preserveRecentTokens,
 			MIN_CLINE_CONTEXT_COMPACTION_PRESERVE_RECENT_TOKENS,
@@ -108,7 +96,6 @@ export function areRuntimeClineContextCompactionConfigsEqual(
 	return (
 		left.enabled === right.enabled &&
 		left.strategy === right.strategy &&
-		left.reserveTokens === right.reserveTokens &&
 		left.preserveRecentTokens === right.preserveRecentTokens
 	);
 }
@@ -131,9 +118,6 @@ export function toPersistedRuntimeClineContextCompactionConfig(
 	}
 	if (config.strategy !== DEFAULT_RUNTIME_CLINE_CONTEXT_COMPACTION_CONFIG.strategy) {
 		patch.strategy = config.strategy;
-	}
-	if (config.reserveTokens !== DEFAULT_RUNTIME_CLINE_CONTEXT_COMPACTION_CONFIG.reserveTokens) {
-		patch.reserveTokens = config.reserveTokens;
 	}
 	if (config.preserveRecentTokens !== DEFAULT_RUNTIME_CLINE_CONTEXT_COMPACTION_CONFIG.preserveRecentTokens) {
 		patch.preserveRecentTokens = config.preserveRecentTokens;

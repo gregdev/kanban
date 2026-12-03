@@ -1,4 +1,4 @@
-import type { ToolApprovalRequest, ToolApprovalResult } from "@clinebot/core";
+import type { ToolApprovalRequest, ToolApprovalResult } from "@cline/core";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { ClineRuntimeSetup } from "../../../src/cline-sdk/cline-runtime-setup";
 import { ClineSessionConfigUnavailableError } from "../../../src/cline-sdk/cline-session-errors";
@@ -434,8 +434,10 @@ function createPersistedSessionHost(store: FakePersistedSessionStore) {
 				interactive: true,
 				provider: input.config.providerId,
 				model: input.config.modelId,
-				cwd: input.config.cwd,
-				workspaceRoot: input.config.cwd,
+				// `cwd` is optional on the 0.2.x start input because the host
+				// resolves it; the persisted record still requires it.
+				cwd: input.config.cwd ?? process.cwd(),
+				workspaceRoot: input.config.cwd ?? process.cwd(),
 				enableTools: true,
 				enableSpawn: false,
 				enableTeams: false,
@@ -2219,7 +2221,6 @@ describe("InMemoryClineTaskSessionService", () => {
 			clineContextCompaction: {
 				enabled: false,
 				strategy: "basic",
-				reserveTokens: null,
 				preserveRecentTokens: null,
 			},
 		});

@@ -82,7 +82,7 @@ vi.mock("../../../src/workspace/turn-checkpoints.js", () => ({
 	captureTaskTurnCheckpoint: turnCheckpointMocks.captureTaskTurnCheckpoint,
 }));
 
-vi.mock("@clinebot/core", () => ({
+vi.mock("@cline/core", () => ({
 	addLocalProvider: oauthMocks.addLocalProvider,
 	ensureCustomProvidersLoaded: oauthMocks.ensureCustomProvidersLoaded,
 	getLocalProviderModels: localProviderMocks.getLocalProviderModels,
@@ -213,7 +213,6 @@ function createRuntimeConfigState(): RuntimeConfigState {
 		clineContextCompaction: {
 			enabled: true,
 			strategy: "agentic",
-			reserveTokens: null,
 			preserveRecentTokens: null,
 		},
 		globalConfigPath: "/tmp/global-config.json",
@@ -1738,7 +1737,6 @@ describe("createRuntimeApi startTaskSession", () => {
 			clineContextCompaction: {
 				enabled: true,
 				strategy: "agentic",
-				reserveTokens: null,
 				preserveRecentTokens: null,
 			},
 		});

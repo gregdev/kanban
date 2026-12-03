@@ -1,4 +1,4 @@
-import { createDefaultExecutors, createDefaultTools } from "@clinebot/core";
+import { createDefaultExecutors, createDefaultTools } from "@cline/core";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -126,7 +126,11 @@ describe("createClineSdkToolOverrides", () => {
 		const serialized = JSON.stringify(output);
 
 		expect(results[0]?.success).toBe(false);
-		expect(results[0]?.error).toContain("boom");
+		// @cline/core 0.2.x splits a failed command into a short `error` label and
+		// the full output (stdout plus `[stderr]`) in `result`, so the model still
+		// sees why the command failed.
+		expect(results[0]?.error).toBe("Command exited with code 1");
+		expect(serialized).toContain("boom");
 		expect(serialized).not.toContain("no longer exists");
 		expect(lines).toHaveLength(0);
 	});

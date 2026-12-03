@@ -79,6 +79,7 @@ describe("InMemoryClineMessageRepository", () => {
 						{
 							type: "tool_result",
 							tool_use_id: "tool-1",
+							name: "read_files",
 							content: "console.log('ready')",
 						},
 					],

@@ -19,10 +19,12 @@ const CLINE_MODEL_NAME_BY_ID: Record<string, string> = {
 
 export const CLINE_REASONING_EFFORT_OPTIONS: SearchSelectOption[] = [
 	{ value: "", label: "Default" },
+	{ value: "minimal", label: "Minimal" },
 	{ value: "low", label: "Low" },
 	{ value: "medium", label: "Medium" },
 	{ value: "high", label: "High" },
 	{ value: "xhigh", label: "Extra high" },
+	{ value: "max", label: "Max" },
 ];
 
 export interface BuildClineAgentModelPickerOptionsResult {

@@ -44,7 +44,7 @@
           {
             "patterns": [
               {
-                "group": ["@clinebot/core", "@clinebot/core/**"],
+                "group": ["@cline/core", "@cline/core/**"],
                 "message": "Import Cline SDK packages only through src/cline-sdk/sdk-provider-boundary.ts or src/cline-sdk/sdk-runtime-boundary.ts."
               }
             ]

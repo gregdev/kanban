@@ -24,13 +24,13 @@ import {
 	type ToolApprovalResult,
 	type ToolExecutors,
 	type UserInstructionConfigService,
-} from "@clinebot/core";
+} from "@cline/core";
 import { CLINE_BUILTIN_SLASH_COMMANDS } from "./cline-slash-commands";
 import { getCliTelemetryService } from "./cline-telemetry-service";
 import { diagnoseMissingWorktreeFailure } from "./cline-worktree-diagnosis";
 import type { WorktreeFailureLog } from "./cline-worktree-failure-log";
 
-export { TelemetryLoggerSink, TelemetryService } from "@clinebot/core";
+export { TelemetryLoggerSink, TelemetryService } from "@cline/core";
 export type {
 	AgentAfterToolResult,
 	AgentHooks,
@@ -42,7 +42,7 @@ export type {
 	MessageWithMetadata,
 	ToolResultContent,
 	ToolUseContent,
-} from "@clinebot/shared";
+} from "@cline/shared";
 
 export type ClineSdkSessionHost = ClineCore;
 export type ClineSdkBasicLogger = BasicLogger;
@@ -160,7 +160,7 @@ function createClineSdkReadFilesTool(options: CreateClineSdkToolOverridesOptions
  * Build the SDK `run_commands` tool with an explicit command timeout and
  * worktree-aware spawn failures.
  *
- * Why the timeout override exists: @clinebot/core 0.0.38 hard-codes a 30s
+ * Why the timeout override exists: @cline/core 0.0.38 hard-codes a 30s
  * timeout in both the tool wrapper (`bashTimeoutMs`) and the process executor
  * (`timeoutMs`), and exposes no session-level setting for either. The SDK tool
  * factory already accepts the knob, so this reuses the SDK factories instead of
@@ -170,7 +170,7 @@ function createClineSdkReadFilesTool(options: CreateClineSdkToolOverridesOptions
  * `spawn /bin/bash ENOENT`, which reads as a dead shell executor. See
  * cline-worktree-diagnosis.
  *
- * TODO: drop the timeout override once @clinebot/core threads `bashTimeoutMs`
+ * TODO: drop the timeout override once @cline/core threads `bashTimeoutMs`
  * through `CoreSessionConfig` / `LocalRuntimeStartOptions`.
  */
 function createClineSdkRunCommandsTool(options: CreateClineSdkToolOverridesOptions): ClineSdkExtraTool | null {

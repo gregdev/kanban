@@ -53,7 +53,7 @@ const KANBAN_VERSION = typeof packageJson.version === "string" ? packageJson.ver
 /*
 	Telemetry dependencies are loaded lazily.
 
-	`@sentry/node` and `@clinebot/core` together add roughly a second of module
+	`@sentry/node` and `@cline/core` together add roughly a second of module
 	evaluation to every process that imports them. Command-style invocations
 	(`kanban task ...`, `kanban hooks ...`, `--help`, `--version`) never emit
 	telemetry on the happy path, yet they used to pay that cost on every spawn.

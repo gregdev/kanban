@@ -33,31 +33,31 @@ git log --oneline --no-merges
 
 ### 3. Check for Cline SDK version changes
 
-Compare the `@clinebot/core` version in `package.json` at the last tag vs HEAD:
+Compare the `@cline/core` version in `package.json` at the last tag vs HEAD:
 
 ```bash
-git show <last-tag>:package.json  # extract @clinebot/core version
-cat package.json                   # extract current @clinebot/core version
+git show <last-tag>:package.json  # extract @cline/core version
+cat package.json                   # extract current @cline/core version
 ```
 
 If the version changed, gather the SDK changelog to include in the release notes:
 
 1. Look up the git commit hash for both the old and new versions:
    ```bash
-   npm view @clinebot/core@<old-version> gitHead
-   npm view @clinebot/core@<new-version> gitHead
+   npm view @cline/core@<old-version> gitHead
+   npm view @cline/core@<new-version> gitHead
    ```
    If `gitHead` is not available for the new version, use the commit from the SDK repo's version bump commit instead (e.g. search for "Cline SDK <version>" in the commit log).
 
-2. Get the commits between those two hashes from the SDK repo (`cline/sdk-wip`):
+2. Get the commits between those two hashes from the SDK repo (`cline/cline`, `sdk/` directory - the SDK lived in `cline/sdk-wip` before the 0.2.x move to the `@cline` scope):
    ```bash
-   gh api "repos/cline/sdk-wip/compare/<old-hash>...<new-hash>" --jq '.commits[] | "\(.sha[0:7]) \(.commit.message | split("\n")[0])"'
+   gh api "repos/cline/cline/compare/<old-hash>...<new-hash>" --jq '.commits[] | "\(.sha[0:7]) \(.commit.message | split("\n")[0])"'
    ```
 
 3. Filter to user-facing changes only (same inclusion/exclusion rules as step 4 below). For commits with unclear messages, read the full commit from the SDK repo to understand what changed.
 
 4. Incorporate SDK changes into the changelog draft in step 4 as a single bullet point summarizing the version bump and its notable changes, e.g.:
-   - Updated Cline SDK from 0.0.X to 0.0.Y, which includes: <comma-separated list of notable changes>
+   - Updated Cline SDK from X.Y.Z to A.B.C, which includes: <comma-separated list of notable changes>
 
 ### 4. Curate the changelog
 

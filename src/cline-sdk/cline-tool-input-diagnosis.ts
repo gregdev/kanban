@@ -2,7 +2,7 @@
 //
 // Providers occasionally emit malformed JSON for tool arguments (a single
 // backslash where JSON needs two, or an unescaped quote inside a string).
-// `@clinebot/agents` rejects the call before it executes and hands the model a
+// `@cline/agents` rejects the call before it executes and hands the model a
 // serialised `{"error":"..."}` object, which the model rarely acts on: two of
 // the four observed failures in task 05762 needed a second attempt. Naming the
 // offending construct and its position makes the retry succeed first time.

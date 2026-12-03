@@ -50,8 +50,6 @@ export interface AdvancedSettingsDraft {
 	 */
 	transcriptRetentionDays: string;
 	/** Empty string means "keep the SDK default" and persists as `null`. */
-	compactionReserveTokens: string;
-	/** Empty string means "keep the SDK default" and persists as `null`. */
 	compactionPreserveRecentTokens: string;
 }
 
@@ -67,7 +65,6 @@ export function createEmptyAdvancedSettingsDraft(): AdvancedSettingsDraft {
 		terminalScrollbackLines: String(DEFAULT_TERMINAL_SCROLLBACK_LINES),
 		taskTitleMaxChars: String(DEFAULT_TASK_TITLE_MAX_CHARS),
 		transcriptRetentionDays: String(DEFAULT_TRANSCRIPT_RETENTION_DAYS),
-		compactionReserveTokens: "",
 		compactionPreserveRecentTokens: "",
 	};
 }
@@ -96,7 +93,6 @@ export function createAdvancedSettingsDraft(config: RuntimeConfigResponse | null
 		terminalScrollbackLines: String(config?.terminalScrollbackLines ?? DEFAULT_TERMINAL_SCROLLBACK_LINES),
 		taskTitleMaxChars: String(config?.taskTitleMaxChars ?? DEFAULT_TASK_TITLE_MAX_CHARS),
 		transcriptRetentionDays: String(config?.transcriptRetentionDays ?? DEFAULT_TRANSCRIPT_RETENTION_DAYS),
-		compactionReserveTokens: compactionTokensToDraft(config?.clineContextCompaction?.reserveTokens),
 		compactionPreserveRecentTokens: compactionTokensToDraft(config?.clineContextCompaction?.preserveRecentTokens),
 	};
 }

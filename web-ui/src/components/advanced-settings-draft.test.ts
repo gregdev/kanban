@@ -27,7 +27,6 @@ describe("createAdvancedSettingsDraft", () => {
 			clineContextCompaction: {
 				enabled: true,
 				strategy: "agentic",
-				reserveTokens: 60_000,
 				preserveRecentTokens: null,
 			},
 		} as unknown as RuntimeConfigResponse);
@@ -39,7 +38,6 @@ describe("createAdvancedSettingsDraft", () => {
 		]);
 		expect(draft.dependencyHandoffContextEnabled).toBe(false);
 		expect(draft.transcriptRetentionDays).toBe("0");
-		expect(draft.compactionReserveTokens).toBe("60000");
 		// A null budget is an empty field, so it stays "keep the SDK default".
 		expect(draft.compactionPreserveRecentTokens).toBe("");
 	});

@@ -22,7 +22,7 @@ import type {
 export const KANBAN_CLINE_START_CONFIG_METADATA_KEY = "kanbanStartConfig";
 
 const TASK_SESSION_MODES: readonly RuntimeTaskSessionMode[] = ["act", "plan"];
-const REASONING_EFFORTS: readonly RuntimeClineReasoningEffort[] = ["low", "medium", "high", "xhigh"];
+const REASONING_EFFORTS: readonly RuntimeClineReasoningEffort[] = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
 export interface PersistedClineStartConfig {
 	taskId: string;

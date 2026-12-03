@@ -749,9 +749,10 @@ describe("applyClineSessionEvent", () => {
 					metadata: {
 						kind: "auto_compaction",
 						reason: "auto_compaction",
+						phase: "started",
 						iteration: 3,
 						triggerTokens: 190_000,
-						contextWindowTokens: 200_000,
+						maxInputTokens: 200_000,
 					},
 				},
 			},
@@ -761,7 +762,9 @@ describe("applyClineSessionEvent", () => {
 
 		expect(result.messages).toHaveLength(1);
 		expect(result.messages[0]?.role).toBe("status");
-		expect(result.messages[0]?.content).toBe("Compacting conversation context (threshold 190000 of 200000 tokens).");
+		expect(result.messages[0]?.content).toBe(
+			"Compacting conversation context (threshold 190000 of 200000 input tokens).",
+		);
 		expect(result.messages[0]?.meta?.reason).toBe("auto_compaction");
 		expect(result.messages[0]?.meta?.displayRole).toBe("status");
 		// A compaction notice is informational: it must not emit a summary patch,
@@ -774,6 +777,31 @@ describe("applyClineSessionEvent", () => {
 		// still one compaction and must stay one transcript line.
 		const duplicate = applyEvent({ entry, event: noticeEvent });
 		expect(duplicate.messages).toHaveLength(0);
+		expect(entry.messages).toHaveLength(1);
+
+		// 0.2.x also reports the compaction's terminal phases as notices with the
+		// same reason. They add nothing the reader needs, so they are dropped
+		// rather than appending a second "Compacting conversation context." line.
+		for (const phase of ["completed", "skipped"] as const) {
+			const terminal = applyEvent({
+				entry,
+				event: {
+					type: "agent_event",
+					payload: {
+						sessionId: "session-1",
+						event: {
+							type: "notice",
+							noticeType: "status",
+							displayRole: "status",
+							message: `auto-compaction-${phase}`,
+							reason: "auto_compaction",
+							metadata: { kind: "auto_compaction", reason: "auto_compaction", phase, iteration: 3 },
+						},
+					},
+				},
+			});
+			expect(terminal.messages).toHaveLength(0);
+		}
 		expect(entry.messages).toHaveLength(1);
 	});
 

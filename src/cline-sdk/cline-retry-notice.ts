@@ -1,6 +1,6 @@
 // Turns the SDK's recoverable `agent_error` diagnostics into one-line notices.
 //
-// `@clinebot/core`'s mistake tracker reports a failed turn by emitting an error
+// `@cline/core`'s mistake tracker reports a failed turn by emitting an error
 // event whose message is an internal diagnostic, for example:
 //
 //   1 tool call(s) failed: [search_codebase] {"error":"Tool call search_codebase

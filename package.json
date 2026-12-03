@@ -95,8 +95,8 @@
 		"@rolldown/binding-linux-x64-gnu": "1.0.0-rc.9"
 	},
 	"dependencies": {
-		"@clinebot/core": "^0.0.38",
-		"@clinebot/shared": "^0.0.38",
+		"@cline/core": "^0.2.2",
+		"@cline/shared": "^0.2.2",
 		"@modelcontextprotocol/sdk": "^1.32.2",
 		"@sentry/node": "^10.78.0",
 		"@trpc/client": "^11.35.2",

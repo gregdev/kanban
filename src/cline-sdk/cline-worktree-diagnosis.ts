@@ -15,7 +15,7 @@ import { resolve } from "node:path";
 /** The only error code that can mean "the session cwd is gone". */
 const MISSING_PATH_ERROR_CODE = "ENOENT";
 
-// `@clinebot/core`'s bash executor replaces the spawn error with a plain
+// `@cline/core`'s bash executor replaces the spawn error with a plain
 // `Error("Failed to execute command: " + message)`, so `code`, `path` and
 // `syscall` are gone by the time Kanban sees it. Match only the spawn
 // signature, never arbitrary stderr: a command that prints ENOENT itself and

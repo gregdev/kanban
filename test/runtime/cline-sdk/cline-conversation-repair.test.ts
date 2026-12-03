@@ -41,6 +41,7 @@ describe("repairClinePersistedToolResults", () => {
 			{
 				type: "tool_result",
 				tool_use_id: "call_00_shPcwyAIWid0gsvd2AjS3789",
+				name: "read_files",
 				content: INTERRUPTED_TOOL_RESULT_TEXT,
 				is_error: true,
 			},
@@ -56,7 +57,7 @@ describe("repairClinePersistedToolResults", () => {
 			},
 			{
 				role: "user",
-				content: [{ type: "tool_result", tool_use_id: "tool-1", content: "ok" }],
+				content: [{ type: "tool_result", tool_use_id: "tool-1", name: "read_files", content: "ok" }],
 			},
 		];
 
@@ -74,7 +75,7 @@ describe("repairClinePersistedToolResults", () => {
 			},
 			{
 				role: "user",
-				content: [{ type: "tool_result", tool_use_id: "tool-1", content: "ok" }],
+				content: [{ type: "tool_result", tool_use_id: "tool-1", name: "read_files", content: "ok" }],
 			},
 		];
 
@@ -82,10 +83,11 @@ describe("repairClinePersistedToolResults", () => {
 
 		expect(repaired).toHaveLength(2);
 		expect(readContentBlocks(repaired[1] as ClineSdkPersistedMessage)).toEqual([
-			{ type: "tool_result", tool_use_id: "tool-1", content: "ok" },
+			{ type: "tool_result", tool_use_id: "tool-1", name: "read_files", content: "ok" },
 			{
 				type: "tool_result",
 				tool_use_id: "tool-2",
+				name: "run_commands",
 				content: INTERRUPTED_TOOL_RESULT_TEXT,
 				is_error: true,
 			},
@@ -96,7 +98,7 @@ describe("repairClinePersistedToolResults", () => {
 		const messages: ClineSdkPersistedMessage[] = [
 			{
 				role: "user",
-				content: [{ type: "tool_result", tool_use_id: "missing-tool", content: "stale" }],
+				content: [{ type: "tool_result", tool_use_id: "missing-tool", name: "read_files", content: "stale" }],
 			},
 			{ role: "assistant", content: "Recovered response" },
 		];

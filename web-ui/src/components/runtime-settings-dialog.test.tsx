@@ -240,7 +240,6 @@ const savedAdvancedConfig = {
 	clineContextCompaction: {
 		enabled: true,
 		strategy: "agentic",
-		reserveTokens: null,
 		preserveRecentTokens: null,
 	},
 } as unknown as RuntimeConfigResponse;
@@ -513,7 +512,7 @@ describe("RuntimeSettingsDialog", () => {
 		// budget never materializes as an explicit value.
 		expect(runtimeConfigSaveMock).toHaveBeenCalledWith(
 			expect.objectContaining({
-				clineContextCompaction: { enabled: false, reserveTokens: null, preserveRecentTokens: null },
+				clineContextCompaction: { enabled: false, preserveRecentTokens: null },
 			}),
 		);
 	});
@@ -530,7 +529,6 @@ describe("RuntimeSettingsDialog", () => {
 							clineContextCompaction: {
 								enabled: false,
 								strategy: "agentic",
-								reserveTokens: null,
 								preserveRecentTokens: null,
 							},
 						} as RuntimeConfigResponse
@@ -634,11 +632,11 @@ describe("RuntimeSettingsDialog", () => {
 			findSwitchByAriaLabel(document.body, "Send handoff context to linked tasks")?.click();
 		});
 
-		const reserveInput = document.getElementById("runtime-settings-compaction-reserve-tokens");
-		expect(reserveInput).toBeInstanceOf(HTMLInputElement);
+		const preserveInput = document.getElementById("runtime-settings-compaction-preserve-recent-tokens");
+		expect(preserveInput).toBeInstanceOf(HTMLInputElement);
 		await act(async () => {
-			if (reserveInput) {
-				setInputValue(reserveInput as HTMLInputElement, "60000");
+			if (preserveInput) {
+				setInputValue(preserveInput as HTMLInputElement, "60000");
 			}
 		});
 
@@ -658,8 +656,7 @@ describe("RuntimeSettingsDialog", () => {
 				dependencyHandoffContextEnabled: true,
 				clineContextCompaction: {
 					enabled: true,
-					reserveTokens: 60000,
-					preserveRecentTokens: null,
+					preserveRecentTokens: 60_000,
 				},
 			}),
 		);
@@ -752,7 +749,6 @@ describe("RuntimeSettingsDialog", () => {
 							clineContextCompaction: {
 								enabled: true,
 								strategy: "agentic",
-								reserveTokens: 60_000,
 								preserveRecentTokens: 8_000,
 							},
 						} as RuntimeConfigResponse
@@ -762,16 +758,13 @@ describe("RuntimeSettingsDialog", () => {
 			);
 		});
 
-		const reserveInput = document.getElementById("runtime-settings-compaction-reserve-tokens") as HTMLInputElement;
 		const preserveInput = document.getElementById(
 			"runtime-settings-compaction-preserve-recent-tokens",
 		) as HTMLInputElement;
-		expect(reserveInput?.value).toBe("60000");
 		expect(preserveInput?.value).toBe("8000");
 		expect(findButtonByText(document.body, "Save")?.disabled).toBe(true);
 
 		await act(async () => {
-			setInputValue(reserveInput, "");
 			setInputValue(preserveInput, "");
 		});
 
@@ -783,7 +776,7 @@ describe("RuntimeSettingsDialog", () => {
 
 		expect(runtimeConfigSaveMock).toHaveBeenCalledWith(
 			expect.objectContaining({
-				clineContextCompaction: { enabled: true, reserveTokens: null, preserveRecentTokens: null },
+				clineContextCompaction: { enabled: true, preserveRecentTokens: null },
 			}),
 		);
 	});

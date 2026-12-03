@@ -4,7 +4,7 @@
 
 import { readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import * as ClineCore from "@clinebot/core";
+import * as ClineCore from "@cline/core";
 import {
 	addLocalProvider,
 	type ClineAccountBalance,
@@ -14,12 +14,6 @@ import {
 	type ClineOrganization,
 	type CreateMcpToolsOptions,
 	createMcpTools,
-	DEFAULT_EXTERNAL_IDCS_CLIENT_ID,
-	DEFAULT_EXTERNAL_IDCS_SCOPES,
-	DEFAULT_EXTERNAL_IDCS_URL,
-	DEFAULT_INTERNAL_IDCS_CLIENT_ID,
-	DEFAULT_INTERNAL_IDCS_SCOPES,
-	DEFAULT_INTERNAL_IDCS_URL,
 	ensureCustomProvidersLoaded,
 	getLocalProviderModels,
 	getValidClineCredentials,
@@ -35,8 +29,8 @@ import {
 	resolveProviderConfig,
 	completeClineDeviceAuth as sdkCompleteClineDeviceAuth,
 	startClineDeviceAuth as sdkStartClineDeviceAuth,
-} from "@clinebot/core";
-import type { AgentTool } from "@clinebot/shared";
+} from "@cline/core";
+import type { AgentTool } from "@cline/shared";
 
 export type ManagedClineOauthProviderId = "cline" | "oca" | "openai-codex";
 export type SdkReasoningEffort = NonNullable<NonNullable<ProviderSettings["reasoning"]>["effort"]>;
@@ -205,27 +199,15 @@ type SdkResolvedProviderConfig = Awaited<ReturnType<typeof resolveProviderConfig
 type SdkResolvedProviderModel = NonNullable<NonNullable<SdkResolvedProviderConfig>["knownModels"]>[string];
 type SdkProviderConfig = ReturnType<ProviderSettingsManager["getProviderConfig"]>;
 
-function buildOcaOauthConfig(baseUrl: string | null | undefined): OcaOAuthProviderOptions | undefined {
+function buildOcaOauthOptions(baseUrl: string | null | undefined): OcaOAuthProviderOptions {
 	const normalizedBaseUrl = baseUrl?.trim() ?? "";
-	if (!normalizedBaseUrl) {
-		return undefined;
-	}
+	// The IDCS endpoints/client ids are SDK internals as of @cline/core 0.2.x:
+	// `getValidOcaCredentials` / `loginOcaOAuth` merge whatever the caller omits
+	// with the SDK's own defaults, and the SDK's provider-auth registry passes
+	// exactly this shape. Kanban only chooses the mode, derived from the base URL
+	// the user configured.
 	return {
 		mode: normalizedBaseUrl.includes("code-internal") ? "internal" : "external",
-		config: {
-			internal: {
-				clientId: DEFAULT_INTERNAL_IDCS_CLIENT_ID,
-				idcsUrl: DEFAULT_INTERNAL_IDCS_URL,
-				scopes: DEFAULT_INTERNAL_IDCS_SCOPES,
-				baseUrl: normalizedBaseUrl,
-			},
-			external: {
-				clientId: DEFAULT_EXTERNAL_IDCS_CLIENT_ID,
-				idcsUrl: DEFAULT_EXTERNAL_IDCS_URL,
-				scopes: DEFAULT_EXTERNAL_IDCS_SCOPES,
-				baseUrl: normalizedBaseUrl,
-			},
-		},
 	};
 }
 
@@ -247,7 +229,7 @@ export async function refreshManagedOauthCredentials(input: {
 		const credentials = await getValidOcaCredentials(
 			input.currentCredentials,
 			undefined,
-			buildOcaOauthConfig(input.baseUrl),
+			buildOcaOauthOptions(input.baseUrl),
 		);
 		return credentials ?? null;
 	}
@@ -272,7 +254,7 @@ export async function loginManagedOauthProvider(input: {
 
 	if (input.providerId === "oca") {
 		return await loginOcaOAuth({
-			...(buildOcaOauthConfig(input.baseUrl) ?? { mode: "external" as const }),
+			...buildOcaOauthOptions(input.baseUrl),
 			callbacks: input.callbacks,
 		});
 	}
@@ -347,10 +329,12 @@ function mergeSdkProviderModels(models: SdkProviderModel[]): SdkProviderModel[] 
 	return [...modelById.values()];
 }
 
-// Temporary compatibility path for @clinebot/core 0.0.36. Once the SDK makes
-// getLocalProviderModels honor loadLatestOnInit and applies live catalog lookups
-// through resolveProviderModelCatalogKeys, replace this with a single SDK call
-// using CLINE_MODEL_CATALOG_DEFAULTS.
+// Extra catalog pass for provider aliases. `@cline/core` 0.2.x does accept
+// `getLocalProviderModels(providerId, config, { loadLatest })`, but the model
+// picker also needs the live catalog models behind every alias that
+// `resolveProviderModelCatalogKeys` maps to this provider, which one
+// `getLocalProviderModels` call does not return. Re-check this pair whenever the
+// SDK grows a single call that resolves live catalog models per provider.
 async function listRefreshedCatalogProviderModels(
 	providerId: string,
 	config: SdkProviderConfig,
@@ -655,7 +639,7 @@ export function saveSdkProviderSettings(input: SaveSdkProviderSettingsInput): vo
 export function createSdkInMemoryMcpManager(options: SdkMcpManagerOptions): SdkMcpManager {
 	const managerConstructor = InMemoryMcpManager;
 	if (!managerConstructor) {
-		throw new Error("InMemoryMcpManager is not available from @clinebot/core/node.");
+		throw new Error("InMemoryMcpManager is not available from @cline/core.");
 	}
 	return new managerConstructor(options);
 }
@@ -705,7 +689,7 @@ export async function fetchSdkClineUserRemoteConfig(
 ): Promise<SdkUserRemoteConfigResponse | null> {
 	const accountServiceConstructor = ClineAccountService;
 	if (!accountServiceConstructor) {
-		throw new Error("ClineAccountService is not available from @clinebot/core/node.");
+		throw new Error("ClineAccountService is not available from @cline/core.");
 	}
 	const accountService = new accountServiceConstructor({
 		apiBaseUrl: input.apiBaseUrl,

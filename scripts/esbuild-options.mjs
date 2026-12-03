@@ -4,8 +4,16 @@ import { fileURLToPath } from "node:url";
  * Runtime externals. `node-pty` is a native addon with a compiled binding
  * and a spawn-helper binary that must live on disk, so it can't be bundled.
  * Everything else esbuild can inline.
+ *
+ * `@cline/core/services/feature-flags/posthog` is the one SDK subpath that must
+ * stay out of the bundle: it statically imports `posthog-node`, which upstream
+ * declares as an *optional* peer (only used for remote feature flags when
+ * `TELEMETRY_SERVICE_API_KEY` is set). Inlining it would turn a missing optional
+ * peer into a top-level import in `dist/cli.js`, i.e. a hard startup failure for
+ * everyone. Kept external, the SDK's own `await import(...)` stays dynamic and
+ * its `catch` degrades to "flag off" when the package is absent.
  */
-export const external = ["node-pty"];
+export const external = ["node-pty", "@cline/core/services/feature-flags/posthog"];
 
 /** Bake OTEL telemetry env vars into the bundle at build time. */
 export const define = {

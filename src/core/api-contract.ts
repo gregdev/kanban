@@ -98,7 +98,11 @@ export const runtimeTaskAutoReviewModeSchema = z.preprocess(
 );
 export type RuntimeTaskAutoReviewMode = z.infer<typeof runtimeTaskAutoReviewModeEnum>;
 
-export const runtimeClineReasoningEffortSchema = z.enum(["low", "medium", "high", "xhigh"]);
+// Mirrors the SDK's `ReasoningSettings["effort"]` (`@cline/core`) minus `none`,
+// which Kanban represents as "no override" instead. Keep the two in sync: the
+// value round-trips from provider settings into the model picker and back, so a
+// value the SDK accepts must be representable here or a save silently narrows it.
+export const runtimeClineReasoningEffortSchema = z.enum(["minimal", "low", "medium", "high", "xhigh", "max"]);
 export type RuntimeClineReasoningEffort = z.infer<typeof runtimeClineReasoningEffortSchema>;
 export const runtimeTaskClineSettingsSchema = z.object({
 	providerId: z.string().optional(),
@@ -114,7 +118,15 @@ export const runtimeTaskImageSchema = z.object({
 });
 export type RuntimeTaskImage = z.infer<typeof runtimeTaskImageSchema>;
 
-const runtimeLegacyTaskClineReasoningEffortSchema = z.enum(["default", "low", "medium", "high", "xhigh"]);
+const runtimeLegacyTaskClineReasoningEffortSchema = z.enum([
+	"default",
+	"minimal",
+	"low",
+	"medium",
+	"high",
+	"xhigh",
+	"max",
+]);
 
 function normalizeRuntimeTaskClineSettings(input: {
 	clineSettings?: RuntimeTaskClineSettings;

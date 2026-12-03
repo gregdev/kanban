@@ -51,7 +51,7 @@ If you remember nothing else, remember this:
                                 v                                v
 +-------------------------------+--+          +------------------+-------------------+
 | Worktrees and shell processes    |          | Published Cline SDK packages        |
-| per-task cwd, CLI agents, shell  |          | `@clinebot/core`, `@clinebot/agents`, `@clinebot/llms` |
+| per-task cwd, CLI agents, shell  |          | `@cline/core`, `@cline/agents`, `@cline/llms` |
 +----------------------------------+          | provider store, session host,       |
                                               | session artifact persistence         |
                                               +--------------------------------------+
@@ -253,7 +253,7 @@ runtime-api.ts
     |    sdk-provider-boundary.ts
     |        |
     |        v
-    |    @clinebot/core and @clinebot/llms provider store, catalog, OAuth helpers
+    |    @cline/core and @cline/llms provider store, catalog, OAuth helpers
     |
     v
 cline-task-session-service.ts
@@ -264,7 +264,7 @@ cline-task-session-service.ts
     |    sdk-runtime-boundary.ts
     |        |
     |        v
-    |    @clinebot/core session host and persisted session records, plus @clinebot/agents prompt helpers
+    |    @cline/core session host and persisted session records, plus @cline/agents prompt helpers
     |
     +--> cline-message-repository.ts
     |        |
@@ -395,8 +395,8 @@ GUI desktop builds separately append common tool dirs to `PATH` before starting 
 
 ### Native agent command timeout
 
-The native Cline agent runs shell commands through the SDK `run_commands` tool. `@clinebot/core`
-0.0.38 hard-codes a 30s timeout in both the tool wrapper and the spawned process executor, and
+The native Cline agent runs shell commands through the SDK `run_commands` tool. `@cline/core`
+0.2.2 hard-codes a 30s timeout in both the tool wrapper and the spawned process executor, and
 exposes no session-level setting for it. Kanban therefore owns the knob via
 `agentCommandTimeoutSec` in `~/.cline/kanban/config.json` (also surfaced as
 Settings -> General -> Command timeout when Cline is the selected agent):
@@ -537,7 +537,7 @@ These are the architectural rules that are most important to preserve.
 
 Some of the highest-value rules are enforced automatically by lint.
 
-- only the two SDK boundary modules may import directly from `@clinebot/*`
+- only the two SDK boundary modules may import directly from `@cline/*`
 - in the browser app, `createWorkspaceTrpcClient` is reserved for the runtime query helpers
 - the raw home agent session prefix should not be duplicated in app code
 

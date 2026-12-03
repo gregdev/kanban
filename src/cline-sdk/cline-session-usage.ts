@@ -6,7 +6,7 @@
 // shape. There is deliberately no local model -> context-window table: a model
 // the installed catalog does not know keeps `contextWindowTokens: null` and the
 // UI falls back to showing tokens instead of a percentage.
-import { accumulateUsageTotals, createInitialAccumulatedUsage } from "@clinebot/core";
+import { accumulateUsageTotals, createInitialAccumulatedUsage } from "@cline/core";
 import type { RuntimeTaskSessionUsage } from "../core/api-contract";
 
 /**

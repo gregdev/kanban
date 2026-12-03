@@ -20,9 +20,7 @@ import {
 import { DEFAULT_TASK_TITLE_MAX_CHARS, MAX_TASK_TITLE_MAX_CHARS, MIN_TASK_TITLE_MAX_CHARS } from "@runtime-task-title";
 import {
 	MAX_CLINE_CONTEXT_COMPACTION_PRESERVE_RECENT_TOKENS,
-	MAX_CLINE_CONTEXT_COMPACTION_RESERVE_TOKENS,
 	MIN_CLINE_CONTEXT_COMPACTION_PRESERVE_RECENT_TOKENS,
-	MIN_CLINE_CONTEXT_COMPACTION_RESERVE_TOKENS,
 } from "@runtime-context-compaction";
 import { AlertTriangle, ArrowDown, ArrowUp, Eye, EyeOff, Plus, X } from "lucide-react";
 import { useState, type ReactElement } from "react";
@@ -510,23 +508,14 @@ export function AdvancedSettingsSection({
 			{showCompactionTuning ? (
 				<div className="rounded-lg border border-border bg-surface-0 px-4 py-3 mb-4">
 					<h6 className="text-[12px] font-semibold uppercase tracking-wider text-text-secondary m-0 mb-1">
-						Context compaction budgets
+						Context compaction
 					</h6>
 					<p className={cn(HELP_CLASS_NAME, "mb-3")}>
-						Optional token budgets for the native Cline agent. Leave a field empty to keep the SDK default; an
-						empty field is saved as no override, not as zero.
+						The SDK compacts once a request reaches 0.95 of the model&apos;s input budget and always keeps the
+						most recent work verbatim. Leave the budget empty to keep the SDK default; an empty field is saved as
+						no override, not as zero.
 					</p>
 					<div className="grid grid-cols-2 gap-3">
-						<CompactionTokenField
-							id="runtime-settings-compaction-reserve-tokens"
-							label="Reserve tokens"
-							value={draft.compactionReserveTokens}
-							min={MIN_CLINE_CONTEXT_COMPACTION_RESERVE_TOKENS}
-							max={MAX_CLINE_CONTEXT_COMPACTION_RESERVE_TOKENS}
-							helperText="Tokens held back from the model window: compaction starts once a request would exceed the window minus this reserve. Empty keeps the SDK default threshold ratio of 0.95, so the trigger scales with each model's window instead of being pinned to a fixed reserve."
-							onChange={(compactionReserveTokens) => onChange({ compactionReserveTokens })}
-							disabled={disabled}
-						/>
 						<CompactionTokenField
 							id="runtime-settings-compaction-preserve-recent-tokens"
 							label="Preserve recent tokens"

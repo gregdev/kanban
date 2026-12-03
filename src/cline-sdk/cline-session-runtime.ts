@@ -69,6 +69,33 @@ interface ClineSessionHostBoundary {
 	): Promise<{ updated: boolean }>;
 	readMessages(sessionId: string): Promise<ClineSdkPersistedMessage[]>;
 	subscribe(listener: (event: unknown) => void): () => void;
+	/** Present on the real host; fakes in tests may omit it. */
+	pendingPrompts?: ClineSdkSessionHost["pendingPrompts"];
+}
+
+/**
+ * Drop prompts the SDK still has queued for a session that was just aborted.
+ *
+ * `@cline/core` 0.2.x only discards the queue when a drain happens to be in
+ * flight (`abort()` sets `aborting` and calls `discardQueue` conditionally), and
+ * `scheduleDrain` runs again on the next `enqueue`. A prompt queued before Stop
+ * would therefore be submitted by a later drain even though Kanban already
+ * marks it `deliveryState: "canceled"` in the transcript. Draining the queue
+ * here keeps the SDK's queue in agreement with what the UI shows.
+ */
+async function discardQueuedPrompts(sessionHost: ClineSessionHostBoundary, sessionId: string): Promise<void> {
+	const pendingPrompts = sessionHost.pendingPrompts;
+	if (!pendingPrompts) {
+		return;
+	}
+	try {
+		const queued = await pendingPrompts.list({ sessionId });
+		for (const prompt of queued) {
+			await pendingPrompts.delete({ sessionId, promptId: prompt.id });
+		}
+	} catch {
+		// Best-effort: a session with no live queue has nothing to discard.
+	}
 }
 
 function toSdkUserImages(images?: RuntimeTaskImage[]): string[] | undefined {
@@ -92,14 +119,17 @@ function toSdkUserImages(images?: RuntimeTaskImage[]): string[] | undefined {
  * Translate Kanban's normalized compaction preference into the SDK session
  * start config. Kanban's own default is explicit (enabled, `agentic`) so a
  * session never silently falls back to the SDK's non-summarising `basic`
- * strategy; `null` budgets are omitted so the SDK keeps its own defaults.
+ * strategy; a `null` budget is omitted so the SDK keeps its own default.
+ *
+ * `@cline/core` 0.2.x owns the trigger itself (`thresholdRatio`, a fixed 0.95 of
+ * the model's input budget) and no longer accepts `reserveTokens` or
+ * `thresholdRatio` on `CoreCompactionConfig`.
  */
 function toSdkCompactionConfig(config?: RuntimeClineContextCompactionConfig): ClineSdkCompactionConfig {
 	const normalized = normalizeRuntimeClineContextCompactionConfig(config);
 	return {
 		enabled: normalized.enabled,
 		strategy: normalized.strategy,
-		...(normalized.reserveTokens !== null ? { reserveTokens: normalized.reserveTokens } : {}),
 		...(normalized.preserveRecentTokens !== null ? { preserveRecentTokens: normalized.preserveRecentTokens } : {}),
 	};
 }
@@ -589,6 +619,7 @@ export class InMemoryClineSessionRuntime implements ClineSessionRuntime {
 		const sessionHost = await this.ensureSessionHost();
 		try {
 			await sessionHost.abort(sessionId);
+			await discardQueuedPrompts(sessionHost, sessionId);
 			this.clearTaskSessionBinding(taskId, sessionId);
 		} catch (error) {
 			const persistedRecord = await sessionHost.get(sessionId).catch(() => undefined);

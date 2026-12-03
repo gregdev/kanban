@@ -21,7 +21,7 @@
 // 5. `no_session_record` - there is no persisted summary to prove the session is
 //    at rest. A session directory can exist before its first `sessions.json`
 //    write, so this is the safe answer.
-// 6. `live_session` - the summary says `running`. `@clinebot/core` has no
+// 6. `live_session` - the summary says `running`. `@cline/core` has no
 //    pre-run state, so `running` is the only live state to protect.
 // 7. `runtime_owned` - the runtime holds a live session for the task even if the
 //    persisted summary has not caught up yet.

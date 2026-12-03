@@ -150,12 +150,12 @@ describe("parseRuntimeConfigSaveRequest", () => {
 			agentPathPrepend: ["/opt/agent-tools/bin"],
 			agentEnv: { HTTPS_PROXY: "http://proxy:8080" },
 			dependencyHandoffContextEnabled: false,
-			clineContextCompaction: { reserveTokens: null, preserveRecentTokens: 8_000 },
+			clineContextCompaction: { preserveRecentTokens: 8_000 },
 		});
 		expect(parsed.agentPathPrepend).toEqual(["/opt/agent-tools/bin"]);
 		expect(parsed.agentEnv).toEqual({ HTTPS_PROXY: "http://proxy:8080" });
 		expect(parsed.dependencyHandoffContextEnabled).toBe(false);
-		expect(parsed.clineContextCompaction).toEqual({ reserveTokens: null, preserveRecentTokens: 8_000 });
+		expect(parsed.clineContextCompaction).toEqual({ preserveRecentTokens: 8_000 });
 	});
 
 	it("rejects non-string PATH entries", () => {

@@ -46,7 +46,7 @@ export const BOARD_COLUMN_LABEL: Record<RuntimeBoardColumnId, string> = {
  * The column `state` implies, or `null` when the session does not pin a column.
  *
  * There is no separate "starting" state to map: a start is `running` from the
- * moment the runtime owns the session (`@clinebot/core` has no pre-run state and
+ * moment the runtime owns the session (`@cline/core` has no pre-run state and
  * a start that has not produced a summary yet is invisible to the board).
  */
 export function resolveSessionColumnId(
