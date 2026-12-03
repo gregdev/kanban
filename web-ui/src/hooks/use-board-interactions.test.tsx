@@ -3,6 +3,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useBoardInteractions } from "@/hooks/use-board-interactions";
+import {
+	MAX_PROGRAMMATIC_CARD_MOVE_RETRIES,
+	PROGRAMMATIC_CARD_MOVE_TIMEOUT_MS,
+} from "@/hooks/use-programmatic-card-moves";
 import { updateTaskTitle } from "@/state/board-state";
 import type { UseTaskSessionsResult } from "@/hooks/use-task-sessions";
 import type { RuntimeTaskSessionSummary } from "@/runtime/types";
@@ -22,9 +26,15 @@ vi.mock("@/hooks/use-linked-backlog-task-actions", () => ({
 	useLinkedBacklogTaskActions: useLinkedBacklogTaskActionsMock,
 }));
 
-vi.mock("@/hooks/use-programmatic-card-moves", () => ({
-	useProgrammaticCardMoves: useProgrammaticCardMovesMock,
-}));
+vi.mock("@/hooks/use-programmatic-card-moves", async (importOriginal) => {
+	// The retry budget and the drop watchdog are real constants, not behaviour:
+	// import them so the hook under test and this file cannot drift.
+	const actual = await importOriginal<typeof import("@/hooks/use-programmatic-card-moves")>();
+	return {
+		...actual,
+		useProgrammaticCardMoves: useProgrammaticCardMovesMock,
+	};
+});
 
 function createTask(taskId: string, prompt: string, createdAt: number): BoardCard {
 	return {
@@ -64,6 +74,55 @@ const NOOP_FETCH_WORKSPACE_INFO = async (): Promise<null> => null;
 const NOOP_START_TASK_SESSIONS = async () => ({ started: [], queued: [], failed: [] });
 const NOOP_CANCEL_QUEUED_TASK_START = async (): Promise<string[]> => [];
 const NOOP_SEND_TASK_INPUT = async (): Promise<{ ok: boolean }> => ({ ok: true });
+const NOOP_SET_SESSIONS: Dispatch<SetStateAction<Record<string, RuntimeTaskSessionSummary>>> = () => {};
+
+const MOCK_PROGRAMMATIC_CARD_MOVES = {
+	handleProgrammaticCardMoveReady: () => {},
+	setRequestMoveTaskToTrashHandler: () => {},
+	// No dnd wiring by default: the start path falls back to the immediate move.
+	tryProgrammaticCardMove: () => "unavailable" as const,
+	consumeProgrammaticCardMove: () => ({}),
+	resolvePendingProgrammaticTrashMove: () => {},
+	markProgrammaticTrashMoveConsumed: () => {},
+	waitForProgrammaticCardMoveAvailability: async () => {},
+	resetProgrammaticCardMoves: () => {},
+	requestMoveTaskToTrashWithAnimation: async () => {},
+	programmaticCardMoveCycle: 0,
+};
+
+const LINKED_TASK_ACTIONS = {
+	handleCreateDependency: () => {},
+	handleDeleteDependency: () => {},
+	confirmMoveTaskToTrash: async () => {},
+	requestMoveTaskToTrash: async () => {},
+};
+
+function createSessionSummary(taskId: string, state: RuntimeTaskSessionSummary["state"]): RuntimeTaskSessionSummary {
+	return {
+		taskId,
+		state,
+		agentId: "cline",
+		workspacePath: `/tmp/${taskId}`,
+		pid: 1234,
+		startedAt: 1,
+		updatedAt: 2,
+		lastOutputAt: 1,
+		reviewReason: null,
+		exitCode: null,
+		lastHookAt: null,
+		latestHookActivity: null,
+	};
+}
+
+async function flushMicrotasks(count = 20): Promise<void> {
+	for (let index = 0; index < count; index++) {
+		await Promise.resolve();
+	}
+}
+
+function columnIdOf(board: BoardData, taskId: string): string | null {
+	return board.columns.find((column) => column.cards.some((card) => card.id === taskId))?.id ?? null;
+}
 
 interface HookSnapshot {
 	handleResumeTaskSession: (taskId: string) => void;
@@ -98,6 +157,7 @@ function HookHarness({
 	selectedCard = null,
 	setSelectedTaskIdOverride,
 	initialSessions,
+	sessionsOverride,
 	onSnapshot,
 }: {
 	board: BoardData;
@@ -109,9 +169,18 @@ function HookHarness({
 	selectedCard?: { card: BoardCard; column: { id: "backlog" | "in_progress" | "review" | "trash" } } | null;
 	setSelectedTaskIdOverride?: Dispatch<SetStateAction<string | null>>;
 	initialSessions?: Record<string, RuntimeTaskSessionSummary>;
+	/**
+	 * Controlled sessions, for tests that need the runtime to report a session
+	 * while a start flow is already parked.
+	 */
+	sessionsOverride?: Record<string, RuntimeTaskSessionSummary>;
 	onSnapshot?: (snapshot: HookSnapshot) => void;
 }): null {
-	const [sessions, setSessions] = useState<Record<string, RuntimeTaskSessionSummary>>(initialSessions ?? {});
+	const [internalSessions, setInternalSessions] = useState<Record<string, RuntimeTaskSessionSummary>>(
+		initialSessions ?? {},
+	);
+	const sessions = sessionsOverride ?? internalSessions;
+	const setSessions = sessionsOverride ? NOOP_SET_SESSIONS : setInternalSessions;
 	const [, setSelectedTaskId] = useState<string | null>(null);
 	const [, setIsClearTrashDialogOpen] = useState(false);
 	const [, setIsGitHistoryOpen] = useState(false);
@@ -206,24 +275,9 @@ describe("useBoardInteractions", () => {
 	it("starts a backlog task even when the setBoard updater is deferred", async () => {
 		let latestSnapshot: HookSnapshot | null = null;
 
-		useProgrammaticCardMovesMock.mockReturnValue({
-			handleProgrammaticCardMoveReady: () => {},
-			setRequestMoveTaskToTrashHandler: () => {},
-			tryProgrammaticCardMove: () => "unavailable",
-			consumeProgrammaticCardMove: () => ({}),
-			resolvePendingProgrammaticTrashMove: () => {},
-			waitForProgrammaticCardMoveAvailability: async () => {},
-			resetProgrammaticCardMoves: () => {},
-			requestMoveTaskToTrashWithAnimation: async () => {},
-			programmaticCardMoveCycle: 0,
-		});
+		useProgrammaticCardMovesMock.mockReturnValue({ ...MOCK_PROGRAMMATIC_CARD_MOVES });
 
-		useLinkedBacklogTaskActionsMock.mockReturnValue({
-			handleCreateDependency: () => {},
-			handleDeleteDependency: () => {},
-			confirmMoveTaskToTrash: async () => {},
-			requestMoveTaskToTrash: async () => {},
-		});
+		useLinkedBacklogTaskActionsMock.mockReturnValue(LINKED_TASK_ACTIONS);
 
 		const board = createBoard();
 		const setBoard = vi.fn<Dispatch<SetStateAction<BoardData>>>((_nextBoard) => {
@@ -292,24 +346,9 @@ describe("useBoardInteractions", () => {
 		boardElement.appendChild(taskElement);
 		document.body.appendChild(boardElement);
 
-		useProgrammaticCardMovesMock.mockReturnValue({
-			handleProgrammaticCardMoveReady: () => {},
-			setRequestMoveTaskToTrashHandler: () => {},
-			tryProgrammaticCardMove,
-			consumeProgrammaticCardMove: () => ({}),
-			resolvePendingProgrammaticTrashMove: () => {},
-			waitForProgrammaticCardMoveAvailability: async () => {},
-			resetProgrammaticCardMoves: () => {},
-			requestMoveTaskToTrashWithAnimation: async () => {},
-			programmaticCardMoveCycle: 0,
-		});
+		useProgrammaticCardMovesMock.mockReturnValue({ ...MOCK_PROGRAMMATIC_CARD_MOVES, tryProgrammaticCardMove });
 
-		useLinkedBacklogTaskActionsMock.mockReturnValue({
-			handleCreateDependency: () => {},
-			handleDeleteDependency: () => {},
-			confirmMoveTaskToTrash: async () => {},
-			requestMoveTaskToTrash: async () => {},
-		});
+		useLinkedBacklogTaskActionsMock.mockReturnValue(LINKED_TASK_ACTIONS);
 
 		const board = createBoard();
 		const setBoard = vi.fn<Dispatch<SetStateAction<BoardData>>>(() => {});
@@ -382,24 +421,9 @@ describe("useBoardInteractions", () => {
 		boardElement.appendChild(taskElement);
 		document.body.appendChild(boardElement);
 
-		useProgrammaticCardMovesMock.mockReturnValue({
-			handleProgrammaticCardMoveReady: () => {},
-			setRequestMoveTaskToTrashHandler: () => {},
-			tryProgrammaticCardMove,
-			consumeProgrammaticCardMove: () => ({}),
-			resolvePendingProgrammaticTrashMove: () => {},
-			waitForProgrammaticCardMoveAvailability: async () => {},
-			resetProgrammaticCardMoves: () => {},
-			requestMoveTaskToTrashWithAnimation: async () => {},
-			programmaticCardMoveCycle: 0,
-		});
+		useProgrammaticCardMovesMock.mockReturnValue({ ...MOCK_PROGRAMMATIC_CARD_MOVES, tryProgrammaticCardMove });
 
-		useLinkedBacklogTaskActionsMock.mockReturnValue({
-			handleCreateDependency: () => {},
-			handleDeleteDependency: () => {},
-			confirmMoveTaskToTrash: async () => {},
-			requestMoveTaskToTrash: async () => {},
-		});
+		useLinkedBacklogTaskActionsMock.mockReturnValue(LINKED_TASK_ACTIONS);
 
 		const board = createBoard();
 		const setBoard = vi.fn<Dispatch<SetStateAction<BoardData>>>(() => {});
@@ -447,24 +471,9 @@ describe("useBoardInteractions", () => {
 	it("shows a warning toast when restoring a trashed task with a saved patch warning", async () => {
 		let latestSnapshot: HookSnapshot | null = null;
 
-		useProgrammaticCardMovesMock.mockReturnValue({
-			handleProgrammaticCardMoveReady: () => {},
-			setRequestMoveTaskToTrashHandler: () => {},
-			tryProgrammaticCardMove: () => "unavailable",
-			consumeProgrammaticCardMove: () => ({}),
-			resolvePendingProgrammaticTrashMove: () => {},
-			waitForProgrammaticCardMoveAvailability: async () => {},
-			resetProgrammaticCardMoves: () => {},
-			requestMoveTaskToTrashWithAnimation: async () => {},
-			programmaticCardMoveCycle: 0,
-		});
+		useProgrammaticCardMovesMock.mockReturnValue({ ...MOCK_PROGRAMMATIC_CARD_MOVES });
 
-		useLinkedBacklogTaskActionsMock.mockReturnValue({
-			handleCreateDependency: () => {},
-			handleDeleteDependency: () => {},
-			confirmMoveTaskToTrash: async () => {},
-			requestMoveTaskToTrash: async () => {},
-		});
+		useLinkedBacklogTaskActionsMock.mockReturnValue(LINKED_TASK_ACTIONS);
 
 		const trashTask = createTask("task-trash", "Trash task", 2);
 		const board: BoardData = {
@@ -538,24 +547,9 @@ describe("useBoardInteractions", () => {
 	it("preserves model fields when restoring a trashed task", async () => {
 		let latestSnapshot: HookSnapshot | null = null;
 
-		useProgrammaticCardMovesMock.mockReturnValue({
-			handleProgrammaticCardMoveReady: () => {},
-			setRequestMoveTaskToTrashHandler: () => {},
-			tryProgrammaticCardMove: () => "unavailable",
-			consumeProgrammaticCardMove: () => ({}),
-			resolvePendingProgrammaticTrashMove: () => {},
-			waitForProgrammaticCardMoveAvailability: async () => {},
-			resetProgrammaticCardMoves: () => {},
-			requestMoveTaskToTrashWithAnimation: async () => {},
-			programmaticCardMoveCycle: 0,
-		});
+		useProgrammaticCardMovesMock.mockReturnValue({ ...MOCK_PROGRAMMATIC_CARD_MOVES });
 
-		useLinkedBacklogTaskActionsMock.mockReturnValue({
-			handleCreateDependency: () => {},
-			handleDeleteDependency: () => {},
-			confirmMoveTaskToTrash: async () => {},
-			requestMoveTaskToTrash: async () => {},
-		});
+		useLinkedBacklogTaskActionsMock.mockReturnValue(LINKED_TASK_ACTIONS);
 
 		const trashTask: BoardCard = {
 			id: "task-trash-model",
@@ -640,24 +634,9 @@ describe("useBoardInteractions", () => {
 	it("allows opening a completed task from the Done column", async () => {
 		let latestSnapshot: HookSnapshot | null = null;
 
-		useProgrammaticCardMovesMock.mockReturnValue({
-			handleProgrammaticCardMoveReady: () => {},
-			setRequestMoveTaskToTrashHandler: () => {},
-			tryProgrammaticCardMove: () => "unavailable",
-			consumeProgrammaticCardMove: () => ({}),
-			resolvePendingProgrammaticTrashMove: () => {},
-			waitForProgrammaticCardMoveAvailability: async () => {},
-			resetProgrammaticCardMoves: () => {},
-			requestMoveTaskToTrashWithAnimation: async () => {},
-			programmaticCardMoveCycle: 0,
-		});
+		useProgrammaticCardMovesMock.mockReturnValue({ ...MOCK_PROGRAMMATIC_CARD_MOVES });
 
-		useLinkedBacklogTaskActionsMock.mockReturnValue({
-			handleCreateDependency: () => {},
-			handleDeleteDependency: () => {},
-			confirmMoveTaskToTrash: async () => {},
-			requestMoveTaskToTrash: async () => {},
-		});
+		useLinkedBacklogTaskActionsMock.mockReturnValue(LINKED_TASK_ACTIONS);
 
 		const trashTask = createTask("task-trash", "Trash task", 2);
 		const board: BoardData = {
@@ -700,24 +679,9 @@ describe("useBoardInteractions", () => {
 	it("bounds clear-trash cleanup concurrency while still cleaning up every task", async () => {
 		let latestSnapshot: HookSnapshot | null = null;
 
-		useProgrammaticCardMovesMock.mockReturnValue({
-			handleProgrammaticCardMoveReady: () => {},
-			setRequestMoveTaskToTrashHandler: () => {},
-			tryProgrammaticCardMove: () => "unavailable",
-			consumeProgrammaticCardMove: () => ({}),
-			resolvePendingProgrammaticTrashMove: () => {},
-			waitForProgrammaticCardMoveAvailability: async () => {},
-			resetProgrammaticCardMoves: () => {},
-			requestMoveTaskToTrashWithAnimation: async () => {},
-			programmaticCardMoveCycle: 0,
-		});
+		useProgrammaticCardMovesMock.mockReturnValue({ ...MOCK_PROGRAMMATIC_CARD_MOVES });
 
-		useLinkedBacklogTaskActionsMock.mockReturnValue({
-			handleCreateDependency: () => {},
-			handleDeleteDependency: () => {},
-			confirmMoveTaskToTrash: async () => {},
-			requestMoveTaskToTrash: async () => {},
-		});
+		useLinkedBacklogTaskActionsMock.mockReturnValue(LINKED_TASK_ACTIONS);
 
 		const trashTaskCount = 25;
 		const trashTasks = Array.from({ length: trashTaskCount }, (_, index) =>
@@ -782,23 +746,8 @@ describe("useBoardInteractions", () => {
 	});
 
 	it("leaves an interrupted card in its column instead of moving it to Done", async () => {
-		useProgrammaticCardMovesMock.mockReturnValue({
-			handleProgrammaticCardMoveReady: () => {},
-			setRequestMoveTaskToTrashHandler: () => {},
-			tryProgrammaticCardMove: () => "unavailable",
-			consumeProgrammaticCardMove: () => ({}),
-			resolvePendingProgrammaticTrashMove: () => {},
-			waitForProgrammaticCardMoveAvailability: async () => {},
-			resetProgrammaticCardMoves: () => {},
-			requestMoveTaskToTrashWithAnimation: async () => {},
-			programmaticCardMoveCycle: 0,
-		});
-		useLinkedBacklogTaskActionsMock.mockReturnValue({
-			handleCreateDependency: () => {},
-			handleDeleteDependency: () => {},
-			confirmMoveTaskToTrash: async () => {},
-			requestMoveTaskToTrash: async () => {},
-		});
+		useProgrammaticCardMovesMock.mockReturnValue({ ...MOCK_PROGRAMMATIC_CARD_MOVES });
+		useLinkedBacklogTaskActionsMock.mockReturnValue(LINKED_TASK_ACTIONS);
 
 		const reviewTask = createTask("task-interrupted", "Interrupted task", 1);
 		const board: BoardData = {
@@ -863,22 +812,10 @@ describe("useBoardInteractions", () => {
 
 	it("keeps the handlers it passes to cards stable when the board changes", async () => {
 		useProgrammaticCardMovesMock.mockReturnValue({
-			handleProgrammaticCardMoveReady: () => {},
-			setRequestMoveTaskToTrashHandler: () => {},
+			...MOCK_PROGRAMMATIC_CARD_MOVES,
 			tryProgrammaticCardMove: () => "unavailable" as const,
-			consumeProgrammaticCardMove: () => ({}),
-			resolvePendingProgrammaticTrashMove: () => {},
-			waitForProgrammaticCardMoveAvailability: async () => {},
-			resetProgrammaticCardMoves: () => {},
-			requestMoveTaskToTrashWithAnimation: async () => {},
-			programmaticCardMoveCycle: 0,
 		});
-		useLinkedBacklogTaskActionsMock.mockReturnValue({
-			handleCreateDependency: () => {},
-			handleDeleteDependency: () => {},
-			confirmMoveTaskToTrash: async () => {},
-			requestMoveTaskToTrash: async () => {},
-		});
+		useLinkedBacklogTaskActionsMock.mockReturnValue(LINKED_TASK_ACTIONS);
 
 		const setBoard = vi.fn<Dispatch<SetStateAction<BoardData>>>(() => {});
 		const ensureTaskWorkspace = vi.fn(async () => ({ ok: true as const }));
@@ -916,5 +853,284 @@ describe("useBoardInteractions", () => {
 			expect(snapshot.handleMoveCardToTrash).toBe(firstSnapshot.handleMoveCardToTrash);
 			expect(snapshot.handleResumeTaskSession).toBe(firstSnapshot.handleResumeTaskSession);
 		}
+	});
+
+	it("starts the task without the animation when the dnd system never frees up", async () => {
+		let latestSnapshot: HookSnapshot | null = null;
+		const tryProgrammaticCardMove = vi.fn(() => "blocked" as const);
+		useProgrammaticCardMovesMock.mockReturnValue({ ...MOCK_PROGRAMMATIC_CARD_MOVES, tryProgrammaticCardMove });
+		useLinkedBacklogTaskActionsMock.mockReturnValue(LINKED_TASK_ACTIONS);
+
+		const board = createBoard();
+		const backlogCard = board.columns[0]?.cards[0];
+		if (!backlogCard) {
+			throw new Error("Expected a backlog task.");
+		}
+		const ensureTaskWorkspace = vi.fn(async () => ({
+			ok: true as const,
+			response: {
+				ok: true as const,
+				path: "/tmp/task-1",
+				baseRef: "main",
+				baseCommit: "abc123",
+			},
+		}));
+		const startTaskSession = vi.fn(async () => ({ ok: true as const }));
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					board={board}
+					setBoard={vi.fn<Dispatch<SetStateAction<BoardData>>>(() => {})}
+					ensureTaskWorkspace={ensureTaskWorkspace}
+					startTaskSession={startTaskSession}
+					onSnapshot={(snapshot) => {
+						latestSnapshot = snapshot;
+					}}
+				/>,
+			);
+		});
+
+		if (!latestSnapshot) {
+			throw new Error("Expected a hook snapshot.");
+		}
+
+		await act(async () => {
+			latestSnapshot!.handleStartTask("task-1");
+			await flushMicrotasks();
+		});
+
+		// The retry budget is bounded, and giving up on the animation must not
+		// drop the start the user asked for.
+		expect(tryProgrammaticCardMove).toHaveBeenCalledTimes(MAX_PROGRAMMATIC_CARD_MOVE_RETRIES + 1);
+		expect(startTaskSession).toHaveBeenCalledWith(backlogCard);
+		expect(showAppToastMock).toHaveBeenCalledWith(
+			expect.objectContaining({ message: expect.stringContaining("stayed busy") }),
+		);
+	});
+
+	it("starts the task without the animation when the drop never lands", async () => {
+		let latestSnapshot: HookSnapshot | null = null;
+		useProgrammaticCardMovesMock.mockReturnValue({
+			...MOCK_PROGRAMMATIC_CARD_MOVES,
+			tryProgrammaticCardMove: () => "started" as const,
+		});
+		useLinkedBacklogTaskActionsMock.mockReturnValue(LINKED_TASK_ACTIONS);
+
+		const board = createBoard();
+		const backlogCard = board.columns[0]?.cards[0];
+		if (!backlogCard) {
+			throw new Error("Expected a backlog task.");
+		}
+		const startTaskSession = vi.fn(async () => ({ ok: true as const }));
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					board={board}
+					setBoard={vi.fn<Dispatch<SetStateAction<BoardData>>>(() => {})}
+					ensureTaskWorkspace={vi.fn(async () => ({ ok: true as const }))}
+					startTaskSession={startTaskSession}
+					onSnapshot={(snapshot) => {
+						latestSnapshot = snapshot;
+					}}
+				/>,
+			);
+		});
+
+		if (!latestSnapshot) {
+			throw new Error("Expected a hook snapshot.");
+		}
+
+		await act(async () => {
+			latestSnapshot!.handleStartTask("task-1");
+			await flushMicrotasks();
+		});
+		expect(startTaskSession).not.toHaveBeenCalled();
+
+		// No drag end arrives, so the watchdog has to take over.
+		await act(async () => {
+			vi.advanceTimersByTime(PROGRAMMATIC_CARD_MOVE_TIMEOUT_MS);
+			await flushMicrotasks();
+		});
+
+		expect(startTaskSession).toHaveBeenCalledTimes(1);
+		expect(startTaskSession).toHaveBeenCalledWith(backlogCard);
+		expect(showAppToastMock).toHaveBeenCalledWith(
+			expect.objectContaining({ message: expect.stringContaining("timed out") }),
+		);
+	});
+
+	it("explains why a start on a card that is not in the backlog did nothing", async () => {
+		let latestSnapshot: HookSnapshot | null = null;
+		useProgrammaticCardMovesMock.mockReturnValue({ ...MOCK_PROGRAMMATIC_CARD_MOVES });
+		useLinkedBacklogTaskActionsMock.mockReturnValue(LINKED_TASK_ACTIONS);
+
+		const board: BoardData = {
+			columns: [
+				{ id: "backlog", title: "Backlog", cards: [] },
+				{ id: "in_progress", title: "In Progress", cards: [createTask("task-1", "Running task", 1)] },
+				{ id: "review", title: "Review", cards: [] },
+				{ id: "trash", title: "Done", cards: [] },
+			],
+			dependencies: [],
+		};
+		const startTaskSession = vi.fn(async () => ({ ok: true as const }));
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					board={board}
+					setBoard={vi.fn<Dispatch<SetStateAction<BoardData>>>(() => {})}
+					ensureTaskWorkspace={vi.fn(async () => ({ ok: true as const }))}
+					startTaskSession={startTaskSession}
+					onSnapshot={(snapshot) => {
+						latestSnapshot = snapshot;
+					}}
+				/>,
+			);
+		});
+
+		if (!latestSnapshot) {
+			throw new Error("Expected a hook snapshot.");
+		}
+
+		await act(async () => {
+			latestSnapshot!.handleStartTask("task-1");
+			await flushMicrotasks();
+		});
+
+		expect(startTaskSession).not.toHaveBeenCalled();
+		expect(showAppToastMock).toHaveBeenCalledWith(
+			expect.objectContaining({ message: "This task is already in progress, so it was not started again." }),
+		);
+	});
+
+	it("does not start a task whose session the runtime already started", async () => {
+		let latestSnapshot: HookSnapshot | null = null;
+		useProgrammaticCardMovesMock.mockReturnValue({
+			...MOCK_PROGRAMMATIC_CARD_MOVES,
+			tryProgrammaticCardMove: () => "unavailable" as const,
+		});
+		useLinkedBacklogTaskActionsMock.mockReturnValue(LINKED_TASK_ACTIONS);
+		const ensureTaskWorkspace = vi.fn(async () => ({ ok: true as const }));
+		const startTaskSession = vi.fn(async () => ({ ok: true as const }));
+		let currentBoard = createBoard();
+		const setBoard: Dispatch<SetStateAction<BoardData>> = (nextBoard) => {
+			currentBoard = typeof nextBoard === "function" ? nextBoard(currentBoard) : nextBoard;
+		};
+
+		await act(async () => {
+			root.render(
+				<HookHarness
+					board={currentBoard}
+					setBoard={setBoard}
+					ensureTaskWorkspace={ensureTaskWorkspace}
+					startTaskSession={startTaskSession}
+					sessionsOverride={{ "task-1": createSessionSummary("task-1", "awaiting_review") }}
+					onSnapshot={(snapshot) => {
+						latestSnapshot = snapshot;
+					}}
+				/>,
+			);
+		});
+
+		if (!latestSnapshot) {
+			throw new Error("Expected a hook snapshot.");
+		}
+
+		await act(async () => {
+			latestSnapshot!.handleStartTask("task-1");
+			await flushMicrotasks();
+		});
+
+		// Starting again would restart the agent the runtime already created, but
+		// the card still has to agree with the session: the click moves it to the
+		// column that session belongs to (awaiting_review -> review).
+		expect(ensureTaskWorkspace).not.toHaveBeenCalled();
+		expect(startTaskSession).not.toHaveBeenCalled();
+		expect(columnIdOf(currentBoard, "task-1")).toBe("review");
+	});
+
+	it("only rolls the optimistic start back while no session owns the card", async () => {
+		const runFailingStartScenario = async (
+			sessionStartedWhileParked: RuntimeTaskSessionSummary["state"] | null,
+		): Promise<BoardData> => {
+			useProgrammaticCardMovesMock.mockReturnValue({
+				...MOCK_PROGRAMMATIC_CARD_MOVES,
+				tryProgrammaticCardMove: () => "unavailable" as const,
+			});
+			useLinkedBacklogTaskActionsMock.mockReturnValue(LINKED_TASK_ACTIONS);
+
+			let currentBoard = createBoard();
+			const setBoard: Dispatch<SetStateAction<BoardData>> = (nextBoard) => {
+				currentBoard = typeof nextBoard === "function" ? nextBoard(currentBoard) : nextBoard;
+			};
+			let releaseWorktreeSetup: () => void = () => {};
+			const worktreeSetupGate = new Promise<void>((resolve) => {
+				releaseWorktreeSetup = resolve;
+			});
+			const ensureTaskWorkspace = vi.fn(async () => {
+				await worktreeSetupGate;
+				return { ok: false as const, message: "Worktree setup failed." };
+			});
+			const backlogCard = currentBoard.columns[0]?.cards[0];
+			if (!backlogCard) {
+				throw new Error("Expected a backlog task.");
+			}
+
+			let snapshot: HookSnapshot | null = null;
+			const renderHarness = async (sessions: Record<string, RuntimeTaskSessionSummary>): Promise<void> => {
+				await act(async () => {
+					root.render(
+						<HookHarness
+							board={currentBoard}
+							setBoard={setBoard}
+							ensureTaskWorkspace={ensureTaskWorkspace}
+							startTaskSession={vi.fn(async () => ({ ok: true as const }))}
+							// An open detail view selects the immediate start path, which is the
+							// one that moves the card optimistically.
+							selectedCard={{ card: backlogCard, column: { id: "backlog" } }}
+							sessionsOverride={sessions}
+							onSnapshot={(nextSnapshot) => {
+								snapshot = nextSnapshot;
+							}}
+						/>,
+					);
+				});
+			};
+
+			await renderHarness({});
+			if (!snapshot) {
+				throw new Error("Expected a hook snapshot.");
+			}
+
+			await act(async () => {
+				snapshot!.handleStartTask("task-1");
+				await flushMicrotasks();
+			});
+			expect(columnIdOf(currentBoard, "task-1")).toBe("in_progress");
+
+			// The runtime may start the same task by another path (a linked
+			// prerequisite completing, another viewer) while this start is parked.
+			await renderHarness(
+				sessionStartedWhileParked ? { "task-1": createSessionSummary("task-1", sessionStartedWhileParked) } : {},
+			);
+
+			await act(async () => {
+				releaseWorktreeSetup();
+				await flushMicrotasks();
+			});
+
+			expect(notifyErrorMock).toHaveBeenCalledWith("Worktree setup failed.");
+			return currentBoard;
+		};
+
+		// Rolling this card back to backlog is what left e2877/be604 sitting in
+		// backlog with a live session and no card in the in-progress column.
+		expect(columnIdOf(await runFailingStartScenario("running"), "task-1")).toBe("in_progress");
+
+		// A genuine failure with no session still reverts the optimistic move.
+		expect(columnIdOf(await runFailingStartScenario(null), "task-1")).toBe("backlog");
 	});
 });

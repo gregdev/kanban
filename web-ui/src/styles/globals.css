@@ -459,7 +459,10 @@ body.kb-dependency-link-mode {
 }
 
 /* While a link is being drawn or is armed from the card menu, every card is a
-   link target. Card-internal buttons must not swallow that click. */
+   link target. Card-internal buttons must not swallow that click, so a Start
+   (or Commit / overflow menu) click in that window deliberately does nothing:
+   the click belongs to the card, which completes or cancels the link. The rule
+   is asserted by globals-css.test.ts so it stays a conscious decision. */
 body.kb-dependency-link-mode .kb-board-card-shell button {
   pointer-events: none;
 }

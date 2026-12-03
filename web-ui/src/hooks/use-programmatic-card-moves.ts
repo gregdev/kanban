@@ -1,8 +1,28 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { showAppToast } from "@/components/app-toaster";
 import type { RequestProgrammaticCardMove } from "@/components/kanban-board";
 import type { ProgrammaticCardMoveInFlight } from "@/state/drag-rules";
 import type { BoardColumnId } from "@/types";
+
+/**
+ * How many times a programmatic move that lost the dnd lock to another one is
+ * retried before the caller gives up on the animation. Each retry waits up to
+ * the availability watchdog below, so the whole budget stays in the seconds
+ * range. Without a bound a permanently blocked dnd system makes the request
+ * retry forever, which is how a Start click could produce no visible change at
+ * all.
+ */
+export const MAX_PROGRAMMATIC_CARD_MOVE_RETRIES = 2;
+
+/**
+ * Watchdog for "the animated drop never landed".
+ *
+ * A lift that never becomes active (or a backgrounded tab, where
+ * requestAnimationFrame and the drag timers do not run) leaves the programmatic
+ * move in flight without ever firing a drag end.
+ */
+export const PROGRAMMATIC_CARD_MOVE_TIMEOUT_MS = 5000;
 
 interface RequestMoveTaskToTrashOptions {
 	optimisticMoveApplied?: boolean;
@@ -25,6 +45,11 @@ export interface ProgrammaticCardMoveBehavior {
 interface PendingProgrammaticTrashMoveCompletion {
 	resolve: () => void;
 	timeoutId: number;
+	/**
+	 * Set once dnd consumed the animation, so the watchdog must not fall back to
+	 * a non-animated move behind the drag end that is already running.
+	 */
+	consumed: boolean;
 }
 
 interface ConsumedProgrammaticCardMove {
@@ -50,6 +75,11 @@ export function useProgrammaticCardMoves(): {
 	) => ProgrammaticCardMoveAttemptResult;
 	consumeProgrammaticCardMove: (taskId: string) => ConsumedProgrammaticCardMove;
 	resolvePendingProgrammaticTrashMove: (taskId: string) => void;
+	/**
+	 * Marks a pending animated trash move as landed, so its watchdog stops
+	 * waiting for a drop that already happened.
+	 */
+	markProgrammaticTrashMoveConsumed: (taskId: string) => void;
 	waitForProgrammaticCardMoveAvailability: () => Promise<void>;
 	resetProgrammaticCardMoves: () => void;
 	requestMoveTaskToTrashWithAnimation: RequestMoveTaskToTrash;
@@ -153,6 +183,56 @@ export function useProgrammaticCardMoves(): {
 		pending.resolve();
 	}, []);
 
+	/**
+	 * Marks the pending animated trash move for a task as landed. A drag end that
+	 * takes over the move owns the outcome, so the timeout below must not also
+	 * run the non-animated path.
+	 */
+	const markProgrammaticTrashMoveConsumed = useCallback((taskId: string) => {
+		const pending = pendingProgrammaticTrashMoveCompletionByTaskIdRef.current[taskId];
+		if (!pending) {
+			return;
+		}
+		pending.consumed = true;
+		window.clearTimeout(pending.timeoutId);
+	}, []);
+
+	/**
+	 * Waits for the animated drop to land and its follow-up work to finish. The
+	 * watchdog never simply drops the request: if the drop never lands, the
+	 * caller's non-animated fallback runs instead, so the move the user asked for
+	 * still happens.
+	 */
+	const waitForProgrammaticTrashMoveCompletion = useCallback(
+		(taskId: string, fallback: () => Promise<void>): Promise<void> => {
+			resolvePendingProgrammaticTrashMove(taskId);
+
+			let resolveCompletion: (() => void) | null = null;
+			const completionPromise = new Promise<void>((resolve) => {
+				resolveCompletion = resolve;
+			});
+			const timeoutId = window.setTimeout(() => {
+				const pending = pendingProgrammaticTrashMoveCompletionByTaskIdRef.current[taskId];
+				if (!pending || pending.consumed) {
+					return;
+				}
+				resolvePendingProgrammaticTrashMove(taskId);
+				void fallback();
+			}, PROGRAMMATIC_CARD_MOVE_TIMEOUT_MS);
+			pendingProgrammaticTrashMoveCompletionByTaskIdRef.current[taskId] = {
+				resolve: () => {
+					resolveCompletion?.();
+					resolveCompletion = null;
+				},
+				timeoutId,
+				consumed: false,
+			};
+
+			return completionPromise;
+		},
+		[resolvePendingProgrammaticTrashMove],
+	);
+
 	const waitForProgrammaticCardMoveAvailability = useCallback(async (): Promise<void> => {
 		if (!programmaticCardMoveInFlightRef.current) {
 			return;
@@ -193,6 +273,14 @@ export function useProgrammaticCardMoves(): {
 		async (taskId, fromColumnId, options) => {
 			const requestMoveTaskToTrash = requestMoveTaskToTrashRef.current;
 			if (!requestMoveTaskToTrash) {
+				// Nothing is wired up yet, so the move would otherwise be dropped
+				// without a trace.
+				showAppToast({
+					intent: "danger",
+					icon: "warning-sign",
+					message: "Could not move the task because the board is still loading. Try again.",
+					timeout: 7000,
+				});
 				return;
 			}
 			if (fromColumnId !== "review") {
@@ -200,41 +288,29 @@ export function useProgrammaticCardMoves(): {
 				return;
 			}
 
-			resolvePendingProgrammaticTrashMove(taskId);
-
-			let resolveCompletion: (() => void) | null = null;
-			const completionPromise = new Promise<void>((resolve) => {
-				resolveCompletion = resolve;
-			});
-			const timeoutId = window.setTimeout(() => {
-				resolvePendingProgrammaticTrashMove(taskId);
-			}, 5000);
-			pendingProgrammaticTrashMoveCompletionByTaskIdRef.current[taskId] = {
-				resolve: () => {
-					resolveCompletion?.();
-					resolveCompletion = null;
-				},
-				timeoutId,
-			};
-
-			const programmaticMoveAttempt = tryProgrammaticCardMove(taskId, fromColumnId, "trash", {
-				skipWorkingChangeWarning: options?.skipWorkingChangeWarning,
-			});
-			if (programmaticMoveAttempt === "blocked") {
-				resolvePendingProgrammaticTrashMove(taskId);
+			let programmaticMoveAttempt: ProgrammaticCardMoveAttemptResult = "blocked";
+			for (let attempt = 0; attempt <= MAX_PROGRAMMATIC_CARD_MOVE_RETRIES; attempt += 1) {
+				programmaticMoveAttempt = tryProgrammaticCardMove(taskId, fromColumnId, "trash", {
+					skipWorkingChangeWarning: options?.skipWorkingChangeWarning,
+				});
+				if (programmaticMoveAttempt !== "blocked" || attempt === MAX_PROGRAMMATIC_CARD_MOVE_RETRIES) {
+					break;
+				}
 				await waitForProgrammaticCardMoveAvailability();
-				await requestMoveTaskToTrashWithAnimation(taskId, fromColumnId, options);
-				return;
 			}
-			if (programmaticMoveAttempt === "unavailable") {
-				resolvePendingProgrammaticTrashMove(taskId);
-				await requestMoveTaskToTrash(taskId, fromColumnId, options);
+
+			if (programmaticMoveAttempt === "started") {
+				await waitForProgrammaticTrashMoveCompletion(taskId, () =>
+					requestMoveTaskToTrash(taskId, fromColumnId, options),
+				);
 				return;
 			}
 
-			await completionPromise;
+			// "unavailable" (no dnd wiring) or "blocked" for the whole retry budget:
+			// losing the animation must never lose the move, so run it directly.
+			await requestMoveTaskToTrash(taskId, fromColumnId, options);
 		},
-		[resolvePendingProgrammaticTrashMove, tryProgrammaticCardMove, waitForProgrammaticCardMoveAvailability],
+		[tryProgrammaticCardMove, waitForProgrammaticCardMoveAvailability, waitForProgrammaticTrashMoveCompletion],
 	);
 
 	return {
@@ -243,6 +319,7 @@ export function useProgrammaticCardMoves(): {
 		tryProgrammaticCardMove,
 		consumeProgrammaticCardMove,
 		resolvePendingProgrammaticTrashMove,
+		markProgrammaticTrashMoveConsumed,
 		waitForProgrammaticCardMoveAvailability,
 		resetProgrammaticCardMoves,
 		requestMoveTaskToTrashWithAnimation,

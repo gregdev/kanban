@@ -6,7 +6,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { notifyError, showAppToast } from "@/components/app-toaster";
 import { useLinkedBacklogTaskActions } from "@/hooks/use-linked-backlog-task-actions";
 import { formatStartAllQueueMessage } from "@/hooks/use-task-start-actions";
-import { useProgrammaticCardMoves } from "@/hooks/use-programmatic-card-moves";
+import {
+	MAX_PROGRAMMATIC_CARD_MOVE_RETRIES,
+	type ProgrammaticCardMoveAttemptResult,
+	PROGRAMMATIC_CARD_MOVE_TIMEOUT_MS,
+	useProgrammaticCardMoves,
+} from "@/hooks/use-programmatic-card-moves";
 import type { UseTaskSessionsResult } from "@/hooks/use-task-sessions";
 import type { RuntimeTaskSessionSummary, RuntimeTaskWorkspaceInfoResponse } from "@/runtime/types";
 import {
@@ -29,6 +34,13 @@ import {
 	requestBrowserNotificationPermission,
 } from "@/utils/notification-permission";
 import { useLatestRef } from "@/utils/react-use";
+import {
+	describeTaskStartSkipMessage,
+	getTaskSessionState,
+	hasLiveTaskSession,
+	isLiveTaskSessionState,
+	shouldSkipTaskStartRollback,
+} from "@/utils/task-start-guards";
 
 // Clearing the Done column fires stopTaskSession + cleanupTaskWorkspace per task.
 // The tRPC client batches same-tick calls into one request, so an unbounded
@@ -47,6 +59,24 @@ interface SelectedBoardCard {
 interface PendingProgrammaticStartMoveCompletion {
 	resolve: (started: boolean) => void;
 	timeoutId: number;
+	/**
+	 * Set once dnd consumed the animation. The kickoff then owns the outcome, so
+	 * the watchdog must not start a second copy of the task behind it.
+	 */
+	consumed: boolean;
+}
+
+/**
+ * A user-visible start that is still working (waiting for the card height to
+ * settle, for a programmatic move to free up, or for the animated drop).
+ *
+ * The runtime can start the same task by another path while a flow is parked -
+ * the linked-task auto-start does exactly that - so every flow can be cancelled
+ * by task id and must then stop without moving or starting anything.
+ */
+interface PendingTaskStartFlow {
+	taskId: string;
+	cancelled: boolean;
 }
 
 interface UseBoardInteractionsInput {
@@ -126,12 +156,15 @@ export function useBoardInteractions({
 	const pendingProgrammaticStartMoveCompletionByTaskIdRef = useRef<
 		Record<string, PendingProgrammaticStartMoveCompletion>
 	>({});
+	const pendingTaskStartFlowByTaskIdRef = useRef<Record<string, PendingTaskStartFlow>>({});
+	const startingTaskIdsRef = useRef<Record<string, true>>({});
 	const [moveToTrashLoadingById, setMoveToTrashLoadingById] = useState<Record<string, boolean>>({});
 	// Handlers below are passed down to every board card, so they must keep their
 	// identity across board changes or `React.memo` on the card is defeated and
 	// all ~50 cards re-render on every state update. They read the latest board
 	// (and selection) from refs instead of closing over it.
 	const latestBoardRef = useLatestRef(board);
+	const latestSessionsRef = useLatestRef(sessions);
 	const latestSelectedCardRef = useLatestRef(selectedCard);
 	const latestSelectedTaskIdRef = useLatestRef(selectedTaskId);
 	const {
@@ -140,6 +173,7 @@ export function useBoardInteractions({
 		tryProgrammaticCardMove,
 		consumeProgrammaticCardMove,
 		resolvePendingProgrammaticTrashMove,
+		markProgrammaticTrashMoveConsumed,
 		waitForProgrammaticCardMoveAvailability,
 		resetProgrammaticCardMoves,
 		requestMoveTaskToTrashWithAnimation,
@@ -155,6 +189,129 @@ export function useBoardInteractions({
 		delete pendingProgrammaticStartMoveCompletionByTaskIdRef.current[taskId];
 		pending.resolve(started);
 	}, []);
+
+	/**
+	 * Marks the animated start drop as landed. From here the kickoff owns the
+	 * outcome, so the watchdog must not run the non-animated path behind it (the
+	 * two would race into a duplicate `startTaskSession`).
+	 */
+	const markProgrammaticStartMoveConsumed = useCallback((taskId: string) => {
+		const pending = pendingProgrammaticStartMoveCompletionByTaskIdRef.current[taskId];
+		if (!pending) {
+			return;
+		}
+		pending.consumed = true;
+	}, []);
+
+	const beginTaskStartFlow = useCallback((taskId: string): PendingTaskStartFlow => {
+		// A newer click supersedes an older flow for the same card instead of
+		// racing it; only one of them may move the card and start the session.
+		const previous = pendingTaskStartFlowByTaskIdRef.current[taskId];
+		if (previous) {
+			previous.cancelled = true;
+		}
+		const flow: PendingTaskStartFlow = { taskId, cancelled: false };
+		pendingTaskStartFlowByTaskIdRef.current[taskId] = flow;
+		return flow;
+	}, []);
+
+	const finishTaskStartFlow = useCallback((flow: PendingTaskStartFlow) => {
+		if (pendingTaskStartFlowByTaskIdRef.current[flow.taskId] === flow) {
+			delete pendingTaskStartFlowByTaskIdRef.current[flow.taskId];
+		}
+	}, []);
+
+	/**
+	 * Stops a pending client start because the runtime already started the task
+	 * by another path (linked-task auto-start, another viewer, a retry). Without
+	 * this a parked flow keeps retrying and can later roll the card back over the
+	 * move the runtime made.
+	 */
+	const supersedeTaskStartFlow = useCallback(
+		(taskId: string) => {
+			const pending = pendingTaskStartFlowByTaskIdRef.current[taskId];
+			if (pending) {
+				pending.cancelled = true;
+				delete pendingTaskStartFlowByTaskIdRef.current[taskId];
+			}
+			resolvePendingProgrammaticStartMove(taskId, true);
+		},
+		[resolvePendingProgrammaticStartMove],
+	);
+
+	/**
+	 * Reverts the optimistic backlog -> in_progress move after a failed start.
+	 *
+	 * It refuses to run once a session owns the task: a start flow parked earlier
+	 * can outlive the runtime auto-starting the same card, and rolling it back
+	 * would strand a running task in backlog (tasks e2877/be604).
+	 */
+	const revertOptimisticTaskStartMove = useCallback(
+		(taskId: string, fromColumnId: BoardColumnId) => {
+			setBoard((currentBoard) => {
+				if (getTaskColumnId(currentBoard, taskId) !== "in_progress") {
+					return currentBoard;
+				}
+				// Checked inside the updater on purpose: that is when the ref holds the
+				// freshest session state, which is what a deferred board update races.
+				if (shouldSkipTaskStartRollback(latestSessionsRef.current, taskId)) {
+					return currentBoard;
+				}
+				const reverted = moveTaskToColumn(currentBoard, taskId, fromColumnId);
+				return reverted.moved ? reverted.board : currentBoard;
+			});
+		},
+		[latestSessionsRef, setBoard],
+	);
+
+	/**
+	 * Puts a card in the column its live session belongs to.
+	 *
+	 * A card can sit in backlog while the runtime already runs it (the linked-task
+	 * auto-start used to leave tasks e2877/be604 exactly there). Starting it again
+	 * would restart the agent, so the click's visible outcome is the card agreeing
+	 * with the session it already has.
+	 */
+	const agreeCardWithLiveSession = useCallback(
+		(taskId: string, fromColumnId: BoardColumnId) => {
+			const sessionState = getTaskSessionState(latestSessionsRef.current, taskId);
+			if (!isLiveTaskSessionState(sessionState)) {
+				return;
+			}
+			const targetColumnId: BoardColumnId = sessionState === "awaiting_review" ? "review" : "in_progress";
+			setBoard((currentBoard) => {
+				if (getTaskColumnId(currentBoard, taskId) !== fromColumnId) {
+					return currentBoard;
+				}
+				const moved = moveTaskToColumn(currentBoard, taskId, targetColumnId, { insertAtTop: true });
+				return moved.moved ? moved.board : currentBoard;
+			});
+		},
+		[latestSessionsRef, setBoard],
+	);
+
+	/**
+	 * Every branch that declines to start a card ends here, so a click always has
+	 * a visible outcome. Returns true when the task already has a live session
+	 * (the start is satisfied rather than skipped).
+	 */
+	const resolveStartSkippedOutcome = useCallback(
+		(taskId: string): boolean => {
+			const sessionsSnapshot = latestSessionsRef.current;
+			const columnId = getTaskColumnId(latestBoardRef.current, taskId);
+			const message = describeTaskStartSkipMessage(sessionsSnapshot, taskId, columnId);
+			if (message) {
+				showAppToast({
+					intent: "warning",
+					icon: "warning-sign",
+					message,
+					timeout: 6000,
+				});
+			}
+			return hasLiveTaskSession(sessionsSnapshot, taskId);
+		},
+		[latestBoardRef, latestSessionsRef],
+	);
 
 	const getPrimaryBoardTaskElement = useCallback((taskId: string): HTMLElement | null => {
 		const boardElement = document.querySelector<HTMLElement>(".kb-board");
@@ -295,26 +452,22 @@ export function useBoardInteractions({
 		});
 	}, [readyForReviewNotificationsEnabled]);
 
-	const kickoffTaskInProgress = useCallback(
+	/**
+	 * The one place a card is started: worktree preparation, the session start,
+	 * and the optimistic column bookkeeping around both.
+	 */
+	const startTaskSessionAndMoveCard = useCallback(
 		async (
 			task: BoardCard,
 			taskId: string,
 			fromColumnId: BoardColumnId,
-			options?: { optimisticMove?: boolean },
+			optimisticMove: boolean,
 		): Promise<boolean> => {
-			const optimisticMove = options?.optimisticMove ?? true;
 			const ensured = await ensureTaskWorkspace(task);
 			if (!ensured.ok) {
 				notifyError(ensured.message ?? "Could not set up task workspace.");
 				if (optimisticMove) {
-					setBoard((currentBoard) => {
-						const currentColumnId = getTaskColumnId(currentBoard, taskId);
-						if (currentColumnId !== "in_progress") {
-							return currentBoard;
-						}
-						const reverted = moveTaskToColumn(currentBoard, taskId, fromColumnId);
-						return reverted.moved ? reverted.board : currentBoard;
-					});
+					revertOptimisticTaskStartMove(taskId, fromColumnId);
 				}
 				return false;
 			}
@@ -357,14 +510,7 @@ export function useBoardInteractions({
 					notifyError(started.message ?? "Could not start task session.");
 				}
 				if (optimisticMove) {
-					setBoard((currentBoard) => {
-						const currentColumnId = getTaskColumnId(currentBoard, taskId);
-						if (currentColumnId !== "in_progress") {
-							return currentBoard;
-						}
-						const reverted = moveTaskToColumn(currentBoard, taskId, fromColumnId);
-						return reverted.moved ? reverted.board : currentBoard;
-					});
+					revertOptimisticTaskStartMove(taskId, fromColumnId);
 				}
 				return false;
 			}
@@ -380,14 +526,53 @@ export function useBoardInteractions({
 			}
 			return true;
 		},
-		[ensureTaskWorkspace, fetchTaskWorkspaceInfo, latestSelectedTaskIdRef, setBoard, startTaskSession],
+		[
+			ensureTaskWorkspace,
+			fetchTaskWorkspaceInfo,
+			latestSelectedTaskIdRef,
+			revertOptimisticTaskStartMove,
+			setBoard,
+			startTaskSession,
+		],
+	);
+
+	const kickoffTaskInProgress = useCallback(
+		async (
+			task: BoardCard,
+			taskId: string,
+			fromColumnId: BoardColumnId,
+			options?: { optimisticMove?: boolean },
+		): Promise<boolean> => {
+			const optimisticMove = options?.optimisticMove ?? true;
+			// A session may already own the task: another start flow is mid-kickoff,
+			// or the runtime started it by another path (linked-task auto-start,
+			// another viewer). Starting again would restart that agent, so the
+			// existing session is the outcome - and the card is moved to agree
+			// with it rather than left in the backlog.
+			if (hasLiveTaskSession(latestSessionsRef.current, taskId)) {
+				agreeCardWithLiveSession(taskId, fromColumnId);
+				return true;
+			}
+			if (startingTaskIdsRef.current[taskId]) {
+				return true;
+			}
+			startingTaskIdsRef.current[taskId] = true;
+			try {
+				return await startTaskSessionAndMoveCard(task, taskId, fromColumnId, optimisticMove);
+			} finally {
+				delete startingTaskIdsRef.current[taskId];
+			}
+		},
+		[agreeCardWithLiveSession, latestSessionsRef, startTaskSessionAndMoveCard],
 	);
 
 	const startBacklogTaskImmediately = useCallback(
 		async (task: BoardCard): Promise<boolean> => {
 			const selection = findCardSelection(latestBoardRef.current, task.id);
 			if (!selection || selection.column.id !== "backlog") {
-				return false;
+				// Something already moved the card out of the backlog. Report it so the
+				// click cannot end as a silent no-op.
+				return resolveStartSkippedOutcome(task.id);
 			}
 
 			setBoard((currentBoard) => {
@@ -403,56 +588,136 @@ export function useBoardInteractions({
 				optimisticMove: true,
 			});
 		},
-		[kickoffTaskInProgress, latestBoardRef, setBoard],
+		[kickoffTaskInProgress, latestBoardRef, resolveStartSkippedOutcome, setBoard],
 	);
 
-	const startBacklogTaskWithAnimation = useCallback(
-		async (task: BoardCard): Promise<boolean> => {
-			if (latestSelectedCardRef.current) {
-				return startBacklogTaskImmediately(task);
-			}
-
-			await waitForBacklogCardHeightToSettle(task.id);
-
-			const programmaticMoveAttempt = tryProgrammaticCardMove(task.id, "backlog", "in_progress");
-			if (programmaticMoveAttempt === "blocked") {
-				await waitForProgrammaticCardMoveAvailability();
-				return startBacklogTaskWithAnimation(task);
-			}
-			if (programmaticMoveAttempt === "unavailable") {
-				return kickoffTaskInProgress(task, task.id, "backlog", {
-					optimisticMove: false,
-				});
-			}
-
+	/**
+	 * Waits for the animated drop to land. The watchdog never abandons the start:
+	 * if the drop never lands (a lift that never becomes active, or a backgrounded
+	 * tab where requestAnimationFrame does not run) the non-animated path runs and
+	 * the user is told the animation was skipped.
+	 */
+	const waitForProgrammaticStartMoveCompletion = useCallback(
+		(task: BoardCard): Promise<boolean> => {
 			let resolveCompletion: ((started: boolean) => void) | null = null;
 			const completionPromise = new Promise<boolean>((resolve) => {
 				resolveCompletion = resolve;
 			});
 			const timeoutId = window.setTimeout(() => {
-				resolvePendingProgrammaticStartMove(task.id, false);
-			}, 5000);
+				const pending = pendingProgrammaticStartMoveCompletionByTaskIdRef.current[task.id];
+				if (!pending) {
+					return;
+				}
+				if (pending.consumed) {
+					// The drop landed and the kickoff owns the outcome. Release the flow
+					// so a slow follow-up cannot keep it parked forever.
+					resolvePendingProgrammaticStartMove(task.id, false);
+					return;
+				}
+				consumeProgrammaticCardMove(task.id);
+				showAppToast({
+					intent: "warning",
+					icon: "warning-sign",
+					message: "The card animation timed out, so the task was started without it.",
+					timeout: 7000,
+				});
+				void startBacklogTaskImmediately(task).then((started) => {
+					resolvePendingProgrammaticStartMove(task.id, started);
+				});
+			}, PROGRAMMATIC_CARD_MOVE_TIMEOUT_MS);
 			pendingProgrammaticStartMoveCompletionByTaskIdRef.current[task.id] = {
 				resolve: (started) => {
 					resolveCompletion?.(started);
 					resolveCompletion = null;
 				},
 				timeoutId,
+				consumed: false,
 			};
 			return completionPromise;
 		},
+		[consumeProgrammaticCardMove, resolvePendingProgrammaticStartMove, startBacklogTaskImmediately],
+	);
+
+	const startBacklogTaskWithAnimation = useCallback(
+		async (task: BoardCard): Promise<boolean> => {
+			const flow = beginTaskStartFlow(task.id);
+			try {
+				if (latestSelectedCardRef.current) {
+					// The detail view is open, so there is no card to animate.
+					return await startBacklogTaskImmediately(task);
+				}
+
+				await waitForBacklogCardHeightToSettle(task.id);
+				if (flow.cancelled) {
+					return true;
+				}
+				if (getTaskColumnId(latestBoardRef.current, task.id) !== "backlog") {
+					return resolveStartSkippedOutcome(task.id);
+				}
+
+				let programmaticMoveAttempt: ProgrammaticCardMoveAttemptResult = "blocked";
+				for (let attempt = 0; attempt <= MAX_PROGRAMMATIC_CARD_MOVE_RETRIES; attempt += 1) {
+					programmaticMoveAttempt = tryProgrammaticCardMove(task.id, "backlog", "in_progress");
+					if (programmaticMoveAttempt !== "blocked" || attempt === MAX_PROGRAMMATIC_CARD_MOVE_RETRIES) {
+						break;
+					}
+					// Blocked: another programmatic move owns the dnd system right now.
+					await waitForProgrammaticCardMoveAvailability();
+					if (flow.cancelled) {
+						return true;
+					}
+				}
+
+				if (programmaticMoveAttempt === "started") {
+					return await waitForProgrammaticStartMoveCompletion(task);
+				}
+				if (programmaticMoveAttempt === "blocked") {
+					// The dnd system stayed busy for the whole budget. Losing the
+					// animation must never lose the start, so run the non-animated path
+					// instead of recursing forever.
+					showAppToast({
+						intent: "warning",
+						icon: "warning-sign",
+						message: "The card animation stayed busy, so the task was started without it.",
+						timeout: 7000,
+					});
+					return await startBacklogTaskImmediately(task);
+				}
+				if (getTaskColumnId(latestBoardRef.current, task.id) !== "backlog") {
+					return resolveStartSkippedOutcome(task.id);
+				}
+				return await kickoffTaskInProgress(task, task.id, "backlog", {
+					optimisticMove: false,
+				});
+			} finally {
+				finishTaskStartFlow(flow);
+			}
+		},
 		[
+			beginTaskStartFlow,
+			finishTaskStartFlow,
 			kickoffTaskInProgress,
-			resolvePendingProgrammaticStartMove,
+			latestBoardRef,
 			latestSelectedCardRef,
+			resolveStartSkippedOutcome,
 			startBacklogTaskImmediately,
 			tryProgrammaticCardMove,
 			waitForBacklogCardHeightToSettle,
 			waitForProgrammaticCardMoveAvailability,
+			waitForProgrammaticStartMoveCompletion,
 		],
 	);
 
 	useEffect(() => {
+		// A live session owns the task's column from now on. Any client start still
+		// parked for it (an animation waiting for the dnd lock, a slow worktree
+		// setup) must stop: it would otherwise retry forever, and its optimistic
+		// rollback could undo the move the runtime just made.
+		for (const summary of Object.values(sessions)) {
+			if (isLiveTaskSessionState(summary.state)) {
+				supersedeTaskStartFlow(summary.taskId);
+			}
+		}
 		setBoard((currentBoard) => {
 			let nextBoard = currentBoard;
 			const previousSessions = previousSessionsRef.current;
@@ -509,7 +774,7 @@ export function useBoardInteractions({
 			previousSessionsRef.current = { ...sessions };
 			return nextBoard;
 		});
-	}, [programmaticCardMoveCycle, sessions, setBoard, tryProgrammaticCardMove]);
+	}, [programmaticCardMoveCycle, sessions, setBoard, supersedeTaskStartFlow, tryProgrammaticCardMove]);
 
 	const { confirmMoveTaskToTrash, handleCreateDependency, handleDeleteDependency, requestMoveTaskToTrash } =
 		useLinkedBacklogTaskActions({
@@ -595,6 +860,9 @@ export function useBoardInteractions({
 
 			if (moveEvent.toColumnId === "trash") {
 				setBoard(applied.board);
+				// The drop landed, so the animated-move watchdog must not run the
+				// non-animated path behind this trash workflow.
+				markProgrammaticTrashMoveConsumed(moveEvent.taskId);
 				if (programmaticMoveBehavior?.skipTrashWorkflow) {
 					resolvePendingProgrammaticTrashMove(moveEvent.taskId);
 					return;
@@ -627,6 +895,9 @@ export function useBoardInteractions({
 				!programmaticMoveBehavior?.skipKickoff
 			) {
 				maybeRequestNotificationPermissionForTaskStart();
+				// The drop landed: from here the kickoff owns the outcome, so the
+				// animated-start watchdog must not fire a second start behind it.
+				markProgrammaticStartMoveConsumed(moveEvent.taskId);
 				const movedSelection = findCardSelection(applied.board, moveEvent.taskId);
 				if (movedSelection) {
 					void kickoffTaskInProgress(movedSelection.card, moveEvent.taskId, moveEvent.fromColumnId)
@@ -647,6 +918,8 @@ export function useBoardInteractions({
 			consumeProgrammaticCardMove,
 			kickoffTaskInProgress,
 			latestBoardRef,
+			markProgrammaticStartMoveConsumed,
+			markProgrammaticTrashMoveConsumed,
 			maybeRequestNotificationPermissionForTaskStart,
 			requestMoveTaskToTrash,
 			resumeTaskSession,
@@ -661,12 +934,20 @@ export function useBoardInteractions({
 		(taskId: string) => {
 			const selection = findCardSelection(latestBoardRef.current, taskId);
 			if (!selection || selection.column.id !== "backlog") {
+				// The card was moved (or removed) by someone else, or was never in the
+				// backlog. Say so instead of ending in a silent no-op.
+				resolveStartSkippedOutcome(taskId);
 				return;
 			}
 			maybeRequestNotificationPermissionForTaskStart();
 			void startBacklogTaskWithAnimation(selection.card);
 		},
-		[latestBoardRef, maybeRequestNotificationPermissionForTaskStart, startBacklogTaskWithAnimation],
+		[
+			latestBoardRef,
+			maybeRequestNotificationPermissionForTaskStart,
+			resolveStartSkippedOutcome,
+			startBacklogTaskWithAnimation,
+		],
 	);
 
 	const handleStartAllBacklogTasks = useCallback(
@@ -727,6 +1008,9 @@ export function useBoardInteractions({
 							if (getTaskColumnId(revertedBoard, taskId) !== "in_progress") {
 								continue;
 							}
+							if (shouldSkipTaskStartRollback(latestSessionsRef.current, taskId)) {
+								continue;
+							}
 							const reverted = moveTaskToColumn(revertedBoard, taskId, "backlog");
 							if (reverted.moved) {
 								revertedBoard = reverted.board;
@@ -753,7 +1037,7 @@ export function useBoardInteractions({
 				}
 			});
 		},
-		[latestBoardRef, maybeRequestNotificationPermissionForTaskStart, setBoard, startTaskSessions],
+		[latestBoardRef, latestSessionsRef, maybeRequestNotificationPermissionForTaskStart, setBoard, startTaskSessions],
 	);
 
 	const handleCancelQueuedTaskStart = useCallback(
@@ -926,6 +1210,8 @@ export function useBoardInteractions({
 		previousSessionsRef.current = {};
 		moveToTrashLoadingByIdRef.current = {};
 		setMoveToTrashLoadingById({});
+		pendingTaskStartFlowByTaskIdRef.current = {};
+		startingTaskIdsRef.current = {};
 		for (const taskId of Object.keys(pendingProgrammaticStartMoveCompletionByTaskIdRef.current)) {
 			resolvePendingProgrammaticStartMove(taskId, false);
 		}
