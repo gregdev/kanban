@@ -58,6 +58,31 @@ overrides:
   ws: ">=8.21.0 <9"
   dompurify: ">=3.4.13 <4"
   undici: ">=6.27.0 <7"
+  # One `@opentelemetry/api` for the whole workspace, deliberately.
+  #
+  # `vitest` declares it as an *optional peer* (`^1.9.0`) purely so
+  # `@vitest/runner` can record OTel spans when an app already instruments
+  # itself. `autoInstallPeers: true` therefore installs a copy per importer and
+  # resolves the range to whatever is newest in *that* graph: the root graph
+  # already carries 1.9.1 (pulled by `@clinebot/core`/`@sentry/node`, whose OTel
+  # SDK peers cap at `<1.10.0`), while `web-ui` - which reaches OTel only
+  # through `@sentry/react` - got 1.10.0. pnpm keys a peer-suffixed package
+  # directory on the peer versions, so that difference alone produced two
+  # `node_modules/.pnpm/vitest@5.1.1_...` directories and two live copies of
+  # `vitest`'s module-level runner state.
+  #
+  # The symptom was nasty and non-deterministic: a `web-ui` test file whose
+  # import resolved to the *other* copy failed collection at its top-level
+  # `describe(...)` with `TypeError: Cannot read properties of undefined
+  # (reading 'config')` (`0 test`, one failed suite, no assertion error), and
+  # renaming the file or adding a trailing byte flipped the outcome.
+  #
+  # 1.9.1 (not 1.10.0) is the pin because every OTel SDK package in this graph
+  # declares `>=1.x <1.10.0`; nothing requires 1.10.x, so pinning the older one
+  # satisfies all of them and collapses the duplicated `@opentelemetry/*`
+  # family as a bonus. Do not raise this to 1.10.x without re-checking those
+  # peer ranges.
+  "@opentelemetry/api": "1.9.1"
 
 # Dependencies allowed to run install scripts. Replaces the per-package
 # `allowScripts` blocks, which pnpm ignores.
