@@ -93,6 +93,11 @@ interface RuntimeGlobalConfigFileShape {
 	 */
 	linkedTaskAutostartEnabled?: boolean;
 	/**
+	 * Keep the task worktree (and the commit it points at) when its card moves to
+	 * Done. Off by default, which is the historical delete-on-Done behaviour.
+	 */
+	keepTaskWorktreesOnDone?: boolean;
+	/**
 	 * Global cap on simultaneously running agent sessions, counted across every
 	 * workspace. `0` (the default) means unlimited.
 	 */
@@ -161,6 +166,8 @@ export interface RuntimeConfigState {
 	dependencyHandoffContextEnabled: boolean;
 	/** Global off switch for starting linked backlog dependents automatically. */
 	linkedTaskAutostartEnabled: boolean;
+	/** Keep the task worktree (and its commit) when a card moves to Done. */
+	keepTaskWorktreesOnDone: boolean;
 	/**
 	 * Global cap on simultaneously running agent sessions across every
 	 * workspace; `0` means unlimited.
@@ -230,6 +237,8 @@ export interface RuntimeConfigUpdateInput {
 	dependencyHandoffContextEnabled?: boolean;
 	/** Global off switch for starting linked backlog dependents automatically. */
 	linkedTaskAutostartEnabled?: boolean;
+	/** Keep the task worktree (and its commit) when a card moves to Done. */
+	keepTaskWorktreesOnDone?: boolean;
 	/**
 	 * Global cap on simultaneously running agent sessions across every
 	 * workspace; `0` means unlimited.
@@ -257,6 +266,7 @@ const DEFAULT_READY_FOR_REVIEW_NOTIFICATIONS_ENABLED = true;
 const DEFAULT_AUTO_RESUME_INTERRUPTED_TASKS = false;
 const DEFAULT_DEPENDENCY_HANDOFF_CONTEXT_ENABLED = true;
 const DEFAULT_LINKED_TASK_AUTOSTART_ENABLED = true;
+const DEFAULT_KEEP_TASK_WORKTREES_ON_DONE = false;
 const DEFAULT_COMMIT_PROMPT_TEMPLATE = `You are in a worktree on a detached HEAD. When you are finished with the task, commit the working changes onto {{base_ref}}.
 
 - Do not run destructive commands: git reset --hard, git clean -fdx, git worktree remove, rm/mv on repository paths.
@@ -552,6 +562,10 @@ function toRuntimeConfigState({
 			globalConfig?.linkedTaskAutostartEnabled,
 			DEFAULT_LINKED_TASK_AUTOSTART_ENABLED,
 		),
+		keepTaskWorktreesOnDone: normalizeBoolean(
+			globalConfig?.keepTaskWorktreesOnDone,
+			DEFAULT_KEEP_TASK_WORKTREES_ON_DONE,
+		),
 		maxConcurrentTaskSessions: normalizeMaxConcurrentTaskSessions(globalConfig?.maxConcurrentTaskSessions),
 		queuedTaskStartMaxAgeHours: normalizeQueuedTaskStartMaxAgeHours(globalConfig?.queuedTaskStartMaxAgeHours),
 		terminalScrollbackLines: normalizeTerminalScrollbackLines(globalConfig?.terminalScrollbackLines),
@@ -590,6 +604,7 @@ async function writeRuntimeGlobalConfigFile(
 		autoResumeInterruptedTasks?: boolean;
 		dependencyHandoffContextEnabled?: boolean;
 		linkedTaskAutostartEnabled?: boolean;
+		keepTaskWorktreesOnDone?: boolean;
 		maxConcurrentTaskSessions?: number;
 		queuedTaskStartMaxAgeHours?: number;
 		terminalScrollbackLines?: number;
@@ -635,6 +650,10 @@ async function writeRuntimeGlobalConfigFile(
 		config.linkedTaskAutostartEnabled === undefined
 			? normalizeBoolean(existing?.linkedTaskAutostartEnabled, DEFAULT_LINKED_TASK_AUTOSTART_ENABLED)
 			: normalizeBoolean(config.linkedTaskAutostartEnabled, DEFAULT_LINKED_TASK_AUTOSTART_ENABLED);
+	const keepTaskWorktreesOnDone =
+		config.keepTaskWorktreesOnDone === undefined
+			? normalizeBoolean(existing?.keepTaskWorktreesOnDone, DEFAULT_KEEP_TASK_WORKTREES_ON_DONE)
+			: normalizeBoolean(config.keepTaskWorktreesOnDone, DEFAULT_KEEP_TASK_WORKTREES_ON_DONE);
 	const existingMaxConcurrentTaskSessions = hasOwnKey(existing, "maxConcurrentTaskSessions")
 		? normalizeMaxConcurrentTaskSessions(existing?.maxConcurrentTaskSessions)
 		: DEFAULT_MAX_CONCURRENT_TASK_SESSIONS;
@@ -733,6 +752,12 @@ async function writeRuntimeGlobalConfigFile(
 		linkedTaskAutostartEnabled !== DEFAULT_LINKED_TASK_AUTOSTART_ENABLED
 	) {
 		payload.linkedTaskAutostartEnabled = linkedTaskAutostartEnabled;
+	}
+	if (
+		hasOwnKey(existing, "keepTaskWorktreesOnDone") ||
+		keepTaskWorktreesOnDone !== DEFAULT_KEEP_TASK_WORKTREES_ON_DONE
+	) {
+		payload.keepTaskWorktreesOnDone = keepTaskWorktreesOnDone;
 	}
 	// Only persist a non-default cap so "unlimited" stays represented by the
 	// key's absence.
@@ -904,6 +929,7 @@ function createRuntimeConfigStateFromValues(input: {
 	autoResumeInterruptedTasks?: boolean;
 	dependencyHandoffContextEnabled?: boolean;
 	linkedTaskAutostartEnabled?: boolean;
+	keepTaskWorktreesOnDone?: boolean;
 	maxConcurrentTaskSessions?: number;
 	queuedTaskStartMaxAgeHours?: number;
 	terminalScrollbackLines?: number;
@@ -951,6 +977,7 @@ function createRuntimeConfigStateFromValues(input: {
 			input.linkedTaskAutostartEnabled,
 			DEFAULT_LINKED_TASK_AUTOSTART_ENABLED,
 		),
+		keepTaskWorktreesOnDone: normalizeBoolean(input.keepTaskWorktreesOnDone, DEFAULT_KEEP_TASK_WORKTREES_ON_DONE),
 		maxConcurrentTaskSessions: normalizeMaxConcurrentTaskSessions(input.maxConcurrentTaskSessions),
 		queuedTaskStartMaxAgeHours: normalizeQueuedTaskStartMaxAgeHours(input.queuedTaskStartMaxAgeHours),
 		terminalScrollbackLines: normalizeTerminalScrollbackLines(input.terminalScrollbackLines),
@@ -984,6 +1011,7 @@ export function toGlobalRuntimeConfigState(current: RuntimeConfigState): Runtime
 		autoResumeInterruptedTasks: current.autoResumeInterruptedTasks,
 		dependencyHandoffContextEnabled: current.dependencyHandoffContextEnabled,
 		linkedTaskAutostartEnabled: current.linkedTaskAutostartEnabled,
+		keepTaskWorktreesOnDone: current.keepTaskWorktreesOnDone,
 		maxConcurrentTaskSessions: current.maxConcurrentTaskSessions,
 		queuedTaskStartMaxAgeHours: current.queuedTaskStartMaxAgeHours,
 		terminalScrollbackLines: current.terminalScrollbackLines,
@@ -1031,6 +1059,7 @@ export async function saveRuntimeConfig(
 		autoResumeInterruptedTasks: boolean;
 		dependencyHandoffContextEnabled?: boolean;
 		linkedTaskAutostartEnabled?: boolean;
+		keepTaskWorktreesOnDone?: boolean;
 		maxConcurrentTaskSessions?: number;
 		queuedTaskStartMaxAgeHours?: number;
 		terminalScrollbackLines?: number;
@@ -1060,6 +1089,7 @@ export async function saveRuntimeConfig(
 			autoResumeInterruptedTasks: config.autoResumeInterruptedTasks,
 			dependencyHandoffContextEnabled: config.dependencyHandoffContextEnabled,
 			linkedTaskAutostartEnabled: config.linkedTaskAutostartEnabled,
+			keepTaskWorktreesOnDone: config.keepTaskWorktreesOnDone,
 			maxConcurrentTaskSessions: config.maxConcurrentTaskSessions,
 			queuedTaskStartMaxAgeHours: config.queuedTaskStartMaxAgeHours,
 			terminalScrollbackLines: config.terminalScrollbackLines,
@@ -1089,6 +1119,7 @@ export async function saveRuntimeConfig(
 			autoResumeInterruptedTasks: config.autoResumeInterruptedTasks,
 			dependencyHandoffContextEnabled: config.dependencyHandoffContextEnabled,
 			linkedTaskAutostartEnabled: config.linkedTaskAutostartEnabled,
+			keepTaskWorktreesOnDone: config.keepTaskWorktreesOnDone,
 			maxConcurrentTaskSessions: config.maxConcurrentTaskSessions,
 			queuedTaskStartMaxAgeHours: config.queuedTaskStartMaxAgeHours,
 			terminalScrollbackLines: config.terminalScrollbackLines,
@@ -1144,6 +1175,7 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			dependencyHandoffContextEnabled:
 				updates.dependencyHandoffContextEnabled ?? current.dependencyHandoffContextEnabled,
 			linkedTaskAutostartEnabled: updates.linkedTaskAutostartEnabled ?? current.linkedTaskAutostartEnabled,
+			keepTaskWorktreesOnDone: updates.keepTaskWorktreesOnDone ?? current.keepTaskWorktreesOnDone,
 			maxConcurrentTaskSessions:
 				updates.maxConcurrentTaskSessions === undefined
 					? current.maxConcurrentTaskSessions
@@ -1206,6 +1238,7 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			nextConfig.autoResumeInterruptedTasks !== current.autoResumeInterruptedTasks ||
 			nextConfig.dependencyHandoffContextEnabled !== current.dependencyHandoffContextEnabled ||
 			nextConfig.linkedTaskAutostartEnabled !== current.linkedTaskAutostartEnabled ||
+			nextConfig.keepTaskWorktreesOnDone !== current.keepTaskWorktreesOnDone ||
 			nextConfig.maxConcurrentTaskSessions !== current.maxConcurrentTaskSessions ||
 			nextConfig.queuedTaskStartMaxAgeHours !== current.queuedTaskStartMaxAgeHours ||
 			nextConfig.terminalScrollbackLines !== current.terminalScrollbackLines ||
@@ -1237,6 +1270,7 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			autoResumeInterruptedTasks: nextConfig.autoResumeInterruptedTasks,
 			dependencyHandoffContextEnabled: nextConfig.dependencyHandoffContextEnabled,
 			linkedTaskAutostartEnabled: nextConfig.linkedTaskAutostartEnabled,
+			keepTaskWorktreesOnDone: nextConfig.keepTaskWorktreesOnDone,
 			maxConcurrentTaskSessions: nextConfig.maxConcurrentTaskSessions,
 			queuedTaskStartMaxAgeHours: nextConfig.queuedTaskStartMaxAgeHours,
 			terminalScrollbackLines: nextConfig.terminalScrollbackLines,
@@ -1266,6 +1300,7 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			autoResumeInterruptedTasks: nextConfig.autoResumeInterruptedTasks,
 			dependencyHandoffContextEnabled: nextConfig.dependencyHandoffContextEnabled,
 			linkedTaskAutostartEnabled: nextConfig.linkedTaskAutostartEnabled,
+			keepTaskWorktreesOnDone: nextConfig.keepTaskWorktreesOnDone,
 			maxConcurrentTaskSessions: nextConfig.maxConcurrentTaskSessions,
 			queuedTaskStartMaxAgeHours: nextConfig.queuedTaskStartMaxAgeHours,
 			terminalScrollbackLines: nextConfig.terminalScrollbackLines,
@@ -1317,6 +1352,7 @@ export async function updateGlobalRuntimeConfig(
 				dependencyHandoffContextEnabled:
 					updates.dependencyHandoffContextEnabled ?? current.dependencyHandoffContextEnabled,
 				linkedTaskAutostartEnabled: updates.linkedTaskAutostartEnabled ?? current.linkedTaskAutostartEnabled,
+				keepTaskWorktreesOnDone: updates.keepTaskWorktreesOnDone ?? current.keepTaskWorktreesOnDone,
 				maxConcurrentTaskSessions:
 					updates.maxConcurrentTaskSessions === undefined
 						? current.maxConcurrentTaskSessions
@@ -1359,6 +1395,7 @@ export async function updateGlobalRuntimeConfig(
 				nextConfig.autoResumeInterruptedTasks !== current.autoResumeInterruptedTasks ||
 				nextConfig.dependencyHandoffContextEnabled !== current.dependencyHandoffContextEnabled ||
 				nextConfig.linkedTaskAutostartEnabled !== current.linkedTaskAutostartEnabled ||
+				nextConfig.keepTaskWorktreesOnDone !== current.keepTaskWorktreesOnDone ||
 				nextConfig.maxConcurrentTaskSessions !== current.maxConcurrentTaskSessions ||
 				nextConfig.queuedTaskStartMaxAgeHours !== current.queuedTaskStartMaxAgeHours ||
 				nextConfig.terminalScrollbackLines !== current.terminalScrollbackLines ||
@@ -1386,6 +1423,7 @@ export async function updateGlobalRuntimeConfig(
 				autoResumeInterruptedTasks: nextConfig.autoResumeInterruptedTasks,
 				dependencyHandoffContextEnabled: nextConfig.dependencyHandoffContextEnabled,
 				linkedTaskAutostartEnabled: nextConfig.linkedTaskAutostartEnabled,
+				keepTaskWorktreesOnDone: nextConfig.keepTaskWorktreesOnDone,
 				maxConcurrentTaskSessions: nextConfig.maxConcurrentTaskSessions,
 				queuedTaskStartMaxAgeHours: nextConfig.queuedTaskStartMaxAgeHours,
 				terminalScrollbackLines: nextConfig.terminalScrollbackLines,
@@ -1410,6 +1448,7 @@ export async function updateGlobalRuntimeConfig(
 				autoResumeInterruptedTasks: nextConfig.autoResumeInterruptedTasks,
 				dependencyHandoffContextEnabled: nextConfig.dependencyHandoffContextEnabled,
 				linkedTaskAutostartEnabled: nextConfig.linkedTaskAutostartEnabled,
+				keepTaskWorktreesOnDone: nextConfig.keepTaskWorktreesOnDone,
 				maxConcurrentTaskSessions: nextConfig.maxConcurrentTaskSessions,
 				queuedTaskStartMaxAgeHours: nextConfig.queuedTaskStartMaxAgeHours,
 				terminalScrollbackLines: nextConfig.terminalScrollbackLines,

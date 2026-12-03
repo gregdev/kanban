@@ -123,6 +123,7 @@ export function buildRuntimeConfigResponse(
 		autoResumeInterruptedTasks: runtimeConfig.autoResumeInterruptedTasks,
 		dependencyHandoffContextEnabled: runtimeConfig.dependencyHandoffContextEnabled,
 		linkedTaskAutostartEnabled: runtimeConfig.linkedTaskAutostartEnabled,
+		keepTaskWorktreesOnDone: runtimeConfig.keepTaskWorktreesOnDone,
 		maxConcurrentTaskSessions: runtimeConfig.maxConcurrentTaskSessions,
 		queuedTaskStartMaxAgeHours: runtimeConfig.queuedTaskStartMaxAgeHours,
 		terminalScrollbackLines: runtimeConfig.terminalScrollbackLines,

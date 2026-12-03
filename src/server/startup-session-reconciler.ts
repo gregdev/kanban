@@ -17,11 +17,16 @@
 // when it happened, what ended it, and whether the worktree was retained. That
 // record is what the card badge, the tooltip, and the startup log line read.
 
-import type { RuntimeTaskSessionInterruptionCause, RuntimeTaskSessionSummary } from "../core/api-contract";
+import type {
+	RuntimeBoardData,
+	RuntimeTaskSessionInterruptionCause,
+	RuntimeTaskSessionSummary,
+} from "../core/api-contract";
 import { createTaskSessionInterruption } from "../core/task-interruption";
 import { applySessionColumnsToBoard, type SessionColumnCorrection } from "../core/task-session-column";
 import { mutateWorkspaceState } from "../state/workspace-state";
 import type { TerminalSessionManager } from "../terminal/session-manager";
+import { type RetainedTaskWorktree, listRetainedTaskWorktrees } from "../workspace/retained-task-worktrees";
 import { getTaskWorktreePresence } from "../workspace/task-worktree";
 
 /** Worktree retention for one reconciled task, reported to the caller to log. */
@@ -35,6 +40,12 @@ export interface ReconciledTaskWorktree {
 
 export interface ReconcileStartupWorkspaceSessionsInput {
 	workspacePath: string;
+	/**
+	 * Persisted board. Used to find Done cards whose worktree was deliberately
+	 * kept by `keepTaskWorktreesOnDone`; that scan must not depend on a session
+	 * having been interrupted, so it runs even when nothing was reconciled.
+	 */
+	board: RuntimeBoardData;
 	terminalManager: TerminalSessionManager;
 	/**
 	 * Sessions loaded from workspace state. Native Cline summaries are reconciled
@@ -65,6 +76,13 @@ export interface ReconcileStartupWorkspaceSessionsResult {
 	 * `awaiting_review`.
 	 */
 	boardColumnCorrections: SessionColumnCorrection[];
+	/**
+	 * Done cards whose worktree was kept by `keepTaskWorktreesOnDone`. Never
+	 * deleted here - the count only makes the disk usage visible.
+	 */
+	retainedTaskWorktrees: RetainedTaskWorktree[];
+	/** Convenience count for the one startup log line. */
+	retainedWorktreeCount: number;
 	/** Whether the reconciled session state was written back to disk. */
 	persisted: boolean;
 }
@@ -158,6 +176,14 @@ export async function reconcileStartupWorkspaceSessions(
 					cause: "runtime_restart",
 					now: input.now ?? Date.now,
 				});
+	// Retained worktrees are not tied to a session: a Done card whose worktree was
+	// kept has no session at all. Scan unconditionally, and fail safe so a
+	// directory probe can never block startup.
+	const retainedTaskWorktrees = await listRetainedTaskWorktrees({
+		repoPath: input.workspacePath,
+		board: input.board,
+	}).catch((): RetainedTaskWorktree[] => []);
+	const retainedWorktreeCount = retainedTaskWorktrees.length;
 
 	const mutation = await mutateWorkspaceState<SessionColumnCorrection[]>(input.workspacePath, (state) => {
 		const nextSessions = {
@@ -184,6 +210,8 @@ export async function reconcileStartupWorkspaceSessions(
 		reconciledSummaries,
 		reconciledWorktrees: worktrees,
 		boardColumnCorrections: mutation.value,
+		retainedTaskWorktrees,
+		retainedWorktreeCount,
 		persisted: mutation.saved,
 	};
 }

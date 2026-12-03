@@ -1,7 +1,7 @@
 import { createTRPCProxyClient, httpBatchLink } from "@trpc/client";
 import type { Command } from "commander";
 
-import { loadRuntimeConfig } from "../config/runtime-config";
+import { loadGlobalRuntimeConfig, loadRuntimeConfig } from "../config/runtime-config";
 import type {
 	RuntimeAgentId,
 	RuntimeBoardCard,
@@ -26,6 +26,7 @@ import {
 	updateTask,
 } from "../core/task-board-mutations";
 import { resolveTaskBaseRef } from "../core/task-defaults";
+import { decideTaskWorktreeCleanup } from "../core/task-worktree-retention";
 import { resolveProjectInputPath } from "../projects/project-path";
 import { type SkippedReadyDependentTask, startReadyDependentTasks } from "../server/linked-task-autostart";
 import { TASK_SESSION_CAPACITY_REASON, TaskSessionCapacityError } from "../server/task-session-capacity";
@@ -874,6 +875,8 @@ interface TrashTaskExecutionResult {
 	skippedAutoStartTasks: SkippedReadyDependentTask[];
 	worktreeDeleted: boolean;
 	worktreeDeleteError?: string;
+	/** True when `keepTaskWorktreesOnDone` kept the worktree on purpose. */
+	worktreeCleanupSkipped: boolean;
 	alreadyInTrash: boolean;
 }
 
@@ -892,6 +895,8 @@ async function trashTaskById(input: {
 	workspaceId: string;
 	workspaceRepoPath: string;
 	runtimeClient: ReturnType<typeof createRuntimeTrpcClient>;
+	/** Read once by `trashTask` so a column-wide cleanup reads config once. */
+	keepTaskWorktreesOnDone: boolean;
 }): Promise<TrashTaskExecutionResult> {
 	// Captured inside the mutation so the shared auto-start service can diff the
 	// board before and after this save (the persisted state is already advanced
@@ -947,6 +952,7 @@ async function trashTaskById(input: {
 			autoStartedTasks: [],
 			skippedAutoStartTasks: [],
 			worktreeDeleted: false,
+			worktreeCleanupSkipped: false,
 			alreadyInTrash: true,
 		};
 	}
@@ -1024,7 +1030,16 @@ async function trashTaskById(input: {
 		await notifyRuntimeWorkspaceStateUpdated(input.runtimeClient);
 	}
 
-	const deletedWorkspace = await deleteTaskWorkspace(input.runtimeClient, input.taskId);
+	// Same policy and same config read as the runtime Done transition. The CLI
+	// cannot use the server's in-process cleanup, so the decision is taken here
+	// and the server applies the identical one when it handles the delete call.
+	const cleanupDecision = decideTaskWorktreeCleanup({
+		keepTaskWorktreesOnDone: input.keepTaskWorktreesOnDone,
+	});
+	const worktreeCleanupSkipped = cleanupDecision === "retain";
+	const deletedWorkspace = worktreeCleanupSkipped
+		? { removed: false, error: undefined }
+		: await deleteTaskWorkspace(input.runtimeClient, input.taskId);
 
 	return {
 		task: mutation.value.task,
@@ -1035,6 +1050,7 @@ async function trashTaskById(input: {
 		skippedAutoStartTasks: autoStart.skipped,
 		worktreeDeleted: deletedWorkspace.removed,
 		worktreeDeleteError: deletedWorkspace.error,
+		worktreeCleanupSkipped,
 		alreadyInTrash: false,
 	};
 }
@@ -1049,6 +1065,9 @@ async function trashTask(input: {
 	const workspaceRepoPath = await resolveWorkspaceRepoPath(input.projectPath, input.cwd);
 	const workspaceId = await ensureRuntimeWorkspace(workspaceRepoPath);
 	const runtimeClient = createRuntimeTrpcClient(workspaceId);
+	// One config read for the whole command: a column-wide `task done` must not
+	// re-read the file per task, and every task must see the same policy.
+	const { keepTaskWorktreesOnDone } = await loadGlobalRuntimeConfig();
 
 	if (target.kind === "task") {
 		const trashed = await trashTaskById({
@@ -1056,6 +1075,7 @@ async function trashTask(input: {
 			workspaceId,
 			workspaceRepoPath,
 			runtimeClient,
+			keepTaskWorktreesOnDone,
 		});
 		if (trashed.alreadyInTrash) {
 			return {
@@ -1066,6 +1086,7 @@ async function trashTask(input: {
 				readyTaskIds: [],
 				autoStartedTasks: [],
 				skippedAutoStartTasks: [],
+				worktreeCleanupSkipped: false,
 			};
 		}
 		return {
@@ -1077,6 +1098,7 @@ async function trashTask(input: {
 			skippedAutoStartTasks: trashed.skippedAutoStartTasks,
 			worktreeDeleted: trashed.worktreeDeleted,
 			worktreeDeleteError: trashed.worktreeDeleteError,
+			worktreeCleanupSkipped: trashed.worktreeCleanupSkipped,
 		};
 	}
 
@@ -1105,6 +1127,7 @@ async function trashTask(input: {
 				workspaceId,
 				workspaceRepoPath,
 				runtimeClient,
+				keepTaskWorktreesOnDone,
 			}),
 		);
 	}
@@ -1124,6 +1147,7 @@ async function trashTask(input: {
 		worktreeCleanup: trashedTasks.map((result) => ({
 			taskId: result.taskId,
 			removed: result.worktreeDeleted,
+			skipped: result.worktreeCleanupSkipped,
 			error: result.worktreeDeleteError,
 		})),
 		count: trashedTasks.length,

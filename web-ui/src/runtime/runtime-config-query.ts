@@ -66,6 +66,8 @@ export interface RuntimeConfigSaveInput {
 	dependencyHandoffContextEnabled?: boolean;
 	/** Global off switch for starting linked backlog dependents automatically. */
 	linkedTaskAutostartEnabled?: boolean;
+	/** Keep a task worktree when its card moves to Done. */
+	keepTaskWorktreesOnDone?: boolean;
 	/** Global cap on running agent sessions across every project; `0` = unlimited. */
 	maxConcurrentTaskSessions?: number;
 	/** Max age (hours) of a queued backlog start before it is dropped. */

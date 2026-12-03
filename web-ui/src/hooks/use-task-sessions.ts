@@ -7,6 +7,7 @@ import { useCallback } from "react";
 import { notifyError } from "@/components/app-toaster";
 import { selectNewestTaskSessionSummary } from "@/hooks/home-sidebar-agent-panel-session-summary";
 import { type ClineChatActionResult, useClineChatRuntimeActions } from "@/hooks/use-cline-chat-runtime-actions";
+import { deleteRetainedTaskWorktree } from "@/runtime/task-worktree-retention";
 import { estimateTaskSessionGeometry } from "@/runtime/task-session-geometry";
 import { getRuntimeTrpcClient } from "@/runtime/trpc-client";
 import type {
@@ -99,6 +100,11 @@ export interface UseTaskSessionsResult {
 	resumeTaskChatTurn: (taskId: string) => Promise<ClineChatActionResult>;
 	fetchTaskChatMessages: (taskId: string) => Promise<RuntimeTaskChatMessage[] | null>;
 	cleanupTaskWorkspace: (taskId: string) => Promise<RuntimeWorktreeDeleteResponse | null>;
+	/** Explicit cleanup of a retained worktree; `force` bypasses the keep policy. */
+	cleanupRetainedWorktree: (
+		taskId: string,
+		options?: { confirmDirty?: boolean },
+	) => Promise<RuntimeWorktreeDeleteResponse | null>;
 	fetchTaskWorkspaceInfo: (task: BoardCard) => Promise<RuntimeTaskWorkspaceInfoResponse | null>;
 }
 
@@ -354,6 +360,25 @@ export function useTaskSessions({ currentProjectId, setSessions }: UseTaskSessio
 		[currentProjectId],
 	);
 
+	const cleanupRetainedWorktree = useCallback(
+		async (
+			taskId: string,
+			options: { confirmDirty?: boolean } = {},
+		): Promise<RuntimeWorktreeDeleteResponse | null> => {
+			if (!currentProjectId) {
+				return null;
+			}
+			try {
+				return await deleteRetainedTaskWorktree(currentProjectId, taskId, options);
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				console.error(`[cleanupRetainedWorktree] ${message}`);
+				return null;
+			}
+		},
+		[currentProjectId],
+	);
+
 	const fetchTaskWorkspaceInfo = useCallback(
 		async (task: BoardCard): Promise<RuntimeTaskWorkspaceInfoResponse | null> => {
 			if (!currentProjectId) {
@@ -388,6 +413,7 @@ export function useTaskSessions({ currentProjectId, setSessions }: UseTaskSessio
 		resumeTaskChatTurn,
 		fetchTaskChatMessages,
 		cleanupTaskWorkspace,
+		cleanupRetainedWorktree,
 		fetchTaskWorkspaceInfo,
 	};
 }

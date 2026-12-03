@@ -98,6 +98,9 @@ import type {
 	RuntimeWorkspaceFileSearchResponse,
 	RuntimeWorkspaceStateNotifyResponse,
 	RuntimeWorkspaceStateResponse,
+	RuntimeRetainedTaskWorktreesCleanupRequest,
+	RuntimeRetainedTaskWorktreesCleanupResponse,
+	RuntimeRetainedTaskWorktreesResponse,
 	RuntimeWorkspaceStateSaveRequest,
 	RuntimeWebhookStatusesResponse,
 	RuntimeWebhookTestRequest,
@@ -198,6 +201,9 @@ import {
 	runtimeWorkspaceChangesResponseSchema,
 	runtimeWorkspaceFileSearchRequestSchema,
 	runtimeWorkspaceFileSearchResponseSchema,
+	runtimeRetainedTaskWorktreesCleanupRequestSchema,
+	runtimeRetainedTaskWorktreesCleanupResponseSchema,
+	runtimeRetainedTaskWorktreesResponseSchema,
 	runtimeWorkspaceStateNotifyResponseSchema,
 	runtimeWorkspaceStateResponseSchema,
 	runtimeWorkspaceStateSaveRequestSchema,
@@ -373,6 +379,12 @@ export interface RuntimeTrpcContext {
 			scope: RuntimeTrpcWorkspaceScope,
 			input: RuntimeWorktreeDeleteRequest,
 		) => Promise<RuntimeWorktreeDeleteResponse>;
+		/** Preview for the settings bulk cleanup. */
+		listRetainedWorktrees: (scope: RuntimeTrpcWorkspaceScope) => Promise<RuntimeRetainedTaskWorktreesResponse>;
+		cleanupRetainedWorktrees: (
+			scope: RuntimeTrpcWorkspaceScope,
+			input: RuntimeRetainedTaskWorktreesCleanupRequest,
+		) => Promise<RuntimeRetainedTaskWorktreesCleanupResponse>;
 		loadTaskContext: (
 			scope: RuntimeTrpcWorkspaceScope,
 			input: RuntimeTaskWorkspaceInfoRequest,
@@ -725,6 +737,17 @@ export const runtimeAppRouter = t.router({
 			.output(runtimeWorktreeDeleteResponseSchema)
 			.mutation(async ({ ctx, input }) => {
 				return await ctx.workspaceApi.deleteWorktree(ctx.workspaceScope, input);
+			}),
+		listRetainedWorktrees: workspaceProcedure
+			.output(runtimeRetainedTaskWorktreesResponseSchema)
+			.query(async ({ ctx }) => {
+				return await ctx.workspaceApi.listRetainedWorktrees(ctx.workspaceScope);
+			}),
+		cleanupRetainedWorktrees: workspaceProcedure
+			.input(runtimeRetainedTaskWorktreesCleanupRequestSchema)
+			.output(runtimeRetainedTaskWorktreesCleanupResponseSchema)
+			.mutation(async ({ ctx, input }) => {
+				return await ctx.workspaceApi.cleanupRetainedWorktrees(ctx.workspaceScope, input);
 			}),
 		getTaskContext: workspaceProcedure
 			.input(runtimeTaskWorkspaceInfoRequestSchema)

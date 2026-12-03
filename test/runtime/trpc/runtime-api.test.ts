@@ -204,6 +204,7 @@ function createRuntimeConfigState(): RuntimeConfigState {
 		autoResumeInterruptedTasks: false,
 		dependencyHandoffContextEnabled: true,
 		linkedTaskAutostartEnabled: true,
+		keepTaskWorktreesOnDone: false,
 		maxConcurrentTaskSessions: 0,
 		queuedTaskStartMaxAgeHours: 24,
 		terminalScrollbackLines: 10_000,

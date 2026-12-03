@@ -28,6 +28,7 @@ export function BoardColumn({
 	onOpenPrTask,
 	onCancelAutomaticTaskAction,
 	onMoveToTrashTask,
+	onCleanupRetainedWorktree,
 	onResumeTaskSession,
 	onRemoveQueuedTaskStart,
 	commitTaskLoadingById,
@@ -64,6 +65,7 @@ export function BoardColumn({
 	onOpenPrTask?: (taskId: string) => void;
 	onCancelAutomaticTaskAction?: (taskId: string) => void;
 	onMoveToTrashTask?: (taskId: string) => void;
+	onCleanupRetainedWorktree?: (taskId: string) => void;
 	onResumeTaskSession?: (taskId: string) => void;
 	onRemoveQueuedTaskStart?: (taskId: string) => void;
 	commitTaskLoadingById?: Record<string, boolean>;
@@ -205,6 +207,7 @@ export function BoardColumn({
 											sessionSummary={taskSessions[card.id]}
 											onStart={onStartTask}
 											onMoveToTrash={onMoveToTrashTask}
+											onCleanupRetainedWorktree={onCleanupRetainedWorktree}
 											onResumeSession={onResumeTaskSession}
 											onRemoveQueuedTaskStart={onRemoveQueuedTaskStart}
 											onCommit={onCommitTask}

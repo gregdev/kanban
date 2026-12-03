@@ -32,6 +32,7 @@ export interface AdvancedSettingsDraft {
 	agentEnv: AgentEnvDraftRow[];
 	dependencyHandoffContextEnabled: boolean;
 	linkedTaskAutostartEnabled: boolean;
+	keepTaskWorktreesOnDone: boolean;
 	/**
 	 * Global cap on running agent sessions, as draft text. Empty means "no
 	 * value typed yet", which saves as the default (`0`, unlimited).
@@ -60,6 +61,7 @@ export function createEmptyAdvancedSettingsDraft(): AdvancedSettingsDraft {
 		agentEnv: [],
 		dependencyHandoffContextEnabled: true,
 		linkedTaskAutostartEnabled: true,
+		keepTaskWorktreesOnDone: false,
 		maxConcurrentTaskSessions: String(DEFAULT_MAX_CONCURRENT_TASK_SESSIONS),
 		queuedTaskStartMaxAgeHours: String(DEFAULT_QUEUED_TASK_START_MAX_AGE_HOURS),
 		terminalScrollbackLines: String(DEFAULT_TERMINAL_SCROLLBACK_LINES),
@@ -88,6 +90,7 @@ export function createAdvancedSettingsDraft(config: RuntimeConfigResponse | null
 		agentEnv: agentEnvRecordToRows(config?.agentEnv),
 		dependencyHandoffContextEnabled: config?.dependencyHandoffContextEnabled ?? true,
 		linkedTaskAutostartEnabled: config?.linkedTaskAutostartEnabled ?? true,
+		keepTaskWorktreesOnDone: config?.keepTaskWorktreesOnDone ?? false,
 		maxConcurrentTaskSessions: String(config?.maxConcurrentTaskSessions ?? DEFAULT_MAX_CONCURRENT_TASK_SESSIONS),
 		queuedTaskStartMaxAgeHours: String(config?.queuedTaskStartMaxAgeHours ?? DEFAULT_QUEUED_TASK_START_MAX_AGE_HOURS),
 		terminalScrollbackLines: String(config?.terminalScrollbackLines ?? DEFAULT_TERMINAL_SCROLLBACK_LINES),

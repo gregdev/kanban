@@ -14,7 +14,12 @@ import {
 	useProgrammaticCardMoves,
 } from "@/hooks/use-programmatic-card-moves";
 import type { UseTaskSessionsResult } from "@/hooks/use-task-sessions";
-import type { RuntimeTaskSessionSummary, RuntimeTaskWorkspaceInfoResponse } from "@/runtime/types";
+import type {
+	RuntimeTaskSessionSummary,
+	RuntimeTaskWorkspaceInfoResponse,
+	RuntimeWorktreeDeleteResponse,
+} from "@/runtime/types";
+import { clearTaskWorktreeRetained, markTaskWorktreeRetained } from "@/stores/retained-worktrees-store";
 import {
 	applyDragResult,
 	clearColumnTasks,
@@ -133,7 +138,14 @@ interface UseBoardInteractionsInput {
 	setIsClearTrashDialogOpen: Dispatch<SetStateAction<boolean>>;
 	setIsGitHistoryOpen: Dispatch<SetStateAction<boolean>>;
 	stopTaskSession: (taskId: string) => Promise<void>;
-	cleanupTaskWorkspace: (taskId: string) => Promise<unknown>;
+	cleanupTaskWorkspace: (taskId: string) => Promise<RuntimeWorktreeDeleteResponse | null>;
+	/** Explicit cleanup of a worktree retained on Done. */
+	cleanupRetainedWorktree: (
+		taskId: string,
+		options?: { confirmDirty?: boolean },
+	) => Promise<RuntimeWorktreeDeleteResponse | null>;
+	/** Opens the "remove a dirty worktree anyway" confirmation for one task. */
+	setPendingDirtyWorktreeCleanupTaskId: Dispatch<SetStateAction<string | null>>;
 	ensureTaskWorkspace: UseTaskSessionsResult["ensureTaskWorkspace"];
 	startTaskSession: UseTaskSessionsResult["startTaskSession"];
 	startTaskSessions: UseTaskSessionsResult["startTaskSessions"];
@@ -159,6 +171,10 @@ export interface UseBoardInteractionsResult {
 	handleCardSelect: (taskId: string) => void;
 	handleMoveToTrash: () => void;
 	handleMoveCardToTrash: (taskId: string) => void;
+	/** Removes a Done card's retained worktree; a dirty one asks for confirmation. */
+	handleCleanupRetainedWorktree: (taskId: string) => void;
+	/** Second step for a worktree with uncommitted tracked changes. */
+	handleConfirmDirtyRetainedWorktreeCleanup: (taskId: string) => void;
 	handleResumeTaskSession: (taskId: string) => void;
 	/** Drop a card from the "start when a slot frees" queue. */
 	handleCancelQueuedTaskStart: (taskId: string) => void;
@@ -184,6 +200,8 @@ export function useBoardInteractions({
 	setIsGitHistoryOpen,
 	stopTaskSession,
 	cleanupTaskWorkspace,
+	cleanupRetainedWorktree,
+	setPendingDirtyWorktreeCleanupTaskId,
 	ensureTaskWorkspace,
 	startTaskSession,
 	startTaskSessions,
@@ -1299,6 +1317,52 @@ export function useBoardInteractions({
 		[latestBoardRef, resumeTaskSession, setBoard, tryProgrammaticCardMove],
 	);
 
+	const applyRetainedWorktreeCleanupResult = useCallback(
+		(taskId: string, result: RuntimeWorktreeDeleteResponse | null) => {
+			if (!result) {
+				notifyError("Could not clean up the task worktree.");
+				return;
+			}
+			if (result.dirty) {
+				// The server refused because tracked files are modified; the App
+				// opens the explicit "remove anyway" confirmation.
+				setPendingDirtyWorktreeCleanupTaskId(taskId);
+				return;
+			}
+			if (!result.ok) {
+				notifyError(result.error ?? "Could not clean up the task worktree.");
+				return;
+			}
+			if (result.retained) {
+				markTaskWorktreeRetained(taskId);
+				return;
+			}
+			clearTaskWorktreeRetained(taskId);
+			showAppToast({ intent: "success", message: "Task worktree cleaned up." });
+		},
+		[setPendingDirtyWorktreeCleanupTaskId],
+	);
+
+	const handleCleanupRetainedWorktree = useCallback(
+		(taskId: string) => {
+			void (async () => {
+				const result = await cleanupRetainedWorktree(taskId);
+				applyRetainedWorktreeCleanupResult(taskId, result);
+			})();
+		},
+		[applyRetainedWorktreeCleanupResult, cleanupRetainedWorktree],
+	);
+
+	const handleConfirmDirtyRetainedWorktreeCleanup = useCallback(
+		(taskId: string) => {
+			void (async () => {
+				const result = await cleanupRetainedWorktree(taskId, { confirmDirty: true });
+				applyRetainedWorktreeCleanupResult(taskId, result);
+			})();
+		},
+		[applyRetainedWorktreeCleanupResult, cleanupRetainedWorktree],
+	);
+
 	const handleCancelAutomaticTaskAction = useCallback(
 		(taskId: string) => {
 			setBoard((currentBoard) => {
@@ -1359,13 +1423,16 @@ export function useBoardInteractions({
 				taskIds.map((taskId) =>
 					limitCleanup(async () => {
 						await stopTaskSession(taskId);
-						await cleanupTaskWorkspace(taskId);
+						// Clearing Done is an explicit permanent delete, so it bypasses the
+						// keep policy and its confirmation is this dialog.
+						await cleanupRetainedWorktree(taskId, { confirmDirty: true });
+						clearTaskWorktreeRetained(taskId);
 					}),
 				),
 			);
 		})();
 	}, [
-		cleanupTaskWorkspace,
+		cleanupRetainedWorktree,
 		selectedTaskId,
 		setBoard,
 		setIsClearTrashDialogOpen,
@@ -1407,6 +1474,8 @@ export function useBoardInteractions({
 		handleCardSelect,
 		handleMoveToTrash,
 		handleMoveCardToTrash,
+		handleCleanupRetainedWorktree,
+		handleConfirmDirtyRetainedWorktreeCleanup,
 		handleResumeTaskSession,
 		handleCancelQueuedTaskStart,
 		handleCancelAutomaticTaskAction,

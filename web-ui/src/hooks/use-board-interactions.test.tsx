@@ -89,6 +89,8 @@ function createSessionSummaryWithOverrides(
 
 const NOOP_STOP_SESSION = async (): Promise<void> => {};
 const NOOP_CLEANUP_WORKSPACE = async (): Promise<null> => null;
+const NOOP_CLEANUP_RETAINED_WORKTREE = async (): Promise<null> => null;
+const NOOP_SET_PENDING_DIRTY_WORKTREE_CLEANUP = () => {};
 const NOOP_FETCH_WORKSPACE_INFO = async (): Promise<null> => null;
 // Module-level so the handlers under test keep a stable identity, exactly like
 // the real `useTaskSessions` callbacks (a fresh arrow would churn every render).
@@ -177,6 +179,7 @@ function HookHarness({
 	stopTaskSession = NOOP_STOP_SESSION,
 	cleanupTaskWorkspace = NOOP_CLEANUP_WORKSPACE,
 	fetchTaskWorkspaceInfo = NOOP_FETCH_WORKSPACE_INFO,
+	cleanupRetainedWorktree = NOOP_CLEANUP_RETAINED_WORKTREE,
 	selectedCard = null,
 	setSelectedTaskIdOverride,
 	initialSessions,
@@ -188,7 +191,8 @@ function HookHarness({
 	ensureTaskWorkspace: UseTaskSessionsResult["ensureTaskWorkspace"];
 	startTaskSession: UseTaskSessionsResult["startTaskSession"];
 	stopTaskSession?: (taskId: string) => Promise<void>;
-	cleanupTaskWorkspace?: (taskId: string) => Promise<unknown>;
+	cleanupTaskWorkspace?: UseTaskSessionsResult["cleanupTaskWorkspace"];
+	cleanupRetainedWorktree?: UseTaskSessionsResult["cleanupRetainedWorktree"];
 	fetchTaskWorkspaceInfo?: UseTaskSessionsResult["fetchTaskWorkspaceInfo"];
 	selectedCard?: { card: BoardCard; column: { id: "backlog" | "in_progress" | "review" | "trash" } } | null;
 	setSelectedTaskIdOverride?: Dispatch<SetStateAction<string | null>>;
@@ -222,6 +226,8 @@ function HookHarness({
 		setIsGitHistoryOpen,
 		stopTaskSession,
 		cleanupTaskWorkspace,
+		cleanupRetainedWorktree,
+		setPendingDirtyWorktreeCleanupTaskId: NOOP_SET_PENDING_DIRTY_WORKTREE_CLEANUP,
 		ensureTaskWorkspace,
 		startTaskSession,
 		startTaskSessions: NOOP_START_TASK_SESSIONS,
@@ -1016,7 +1022,7 @@ describe("useBoardInteractions", () => {
 			maxInFlight = Math.max(maxInFlight, inFlight);
 			await Promise.resolve();
 		});
-		const cleanupTaskWorkspace = vi.fn(async (_taskId: string) => {
+		const cleanupRetainedWorktree = vi.fn(async (_taskId: string, _options?: { confirmDirty?: boolean }) => {
 			await Promise.resolve();
 			inFlight -= 1;
 			return null;
@@ -1030,7 +1036,7 @@ describe("useBoardInteractions", () => {
 					ensureTaskWorkspace={async () => ({ ok: true as const })}
 					startTaskSession={async () => ({ ok: true as const })}
 					stopTaskSession={stopTaskSession}
-					cleanupTaskWorkspace={cleanupTaskWorkspace}
+					cleanupRetainedWorktree={cleanupRetainedWorktree}
 					onSnapshot={(snapshot) => {
 						latestSnapshot = snapshot;
 					}}
@@ -1047,12 +1053,12 @@ describe("useBoardInteractions", () => {
 		});
 
 		expect(stopTaskSession).toHaveBeenCalledTimes(trashTaskCount);
-		expect(cleanupTaskWorkspace).toHaveBeenCalledTimes(trashTaskCount);
+		expect(cleanupRetainedWorktree).toHaveBeenCalledTimes(trashTaskCount);
 		expect(maxInFlight).toBeGreaterThan(0);
 		expect(maxInFlight).toBeLessThanOrEqual(4);
 		for (const task of trashTasks) {
 			expect(stopTaskSession).toHaveBeenCalledWith(task.id);
-			expect(cleanupTaskWorkspace).toHaveBeenCalledWith(task.id);
+			expect(cleanupRetainedWorktree).toHaveBeenCalledWith(task.id, { confirmDirty: true });
 		}
 	});
 

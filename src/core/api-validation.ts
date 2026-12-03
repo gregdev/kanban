@@ -17,6 +17,7 @@ import {
 	type RuntimeHookIngestRequest,
 	type RuntimeProjectAddRequest,
 	type RuntimeProjectRemoveRequest,
+	type RuntimeRetainedTaskWorktreesCleanupRequest,
 	type RuntimeShellSessionStartRequest,
 	type RuntimeTaskChatAbortRequest,
 	type RuntimeTaskChatCancelRequest,
@@ -50,6 +51,7 @@ import {
 	runtimeHookIngestRequestSchema,
 	runtimeProjectAddRequestSchema,
 	runtimeProjectRemoveRequestSchema,
+	runtimeRetainedTaskWorktreesCleanupRequestSchema,
 	runtimeShellSessionStartRequestSchema,
 	runtimeTaskChatAbortRequestSchema,
 	runtimeTaskChatCancelRequestSchema,
@@ -173,6 +175,15 @@ export function parseWorktreeDeleteRequest(value: unknown): RuntimeWorktreeDelet
 	}
 	return {
 		taskId,
+		force: parsed.force === true,
+		confirmDirty: parsed.confirmDirty === true,
+	};
+}
+
+export function parseRetainedTaskWorktreesCleanupRequest(value: unknown): RuntimeRetainedTaskWorktreesCleanupRequest {
+	const parsed = parseWithSchema(runtimeRetainedTaskWorktreesCleanupRequestSchema, value);
+	return {
+		confirmDirty: parsed.confirmDirty === true,
 	};
 }
 

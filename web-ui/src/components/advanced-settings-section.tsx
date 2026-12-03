@@ -24,7 +24,7 @@ import {
 	MIN_CLINE_CONTEXT_COMPACTION_PRESERVE_RECENT_TOKENS,
 	MIN_CLINE_CONTEXT_COMPACTION_RESERVE_TOKENS,
 } from "@runtime-context-compaction";
-import { ArrowDown, ArrowUp, Eye, EyeOff, Plus, X } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowUp, Eye, EyeOff, Plus, X } from "lucide-react";
 import { useState, type ReactElement } from "react";
 
 import {
@@ -33,6 +33,7 @@ import {
 	findDuplicateAgentEnvKey,
 	looksLikeAbsoluteAgentPath,
 } from "@/components/advanced-settings-draft";
+import { RetainedWorktreesSettingsSection } from "@/components/retained-worktrees-settings-section";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/components/ui/cn";
 import { SettingsSwitch } from "@/components/ui/settings-switch";
@@ -277,12 +278,15 @@ export function AdvancedSettingsSection({
 	onChange,
 	disabled,
 	showCompactionTuning,
+	workspaceId,
 }: {
 	draft: AdvancedSettingsDraft;
 	onChange: (patch: Partial<AdvancedSettingsDraft>) => void;
 	disabled: boolean;
 	/** Native Cline is the only agent with SDK-side compaction. */
 	showCompactionTuning: boolean;
+	/** The retained-worktree cleanup reads/writes the current project. */
+	workspaceId: string | null;
 }): ReactElement {
 	return (
 		<>
@@ -477,6 +481,32 @@ export function AdvancedSettingsSection({
 				</p>
 			</div>
 
+			<div className="rounded-lg border border-border bg-surface-0 px-4 py-3 mb-4">
+				<SettingsSwitch
+					label="Keep task worktrees when a task is done"
+					checked={draft.keepTaskWorktreesOnDone}
+					onCheckedChange={(keepTaskWorktreesOnDone) => onChange({ keepTaskWorktreesOnDone })}
+					disabled={disabled}
+				/>
+				<p className="text-text-secondary text-[13px] ml-11 mt-1 mb-0">
+					Moving a task to Done deletes its worktree. Turn this on to keep it so you can compare the agent's
+					approach, run the tests yourself, or copy a file out. Kept worktrees appear on the Done card as a
+					&quot;Clean up worktree&quot; action and can be removed here in bulk.
+				</p>
+				{draft.keepTaskWorktreesOnDone ? (
+					<div className="mt-2 ml-11 flex items-start gap-2 rounded-md border border-status-orange/40 bg-status-orange/10 px-3 py-2">
+						<AlertTriangle size={14} className="mt-0.5 shrink-0 text-status-orange" />
+						<p className="text-[13px] text-status-orange m-0">
+							A kept worktree keeps the shared <span className="font-mono">node_modules</span> directory symlink
+							alive. Running <span className="font-mono">pnpm install</span> inside a task worktree rewrites the
+							main checkout's links and breaks the next build once that worktree is deleted, so run dependency
+							commands in the main checkout. Keeping worktrees deliberately increases the chance of that mistake.
+						</p>
+					</div>
+				) : null}
+			</div>
+
+			<RetainedWorktreesSettingsSection workspaceId={workspaceId} disabled={disabled} />
 			{showCompactionTuning ? (
 				<div className="rounded-lg border border-border bg-surface-0 px-4 py-3 mb-4">
 					<h6 className="text-[12px] font-semibold uppercase tracking-wider text-text-secondary m-0 mb-1">

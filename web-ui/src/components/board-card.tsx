@@ -9,6 +9,7 @@ import {
 	Ban,
 	Bot,
 	ExternalLink,
+	FolderX,
 	GitBranch,
 	GitCommit,
 	GitPullRequest,
@@ -46,6 +47,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 import type { RuntimeTaskSessionSummary } from "@/runtime/types";
 import { useTaskWorkspaceSnapshotValue } from "@/stores/workspace-metadata-store";
 import { useIsTaskStartQueued } from "@/stores/queued-task-starts-store";
+import { useIsTaskWorktreeRetained } from "@/stores/retained-worktrees-store";
 import { useTaskRestoreFailure } from "@/stores/task-restore-failure-store";
 import type { BoardCard as BoardCardModel, BoardColumnId } from "@/types";
 import { getTaskAutoReviewCancelButtonLabel } from "@/types";
@@ -262,6 +264,7 @@ export const BoardCard = memo(function BoardCard({
 	onClick,
 	onStart,
 	onMoveToTrash,
+	onCleanupRetainedWorktree,
 	onResumeSession,
 	onRemoveQueuedTaskStart,
 	onSaveTitle,
@@ -296,6 +299,8 @@ export const BoardCard = memo(function BoardCard({
 	onClick?: (card: BoardCardModel) => void;
 	onStart?: (taskId: string) => void;
 	onMoveToTrash?: (taskId: string) => void;
+	/** Removes a Done card's retained worktree (explicit user action). */
+	onCleanupRetainedWorktree?: (taskId: string) => void;
 	onResumeSession?: (taskId: string) => void;
 	/** Drops this card from the "start when a slot frees" queue. */
 	onRemoveQueuedTaskStart?: (taskId: string) => void;
@@ -364,6 +369,9 @@ export const BoardCard = memo(function BoardCard({
 	// Same reasoning for the restore-failure marker: it stays on the card after a
 	// failed restore so the outcome cannot be missed like a transient toast.
 	const restoreFailure = useTaskRestoreFailure(card.id);
+	// Same store pattern as the start queue: only the affected card re-renders
+	// when the retained set changes.
+	const isWorktreeRetained = useIsTaskWorktreeRetained(card.id);
 	const displayTitle = useMemo(() => getTaskDisplayTitle(card), [card]);
 	const displayDescription = useMemo(
 		() => getTaskPromptDescription(card.prompt, displayTitle),
@@ -566,7 +574,19 @@ export const BoardCard = memo(function BoardCard({
 				}
 			: null;
 		if (isTrashCard) {
-			return resumeSessionItem ? [{ id: "restore", items: [resumeSessionItem] }] : [];
+			const doneItems: MenuItemSpec[] = [];
+			if (isWorktreeRetained && onCleanupRetainedWorktree) {
+				doneItems.push({
+					id: "cleanup-worktree",
+					label: "Clean up worktree",
+					icon: FolderX,
+					onSelect: () => onCleanupRetainedWorktree(card.id),
+				});
+			}
+			if (resumeSessionItem) {
+				doneItems.push(resumeSessionItem);
+			}
+			return doneItems.length > 0 ? [{ id: "restore", items: doneItems }] : [];
 		}
 
 		const sections: MenuSectionSpec[] = [];
@@ -687,6 +707,8 @@ export const BoardCard = memo(function BoardCard({
 		isInterruptedSession,
 		isMoveToTrashLoading,
 		isTrashCard,
+		isWorktreeRetained,
+		onCleanupRetainedWorktree,
 		onBeginDependencyLink,
 		onCancelAutomaticAction,
 		onClick,

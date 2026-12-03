@@ -9,6 +9,7 @@ import type { RuntimeBoardData, RuntimeBoardColumnId, RuntimeTaskSessionSummary 
 import { reconcileStartupWorkspaceSessions } from "../../../src/server/startup-session-reconciler";
 import { loadWorkspaceContext, loadWorkspaceState, saveWorkspaceState } from "../../../src/state/workspace-state";
 import type { TerminalSessionManager } from "../../../src/terminal/session-manager";
+import { getTaskWorktreePresence } from "../../../src/workspace/task-worktree";
 import { createGitTestEnv } from "../../utilities/git-env";
 import { createTempDir } from "../../utilities/temp-dir";
 
@@ -110,7 +111,7 @@ async function writeLegacyWorkspaceState(input: {
 async function withWorkspaceState(
 	board: RuntimeBoardData,
 	sessions: Record<string, RuntimeTaskSessionSummary>,
-	run: (input: { workspacePath: string }) => Promise<void>,
+	run: (input: { workspacePath: string; board: RuntimeBoardData }) => Promise<void>,
 ): Promise<void> {
 	const { path: tempHome, cleanup: cleanupHome } = createTempDir("kanban-home-reconcile-");
 	const { path: sandboxRoot, cleanup: cleanupSandbox } = createTempDir("kanban-reconcile-");
@@ -128,7 +129,7 @@ async function withWorkspaceState(
 			sessions,
 			expectedRevision: initial.revision,
 		});
-		await run({ workspacePath });
+		await run({ workspacePath, board });
 	} finally {
 		if (previousHome === undefined) {
 			delete process.env.HOME;
@@ -147,11 +148,11 @@ async function withWorkspaceState(
 
 async function withLegacyWorkspaceState(
 	input: { board: RuntimeBoardData; sessions: Record<string, RuntimeTaskSessionSummary> },
-	run: (input: { workspacePath: string }) => Promise<void>,
+	run: (input: { workspacePath: string; board: RuntimeBoardData }) => Promise<void>,
 ): Promise<void> {
-	await withWorkspaceState(createBoard({}), {}, async ({ workspacePath }) => {
+	await withWorkspaceState(createBoard({}), {}, async ({ workspacePath, board }) => {
 		await writeLegacyWorkspaceState({ workspacePath, ...input });
-		await run({ workspacePath });
+		await run({ workspacePath, board });
 	});
 }
 
@@ -166,9 +167,10 @@ describe("reconcileStartupWorkspaceSessions", () => {
 				"terminal-running": createRunningSession("terminal-running", "claude"),
 				"cline-running": createRunningSession("cline-running", "cline"),
 			},
-			async ({ workspacePath }) => {
+			async ({ workspacePath, board }) => {
 				const result = await reconcileStartupWorkspaceSessions({
 					workspacePath,
+					board,
 					terminalManager: createTerminalManager([createRunningSession("terminal-running", "claude")]),
 					persistedSessions: {
 						"terminal-running": createRunningSession("terminal-running", "claude"),
@@ -213,9 +215,10 @@ describe("reconcileStartupWorkspaceSessions", () => {
 		await withWorkspaceState(
 			createBoard({ trash: ["already-done"] }),
 			{ "already-done": createRunningSession("already-done", "claude") },
-			async ({ workspacePath }) => {
+			async ({ workspacePath, board }) => {
 				const result = await reconcileStartupWorkspaceSessions({
 					workspacePath,
+					board,
 					terminalManager: createTerminalManager([createRunningSession("already-done", "claude")]),
 					persistedSessions: { "already-done": createRunningSession("already-done", "claude") },
 					resolveTaskWorktree: async ({ taskId }) => ({ path: `/worktrees/${taskId}`, exists: false }),
@@ -239,9 +242,10 @@ describe("reconcileStartupWorkspaceSessions", () => {
 			await withWorkspaceState(
 				createBoard({ in_progress: ["task-dirty"] }),
 				{ "task-dirty": createRunningSession("task-dirty", "claude") },
-				async ({ workspacePath }) => {
+				async ({ workspacePath, board }) => {
 					const result = await reconcileStartupWorkspaceSessions({
 						workspacePath,
+						board,
 						terminalManager: createTerminalManager([createRunningSession("task-dirty", "claude")]),
 						persistedSessions: { "task-dirty": createRunningSession("task-dirty", "claude") },
 						resolveTaskWorktree: async () => ({ path: dirtyWorktreePath, exists: true }),
@@ -271,9 +275,10 @@ describe("reconcileStartupWorkspaceSessions", () => {
 				"with-worktree": createRunningSession("with-worktree", "claude"),
 				"without-worktree": createRunningSession("without-worktree", "cline"),
 			},
-			async ({ workspacePath }) => {
+			async ({ workspacePath, board }) => {
 				const result = await reconcileStartupWorkspaceSessions({
 					workspacePath,
+					board,
 					terminalManager: createTerminalManager([createRunningSession("with-worktree", "claude")]),
 					persistedSessions: {
 						"with-worktree": createRunningSession("with-worktree", "claude"),
@@ -294,10 +299,32 @@ describe("reconcileStartupWorkspaceSessions", () => {
 		);
 	});
 
-	it("does nothing when no session was left running", async () => {
-		await withWorkspaceState(createBoard({ review: ["idle-task"] }), {}, async ({ workspacePath }) => {
+	it("reports retained worktrees for Done cards without deleting them", async () => {
+		await withWorkspaceState(createBoard({ trash: ["kept-done"] }), {}, async ({ workspacePath, board }) => {
+			const presence = await getTaskWorktreePresence({ repoPath: workspacePath, taskId: "kept-done" });
+			mkdirSync(presence.path, { recursive: true });
+
 			const result = await reconcileStartupWorkspaceSessions({
 				workspacePath,
+				board,
+				terminalManager: createTerminalManager([]),
+				persistedSessions: {},
+			});
+
+			expect(result.retainedWorktreeCount).toBe(1);
+			expect(result.retainedTaskWorktrees).toEqual([
+				{ taskId: "kept-done", title: "Task kept-done", path: presence.path },
+			]);
+			// Noticed, counted, and deliberately left alone.
+			expect(existsSync(presence.path)).toBe(true);
+		});
+	});
+
+	it("does nothing when no session was left running", async () => {
+		await withWorkspaceState(createBoard({ review: ["idle-task"] }), {}, async ({ workspacePath, board }) => {
+			const result = await reconcileStartupWorkspaceSessions({
+				workspacePath,
+				board,
 				terminalManager: createTerminalManager([]),
 				persistedSessions: {},
 			});
@@ -306,6 +333,8 @@ describe("reconcileStartupWorkspaceSessions", () => {
 				reconciledSummaries: [],
 				reconciledWorktrees: [],
 				boardColumnCorrections: [],
+				retainedTaskWorktrees: [],
+				retainedWorktreeCount: 0,
 				persisted: false,
 			});
 		});
@@ -320,9 +349,10 @@ describe("reconcileStartupWorkspaceSessions", () => {
 				board: createBoard({ backlog: ["stale-card"] }),
 				sessions: { "stale-card": createAwaitingReviewSession("stale-card") },
 			},
-			async ({ workspacePath }) => {
+			async ({ workspacePath, board }) => {
 				const result = await reconcileStartupWorkspaceSessions({
 					workspacePath,
+					board,
 					terminalManager: createTerminalManager([]),
 					persistedSessions: { "stale-card": createAwaitingReviewSession("stale-card") },
 				});
@@ -351,9 +381,10 @@ describe("reconcileStartupWorkspaceSessions", () => {
 				board: createBoard({ in_progress: ["finished-turn"] }),
 				sessions: { "finished-turn": createAwaitingReviewSession("finished-turn") },
 			},
-			async ({ workspacePath }) => {
+			async ({ workspacePath, board }) => {
 				const result = await reconcileStartupWorkspaceSessions({
 					workspacePath,
+					board,
 					terminalManager: createTerminalManager([]),
 					persistedSessions: { "finished-turn": createAwaitingReviewSession("finished-turn") },
 				});
@@ -375,9 +406,10 @@ describe("reconcileStartupWorkspaceSessions", () => {
 				board: createBoard({ backlog: ["still-running"] }),
 				sessions: { "still-running": createRunningSession("still-running", "claude") },
 			},
-			async ({ workspacePath }) => {
+			async ({ workspacePath, board }) => {
 				const result = await reconcileStartupWorkspaceSessions({
 					workspacePath,
+					board,
 					terminalManager: createTerminalManager([]),
 					persistedSessions: { "still-running": createRunningSession("still-running", "claude") },
 				});
@@ -406,9 +438,10 @@ describe("reconcileStartupWorkspaceSessions", () => {
 				board: createBoard({ backlog: ["interrupted-card"] }),
 				sessions: { "interrupted-card": createRunningSession("interrupted-card", "claude") },
 			},
-			async ({ workspacePath }) => {
+			async ({ workspacePath, board }) => {
 				const result = await reconcileStartupWorkspaceSessions({
 					workspacePath,
+					board,
 					terminalManager: createTerminalManager([createRunningSession("interrupted-card", "claude")]),
 					persistedSessions: { "interrupted-card": createRunningSession("interrupted-card", "claude") },
 					resolveTaskWorktree: async ({ taskId }) => ({ path: `/worktrees/${taskId}`, exists: true }),

@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AddProjectDialog } from "@/components/add-project-dialog";
 import { notifyError, showAppToast } from "@/components/app-toaster";
 import { CardDetailView } from "@/components/card-detail-view";
+import { CleanupRetainedWorktreeDialog } from "@/components/cleanup-retained-worktree-dialog";
 import { ClearTrashDialog } from "@/components/clear-trash-dialog";
 import { DebugDialog } from "@/components/debug-dialog";
 import { AgentTerminalPanel } from "@/components/detail-panels/agent-terminal-panel";
@@ -53,6 +54,7 @@ import { useTaskDefaults } from "@/hooks/use-task-defaults";
 import { useTaskEditor } from "@/hooks/use-task-editor";
 import { useTaskSessions } from "@/hooks/use-task-sessions";
 import { setQueuedTaskStartIds } from "@/stores/queued-task-starts-store";
+import { setRetainedWorktreeTaskIds } from "@/stores/retained-worktrees-store";
 import { useTaskStartActions } from "@/hooks/use-task-start-actions";
 import { useTerminalPanels } from "@/hooks/use-terminal-panels";
 import { useWorkspaceSync } from "@/hooks/use-workspace-sync";
@@ -89,6 +91,7 @@ export default function App(): ReactElement {
 	const [settingsInitialSection, setSettingsInitialSection] = useState<RuntimeSettingsSection | null>(null);
 	const [homeSidebarSection, setHomeSidebarSection] = useState<"projects" | "agent">("projects");
 	const [isClearTrashDialogOpen, setIsClearTrashDialogOpen] = useState(false);
+	const [pendingDirtyWorktreeCleanupTaskId, setPendingDirtyWorktreeCleanupTaskId] = useState<string | null>(null);
 	const [isGitHistoryOpen, setIsGitHistoryOpen] = useState(false);
 	const [pendingTaskStartAfterEditId, setPendingTaskStartAfterEditId] = useState<string | null>(null);
 	const taskEditorResetRef = useRef<() => void>(() => {});
@@ -200,6 +203,7 @@ export default function App(): ReactElement {
 		resumeTaskChatTurn,
 		fetchTaskChatMessages,
 		cleanupTaskWorkspace,
+		cleanupRetainedWorktree,
 		fetchTaskWorkspaceInfo,
 	} = useTaskSessions({
 		currentProjectId,
@@ -248,6 +252,12 @@ export default function App(): ReactElement {
 	useEffect(() => {
 		setQueuedTaskStartIds(queuedTaskStarts ?? []);
 	}, [queuedTaskStarts]);
+	// Same mirror for kept Done worktrees: the runtime owns the list, the board
+	// only needs the ids to offer "Clean up worktree".
+	const retainedTaskWorktrees = streamedWorkspaceState?.retainedTaskWorktrees;
+	useEffect(() => {
+		setRetainedWorktreeTaskIds((retainedTaskWorktrees ?? []).map((worktree) => worktree.taskId));
+	}, [retainedTaskWorktrees]);
 
 	useEffect(() => {
 		if (!isProjectSwitching) {
@@ -584,6 +594,8 @@ export default function App(): ReactElement {
 		handleCardSelect,
 		handleMoveToTrash,
 		handleMoveCardToTrash,
+		handleCleanupRetainedWorktree,
+		handleConfirmDirtyRetainedWorktreeCleanup,
 		handleResumeTaskSession,
 		handleCancelQueuedTaskStart,
 		handleCancelAutomaticTaskAction,
@@ -606,6 +618,8 @@ export default function App(): ReactElement {
 		setIsGitHistoryOpen,
 		stopTaskSession,
 		cleanupTaskWorkspace,
+		cleanupRetainedWorktree,
+		setPendingDirtyWorktreeCleanupTaskId,
 		ensureTaskWorkspace,
 		startTaskSession,
 		startTaskSessions,
@@ -1004,6 +1018,7 @@ export default function App(): ReactElement {
 												openPrTaskLoadingById={openPrTaskLoadingById}
 												moveToTrashLoadingById={moveToTrashLoadingById}
 												onMoveToTrashTask={handleMoveCardToTrash}
+												onCleanupRetainedWorktree={handleCleanupRetainedWorktree}
 												onResumeTaskSession={handleResumeTaskSession}
 												onRemoveQueuedTaskStart={handleCancelQueuedTaskStart}
 												dependencies={board.dependencies}
@@ -1093,6 +1108,7 @@ export default function App(): ReactElement {
 									agentOpenPrTaskLoadingById={agentOpenPrTaskLoadingById}
 									moveToTrashLoadingById={moveToTrashLoadingById}
 									onMoveCardToTrash={handleMoveCardToTrash}
+									onCleanupRetainedWorktree={handleCleanupRetainedWorktree}
 									onResumeTaskSession={handleResumeTaskSession}
 									onCancelAutomaticTaskAction={handleCancelAutomaticTaskAction}
 									onAddReviewComments={(taskId: string, text: string) => {
@@ -1193,6 +1209,17 @@ export default function App(): ReactElement {
 					defaultProviderId={defaultTaskClineProviderId}
 					defaultModelId={runtimeProjectConfig?.clineProviderSettings?.modelId ?? null}
 					defaultReasoningEffort={runtimeProjectConfig?.clineProviderSettings?.reasoningEffort ?? null}
+				/>
+				<CleanupRetainedWorktreeDialog
+					open={pendingDirtyWorktreeCleanupTaskId !== null}
+					onCancel={() => setPendingDirtyWorktreeCleanupTaskId(null)}
+					onConfirm={() => {
+						const taskId = pendingDirtyWorktreeCleanupTaskId;
+						setPendingDirtyWorktreeCleanupTaskId(null);
+						if (taskId) {
+							handleConfirmDirtyRetainedWorktreeCleanup(taskId);
+						}
+					}}
 				/>
 				<ClearTrashDialog
 					open={isClearTrashDialogOpen}

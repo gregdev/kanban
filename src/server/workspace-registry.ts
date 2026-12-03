@@ -19,6 +19,7 @@ import {
 import { describeInterruptedTaskForLog } from "../core/task-interruption";
 import { describeSessionColumnCorrection } from "../core/task-session-column";
 import { TerminalSessionManager } from "../terminal/session-manager";
+import { listRetainedTaskWorktrees } from "../workspace/retained-task-worktrees";
 import {
 	reconcileStartupWorkspaceSessions,
 	type ReconcileStartupWorkspaceSessionsResult,
@@ -322,6 +323,7 @@ export async function createWorkspaceRegistry(deps: CreateWorkspaceRegistryDepen
 				// leaves phantom `running` sessions on the board and in CLI output.
 				const reconciled = await reconcileStartupWorkspaceSessions({
 					workspacePath: repoPath,
+					board: existingWorkspace.board,
 					terminalManager: manager,
 					persistedSessions: existingWorkspace.sessions,
 				});
@@ -334,6 +336,13 @@ export async function createWorkspaceRegistry(deps: CreateWorkspaceRegistryDepen
 						result: reconciled,
 						log: deps.log ?? deps.warn ?? (() => {}),
 					});
+				}
+				if (reconciled.retainedWorktreeCount > 0) {
+					// Never auto-delete: the point of keeping them is inspection, and
+					// the user decides when the disk space stops being worth it.
+					(deps.log ?? deps.warn ?? (() => {}))(
+						`${reconciled.retainedWorktreeCount} retained task worktree(s) for Done cards in ${repoPath}. Clean them up from the Done card menu or Settings -> Advanced.`,
+					);
 				}
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
@@ -420,6 +429,13 @@ export async function createWorkspaceRegistry(deps: CreateWorkspaceRegistryDepen
 		for (const summary of terminalManager.listSummaries()) {
 			response.sessions[summary.taskId] = summary;
 		}
+		// Server-owned and not persisted: a Done card offers "Clean up worktree"
+		// only while the directory is still on disk. A probe failure is an empty
+		// list, never a failed snapshot.
+		response.retainedTaskWorktrees = await listRetainedTaskWorktrees({
+			repoPath: workspacePath,
+			board: response.board,
+		}).catch(() => []);
 		return response;
 	};
 

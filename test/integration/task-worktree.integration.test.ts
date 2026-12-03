@@ -15,6 +15,8 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
+import type { RuntimeBoardData } from "../../src/core/api-contract";
+import { cleanupRetainedTaskWorktrees, listRetainedTaskWorktrees } from "../../src/workspace/retained-task-worktrees";
 import { deleteTaskWorktree, ensureTaskWorktreeIfDoesntExist } from "../../src/workspace/task-worktree";
 import { readWorktreeSetupStamp } from "../../src/workspace/task-worktree-setup";
 import { createGitTestEnv } from "../utilities/git-env";
@@ -860,6 +862,79 @@ describe("task-worktree integration", { concurrent: false }, () => {
 				}
 				expect(ensured.warning).toContain("exited with code 5");
 				expect(ensured.warning).toContain("continue on error");
+			} finally {
+				cleanup();
+			}
+		});
+	});
+});
+
+describe("retained task worktrees", () => {
+	it("removes a retained worktree only when the cleanup action is invoked, and refuses a dirty one", async () => {
+		await withTemporaryHome(async () => {
+			const { path: sandboxRoot, cleanup } = createTempDir("kanban-retained-worktree-");
+			try {
+				const repoPath = join(sandboxRoot, "repo");
+				mkdirSync(repoPath, { recursive: true });
+				runGit(repoPath, ["init"]);
+				runGit(repoPath, ["config", "user.name", "Kanban Test"]);
+				runGit(repoPath, ["config", "user.email", "kanban-test@example.com"]);
+				writeFileSync(join(repoPath, "tracked.txt"), "base\n", "utf8");
+				runGit(repoPath, ["add", "tracked.txt"]);
+				runGit(repoPath, ["commit", "-m", "init"]);
+
+				const taskId = `task-retained-${Date.now()}`;
+				const ensured = await ensureTaskWorktreeIfDoesntExist({
+					cwd: repoPath,
+					taskId,
+					baseRef: "HEAD",
+				});
+				expect(ensured.ok).toBe(true);
+				if (!ensured.ok || !ensured.path) {
+					throw new Error("Task worktree was not created");
+				}
+
+				const board: RuntimeBoardData = {
+					columns: [
+						{ id: "backlog", title: "Backlog", cards: [] },
+						{ id: "in_progress", title: "In Progress", cards: [] },
+						{ id: "review", title: "Review", cards: [] },
+						{
+							id: "trash",
+							title: "Done",
+							cards: [
+								{
+									id: taskId,
+									title: "Retained task",
+									prompt: "Retained task",
+									startInPlanMode: false,
+									baseRef: "HEAD",
+									createdAt: Date.now(),
+									updatedAt: Date.now(),
+								},
+							],
+						},
+					],
+					dependencies: [],
+				};
+
+				// Listing must never delete: this is what makes the worktree discoverable.
+				const listed = await listRetainedTaskWorktrees({ repoPath, board });
+				expect(listed.map((entry) => entry.taskId)).toEqual([taskId]);
+				expect(existsSync(ensured.path)).toBe(true);
+
+				// A tracked change is real work, so the cleanup refuses it first.
+				writeFileSync(join(ensured.path, "tracked.txt"), "base\nlocal change\n", "utf8");
+				const refused = await cleanupRetainedTaskWorktrees({ repoPath, board });
+				expect(refused.dirty.map((entry) => entry.taskId)).toEqual([taskId]);
+				expect(refused.removed).toEqual([]);
+				expect(existsSync(ensured.path)).toBe(true);
+
+				// Only the explicit confirmation removes it.
+				const confirmed = await cleanupRetainedTaskWorktrees({ repoPath, board, confirmDirty: true });
+				expect(confirmed.removed.map((entry) => entry.taskId)).toEqual([taskId]);
+				expect(confirmed.dirty).toEqual([]);
+				expect(existsSync(ensured.path)).toBe(false);
 			} finally {
 				cleanup();
 			}

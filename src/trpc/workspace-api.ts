@@ -1,6 +1,6 @@
 import { TRPCError } from "@trpc/server";
 import type { ClineTaskSessionService } from "../cline-sdk/cline-task-session-service";
-import { loadRuntimeConfig } from "../config/runtime-config";
+import { loadGlobalRuntimeConfig, loadRuntimeConfig } from "../config/runtime-config";
 import type {
 	RuntimeBoardData,
 	RuntimeGitCheckoutResponse,
@@ -15,9 +15,11 @@ import type {
 } from "../core/api-contract";
 import {
 	parseGitCheckoutRequest,
+	parseRetainedTaskWorktreesCleanupRequest,
 	parseWorktreeDeleteRequest,
 	parseWorktreeEnsureRequest,
 } from "../core/api-validation";
+import { decideTaskWorktreeCleanup } from "../core/task-worktree-retention";
 import type { StartReadyDependentTasksInput, StartReadyDependentTasksResult } from "../server/linked-task-autostart";
 import { loadWorkspaceBoardById, saveWorkspaceState, WorkspaceStateConflictError } from "../state/workspace-state";
 import type { TerminalSessionManager } from "../terminal/session-manager";
@@ -29,6 +31,7 @@ import {
 } from "../workspace/get-workspace-changes";
 import { getCommitDiff, getGitLog, getGitRefs } from "../workspace/git-history";
 import { discardGitChanges, getGitSyncSummary, runGitCheckoutAction, runGitSyncAction } from "../workspace/git-sync";
+import { cleanupRetainedTaskWorktrees, listRetainedTaskWorktrees } from "../workspace/retained-task-worktrees";
 import { searchWorkspaceFiles } from "../workspace/search-workspace-files";
 import {
 	deleteTaskWorktree,
@@ -384,10 +387,55 @@ export function createWorkspaceApi(deps: CreateWorkspaceApiDependencies): Runtim
 		},
 		deleteWorktree: async (workspaceScope, input) => {
 			const body = parseWorktreeDeleteRequest(input);
+			// The keep/remove policy lives in one place and is read from the same
+			// global config the CLI `task done` path reads. An explicit cleanup
+			// (the card action) always wins.
+			const policy = await loadGlobalRuntimeConfig();
+			const decision = decideTaskWorktreeCleanup({
+				keepTaskWorktreesOnDone: policy.keepTaskWorktreesOnDone,
+				explicit: body.force === true,
+			});
+			if (decision === "retain") {
+				return {
+					ok: true,
+					removed: false,
+					retained: true,
+				};
+			}
 			return await deleteTaskWorktree({
 				repoPath: workspaceScope.workspacePath,
 				taskId: body.taskId,
+				// Only an explicit cleanup refuses a dirty worktree; the normal
+				// Done path keeps capturing a patch and removing it.
+				requireCleanWorktree: body.force === true && body.confirmDirty !== true,
 			});
+		},
+		listRetainedWorktrees: async (workspaceScope) => {
+			const board = await loadWorkspaceBoardById(workspaceScope.workspaceId);
+			return {
+				worktrees: await listRetainedTaskWorktrees({
+					repoPath: workspaceScope.workspacePath,
+					board,
+				}),
+			};
+		},
+		cleanupRetainedWorktrees: async (workspaceScope, input) => {
+			const body = parseRetainedTaskWorktreesCleanupRequest(input);
+			const board = await loadWorkspaceBoardById(workspaceScope.workspaceId);
+			const result = await cleanupRetainedTaskWorktrees({
+				repoPath: workspaceScope.workspacePath,
+				board,
+				confirmDirty: body.confirmDirty,
+			});
+			// The board itself did not change, but the retained list did, so
+			// clients need a fresh snapshot to drop the card action.
+			if (result.removed.length > 0) {
+				void deps.broadcastRuntimeWorkspaceStateUpdated(workspaceScope.workspaceId, workspaceScope.workspacePath);
+			}
+			return {
+				ok: result.dirty.length === 0 && result.failed.length === 0,
+				...result,
+			};
 		},
 		loadTaskContext: async (workspaceScope, input) => {
 			const normalizedInput = normalizeRequiredTaskWorkspaceScopeInput(input);

@@ -72,6 +72,7 @@ function ColumnSection({
 	onCommitTask,
 	onOpenPrTask,
 	onMoveToTrashTask,
+	onCleanupRetainedWorktree,
 	onResumeTaskSession,
 	commitTaskLoadingById,
 	openPrTaskLoadingById,
@@ -96,6 +97,7 @@ function ColumnSection({
 	onCommitTask?: (taskId: string) => void;
 	onOpenPrTask?: (taskId: string) => void;
 	onMoveToTrashTask?: (taskId: string) => void;
+	onCleanupRetainedWorktree?: (taskId: string) => void;
 	onResumeTaskSession?: (taskId: string) => void;
 	commitTaskLoadingById?: Record<string, boolean>;
 	openPrTaskLoadingById?: Record<string, boolean>;
@@ -247,6 +249,7 @@ function ColumnSection({
 												selected={card.id === selectedCardId}
 												onStart={onStartTask}
 												onMoveToTrash={onMoveToTrashTask}
+												onCleanupRetainedWorktree={onCleanupRetainedWorktree}
 												onResumeSession={onResumeTaskSession}
 												onCommit={onCommitTask}
 												onOpenPr={onOpenPrTask}
@@ -300,6 +303,7 @@ export function ColumnContextPanel({
 	onCommitTask,
 	onOpenPrTask,
 	onMoveToTrashTask,
+	onCleanupRetainedWorktree,
 	onResumeTaskSession,
 	commitTaskLoadingById,
 	openPrTaskLoadingById,
@@ -322,6 +326,7 @@ export function ColumnContextPanel({
 	onCommitTask?: (taskId: string) => void;
 	onOpenPrTask?: (taskId: string) => void;
 	onMoveToTrashTask?: (taskId: string) => void;
+	onCleanupRetainedWorktree?: (taskId: string) => void;
 	onResumeTaskSession?: (taskId: string) => void;
 	commitTaskLoadingById?: Record<string, boolean>;
 	openPrTaskLoadingById?: Record<string, boolean>;
@@ -411,6 +416,7 @@ export function ColumnContextPanel({
 							onCommitTask={column.id === "review" ? onCommitTask : undefined}
 							onOpenPrTask={column.id === "review" ? onOpenPrTask : undefined}
 							onMoveToTrashTask={column.id === "trash" ? undefined : onMoveToTrashTask}
+							onCleanupRetainedWorktree={onCleanupRetainedWorktree}
 							onResumeTaskSession={onResumeTaskSession}
 							commitTaskLoadingById={column.id === "review" ? commitTaskLoadingById : undefined}
 							openPrTaskLoadingById={column.id === "review" ? openPrTaskLoadingById : undefined}

@@ -717,6 +717,25 @@ async function ensureExistingWorktreeSetup(options: {
 	});
 }
 
+/**
+ * Tracked, uncommitted changes in a worktree.
+ *
+ * Untracked files are deliberately excluded: `git worktree remove --force` and
+ * the patch capture already handle them, and an ignored `node_modules` symlink
+ * must never make a worktree look "dirty". This is the check the explicit
+ * retained-worktree cleanup uses to refuse a worktree that holds real work
+ * before the user has confirmed losing it.
+ */
+async function worktreeHasUncommittedTrackedChanges(worktreePath: string): Promise<boolean> {
+	const result = await runGit(worktreePath, ["status", "--porcelain", "--untracked-files=no"]);
+	if (!result.ok) {
+		// An unreadable worktree is already handled by the removal path, which
+		// prunes and falls back to `rm`. Do not block on a probe failure.
+		return false;
+	}
+	return result.stdout.trim().length > 0;
+}
+
 async function removeTaskWorktreeInternal(repoPath: string, worktreePath: string): Promise<boolean> {
 	const existed = await pathExists(worktreePath);
 	const removeResult = await runGit(repoPath, ["worktree", "remove", "--force", worktreePath]);
@@ -947,6 +966,12 @@ export async function ensureTaskWorktreeIfDoesntExist(options: {
 export async function deleteTaskWorktree(options: {
 	repoPath: string;
 	taskId: string;
+	/**
+	 * Explicit cleanup only: refuse when the worktree has uncommitted tracked
+	 * changes instead of silently discarding them. The normal Done cleanup keeps
+	 * its historical behaviour (capture a patch, then remove).
+	 */
+	requireCleanWorktree?: boolean;
 }): Promise<RuntimeWorktreeDeleteResponse> {
 	try {
 		const taskId = normalizeTaskIdForWorktreePath(options.taskId);
@@ -961,6 +986,15 @@ export async function deleteTaskWorktree(options: {
 			return {
 				ok: true,
 				removed: false,
+			};
+		}
+
+		if (options.requireCleanWorktree === true && (await worktreeHasUncommittedTrackedChanges(worktreePath))) {
+			return {
+				ok: false,
+				removed: false,
+				dirty: true,
+				error: "Task worktree has uncommitted changes. Commit or discard them before cleaning it up.",
 			};
 		}
 

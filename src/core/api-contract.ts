@@ -388,6 +388,18 @@ export const runtimeTaskSessionSummarySchema = z.object({
 });
 export type RuntimeTaskSessionSummary = z.infer<typeof runtimeTaskSessionSummarySchema>;
 
+/**
+ * A task worktree kept on purpose because its card is Done. Server-owned: the
+ * board save never writes it, it travels with the state snapshot so a Done card
+ * can offer "Clean up worktree" and the settings dialog can show the count.
+ */
+export const runtimeRetainedTaskWorktreeSchema = z.object({
+	taskId: z.string(),
+	title: z.string(),
+	path: z.string(),
+});
+export type RuntimeRetainedTaskWorktree = z.infer<typeof runtimeRetainedTaskWorktreeSchema>;
+
 export const runtimeWorkspaceStateResponseSchema = z.object({
 	repoPath: z.string(),
 	statePath: z.string(),
@@ -401,6 +413,12 @@ export const runtimeWorkspaceStateResponseSchema = z.object({
 	 * board can render a "queued" badge.
 	 */
 	queuedTaskStarts: z.array(z.string()).optional(),
+	/**
+	 * Done cards whose worktree was kept by `keepTaskWorktreesOnDone`.
+	 * Server-owned for the same reason as `queuedTaskStarts`: it drives the
+	 * "Clean up worktree" card action and is deliberately not persisted.
+	 */
+	retainedTaskWorktrees: z.array(runtimeRetainedTaskWorktreeSchema).optional(),
 });
 export type RuntimeWorkspaceStateResponse = z.infer<typeof runtimeWorkspaceStateResponseSchema>;
 
@@ -666,15 +684,67 @@ export type RuntimeWorktreeEnsureResponse = z.infer<typeof runtimeWorktreeEnsure
 
 export const runtimeWorktreeDeleteRequestSchema = z.object({
 	taskId: z.string(),
+	/**
+	 * Explicit cleanup: the user asked for this worktree, so
+	 * `keepTaskWorktreesOnDone` does not apply.
+	 */
+	force: z.boolean().optional(),
+	/**
+	 * Explicit confirmation to remove a worktree with uncommitted tracked
+	 * changes. Without it, an explicit cleanup refuses and reports `dirty`.
+	 */
+	confirmDirty: z.boolean().optional(),
 });
 export type RuntimeWorktreeDeleteRequest = z.infer<typeof runtimeWorktreeDeleteRequestSchema>;
 
 export const runtimeWorktreeDeleteResponseSchema = z.object({
 	ok: z.boolean(),
 	removed: z.boolean(),
+	/** True when the keep policy retained the worktree instead of removing it. */
+	retained: z.boolean().optional(),
+	/** True when removal was refused because tracked files have uncommitted changes. */
+	dirty: z.boolean().optional(),
 	error: z.string().optional(),
 });
 export type RuntimeWorktreeDeleteResponse = z.infer<typeof runtimeWorktreeDeleteResponseSchema>;
+
+export const runtimeRetainedTaskWorktreesResponseSchema = z.object({
+	worktrees: z.array(runtimeRetainedTaskWorktreeSchema),
+});
+export type RuntimeRetainedTaskWorktreesResponse = z.infer<typeof runtimeRetainedTaskWorktreesResponseSchema>;
+
+export const runtimeRetainedTaskWorktreesCleanupRequestSchema = z.object({
+	/**
+	 * Explicit confirmation to also remove worktrees with uncommitted tracked
+	 * changes. Without it those entries are reported back as `dirty`.
+	 */
+	confirmDirty: z.boolean().optional(),
+});
+export type RuntimeRetainedTaskWorktreesCleanupRequest = z.infer<
+	typeof runtimeRetainedTaskWorktreesCleanupRequestSchema
+>;
+
+export const runtimeRetainedTaskWorktreeCleanupEntrySchema = z.object({
+	taskId: z.string(),
+	path: z.string(),
+});
+export type RuntimeRetainedTaskWorktreeCleanupEntry = z.infer<typeof runtimeRetainedTaskWorktreeCleanupEntrySchema>;
+
+export const runtimeRetainedTaskWorktreesCleanupResponseSchema = z.object({
+	ok: z.boolean(),
+	removed: z.array(runtimeRetainedTaskWorktreeCleanupEntrySchema),
+	dirty: z.array(runtimeRetainedTaskWorktreeCleanupEntrySchema),
+	failed: z.array(
+		z.object({
+			taskId: z.string(),
+			path: z.string(),
+			error: z.string(),
+		}),
+	),
+});
+export type RuntimeRetainedTaskWorktreesCleanupResponse = z.infer<
+	typeof runtimeRetainedTaskWorktreesCleanupResponseSchema
+>;
 
 export const runtimeTaskWorkspaceInfoRequestSchema = z.object({
 	taskId: z.string(),
@@ -1126,6 +1196,11 @@ export const runtimeConfigResponseSchema = z.object({
 	/** Global off switch for starting linked backlog dependents automatically. */
 	linkedTaskAutostartEnabled: z.boolean().optional(),
 	/**
+	 * Keep a task worktree (and the ref it points at) when its card moves to
+	 * Done. Defaults to off, which is the historical delete-on-Done behaviour.
+	 */
+	keepTaskWorktreesOnDone: z.boolean().optional(),
+	/**
 	 * Global cap on simultaneously running agent sessions across all
 	 * workspaces; `0` means unlimited.
 	 */
@@ -1230,6 +1305,11 @@ export const runtimeConfigSaveRequestSchema = z.object({
 	dependencyHandoffContextEnabled: z.boolean().optional(),
 	/** Global off switch for starting linked backlog dependents automatically. */
 	linkedTaskAutostartEnabled: z.boolean().optional(),
+	/**
+	 * Keep a task worktree (and the ref it points at) when its card moves to
+	 * Done. Defaults to off, which is the historical delete-on-Done behaviour.
+	 */
+	keepTaskWorktreesOnDone: z.boolean().optional(),
 	/**
 	 * Global cap on simultaneously running agent sessions across all
 	 * workspaces; `0` means unlimited.

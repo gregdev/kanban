@@ -103,6 +103,7 @@ function createRuntimeConfig(overrides: Partial<RuntimeConfigState> = {}): Runti
 		autoResumeInterruptedTasks: true,
 		dependencyHandoffContextEnabled: true,
 		linkedTaskAutostartEnabled: true,
+		keepTaskWorktreesOnDone: false,
 		maxConcurrentTaskSessions: 0,
 		queuedTaskStartMaxAgeHours: 24,
 		terminalScrollbackLines: 10_000,

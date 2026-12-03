@@ -348,6 +348,7 @@ export function CardDetailView({
 	onAgentCommitTask,
 	onAgentOpenPrTask,
 	onMoveCardToTrash,
+	onCleanupRetainedWorktree,
 	onResumeTaskSession,
 	onCancelAutomaticTaskAction,
 	commitTaskLoadingById,
@@ -407,6 +408,7 @@ export function CardDetailView({
 	onAgentCommitTask?: (taskId: string) => void;
 	onAgentOpenPrTask?: (taskId: string) => void;
 	onMoveCardToTrash?: (taskId: string) => void;
+	onCleanupRetainedWorktree?: (taskId: string) => void;
 	onResumeTaskSession?: (taskId: string) => void;
 	onCancelAutomaticTaskAction?: (taskId: string) => void;
 	commitTaskLoadingById?: Record<string, boolean>;
@@ -834,6 +836,7 @@ export function CardDetailView({
 							onCommitTask={onCommitTask}
 							onOpenPrTask={onOpenPrTask}
 							onMoveToTrashTask={onMoveCardToTrash}
+							onCleanupRetainedWorktree={onCleanupRetainedWorktree}
 							onResumeTaskSession={onResumeTaskSession}
 							commitTaskLoadingById={commitTaskLoadingById}
 							openPrTaskLoadingById={openPrTaskLoadingById}

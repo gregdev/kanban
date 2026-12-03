@@ -9,6 +9,8 @@ import {
 	removeTaskDependency,
 	trashTaskAndGetReadyLinkedTaskIds,
 } from "@/state/board-state";
+import type { RuntimeWorktreeDeleteResponse } from "@/runtime/types";
+import { markTaskWorktreeRetained } from "@/stores/retained-worktrees-store";
 import { trackTaskDependencyCreated } from "@/telemetry/events";
 import type { BoardCard, BoardColumnId, BoardData } from "@/types";
 import { getNextDetailTaskIdAfterTrashMove } from "@/utils/detail-view-task-order";
@@ -30,7 +32,7 @@ export function useLinkedBacklogTaskActions({
 	setBoard: Dispatch<SetStateAction<BoardData>>;
 	setSelectedTaskId: Dispatch<SetStateAction<string | null>>;
 	stopTaskSession: (taskId: string) => Promise<void>;
-	cleanupTaskWorkspace: (taskId: string) => Promise<unknown>;
+	cleanupTaskWorkspace: (taskId: string) => Promise<RuntimeWorktreeDeleteResponse | null>;
 	maybeRequestNotificationPermissionForTaskStart: () => void;
 }): {
 	handleCreateDependency: (fromTaskId: string, toTaskId: string) => void;
@@ -96,7 +98,10 @@ export function useLinkedBacklogTaskActions({
 			const trashed = trashTaskAndGetReadyLinkedTaskIds(boardBeforeTrash, task.id);
 			if (!trashed.moved) {
 				await stopTaskSession(task.id);
-				await cleanupTaskWorkspace(task.id);
+				const cleanupResult = await cleanupTaskWorkspace(task.id);
+				if (cleanupResult?.retained) {
+					markTaskWorktreeRetained(task.id);
+				}
 				return;
 			}
 
@@ -122,7 +127,12 @@ export function useLinkedBacklogTaskActions({
 			}
 
 			await Promise.all([stopTaskSession(task.id), stopTaskSession(getDetailTerminalTaskId(task.id))]);
-			await cleanupTaskWorkspace(task.id);
+			const cleanupResult = await cleanupTaskWorkspace(task.id);
+			// A kept worktree becomes actionable on the Done card immediately; the next
+			// snapshot resyncs the truth.
+			if (cleanupResult?.retained) {
+				markTaskWorktreeRetained(task.id);
+			}
 		},
 		[
 			cleanupTaskWorkspace,

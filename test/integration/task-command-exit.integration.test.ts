@@ -291,6 +291,7 @@ interface TaskCommandPayload {
 	readyTaskIds?: string[];
 	autoStartedTasks?: Array<{ task?: { id?: string } }>;
 	worktreeDeleted?: boolean;
+	worktreeCleanupSkipped?: boolean;
 	/** `session_capacity_exceeded` when the global session cap refused a start. */
 	running?: string[];
 	limit?: number;
@@ -1450,6 +1451,96 @@ describe("global session cap", () => {
 					const blockedTask = listedBacklog.payload.tasks?.find((task) => task.id === blockedTaskId);
 					expect(blockedTask?.column).toBe("backlog");
 					expect(blockedTask?.session ?? null).toBeNull();
+				} finally {
+					await requestGracefulShutdown(serverProcess);
+					const stopped = await waitForExit(serverProcess, 5_000);
+					if (!stopped) {
+						serverProcess.kill("SIGKILL");
+						await waitForExit(serverProcess, 5_000);
+					}
+				}
+			} finally {
+				cleanupProject();
+				cleanupHome();
+			}
+		},
+	);
+});
+
+describe("keep task worktrees on done", () => {
+	it.skipIf(process.platform === "win32")(
+		"reports worktreeCleanupSkipped and keeps the worktree on disk",
+		{ timeout: 180_000 },
+		async () => {
+			const { path: homeDir, cleanup: cleanupHome } = createTempDir("kanban-home-keep-worktree-");
+			const { path: projectPath, cleanup: cleanupProject } = createTempDir("kanban-project-keep-worktree-");
+
+			try {
+				initGitRepository(projectPath);
+				writeFileSync(join(projectPath, "README.md"), "# Keep Worktree Test\n", "utf8");
+				commitAll(projectPath, "init");
+
+				const binDir = installFakeAgentBinary(join(homeDir, "fake-agent-bin"), "echo fake agent ready");
+				writeGlobalConfig(homeDir, {
+					selectedAgentId: "claude",
+					keepTaskWorktreesOnDone: true,
+				});
+
+				const port = String(await getAvailablePort());
+				const env = createGitTestEnv({
+					HOME: homeDir,
+					USERPROFILE: homeDir,
+					KANBAN_RUNTIME_PORT: port,
+					PATH: withPathPrefix(binDir),
+				});
+
+				const serverProcess = spawn(
+					process.execPath,
+					[
+						"--require",
+						resolveShutdownIpcHookPath(),
+						"--import",
+						resolveTsxLoaderImportSpecifier(),
+						resolve(process.cwd(), "src/cli.ts"),
+						"--no-open",
+					],
+					{
+						cwd: projectPath,
+						env,
+						stdio: ["ignore", "pipe", "pipe", "ipc"],
+					},
+				);
+
+				try {
+					await waitForServerStart(serverProcess);
+
+					const taskId = await createTaskViaCli({
+						cwd: projectPath,
+						env,
+						projectPath,
+						prompt: "Task whose worktree is kept after Done",
+						agentId: "claude",
+					});
+					const started = await runTaskCommandPayload({
+						args: ["task", "move", "--task-id", taskId, "--to", "in_progress", "--project-path", projectPath],
+						cwd: projectPath,
+						env,
+					});
+					expect(started.exitCode).toBe(0);
+
+					const worktreePath = join(homeDir, ".cline", "worktrees", taskId);
+					expect(existsSync(worktreePath)).toBe(true);
+
+					const done = await runTaskCommandPayload({
+						args: ["task", "done", "--task-id", taskId, "--project-path", projectPath],
+						cwd: projectPath,
+						env,
+					});
+					expect(done.exitCode).toBe(0);
+					expect(done.payload.ok).toBe(true);
+					expect(done.payload.worktreeCleanupSkipped).toBe(true);
+					expect(done.payload.worktreeDeleted).toBe(false);
+					expect(existsSync(worktreePath)).toBe(true);
 				} finally {
 					await requestGracefulShutdown(serverProcess);
 					const stopped = await waitForExit(serverProcess, 5_000);

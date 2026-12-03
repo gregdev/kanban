@@ -534,6 +534,7 @@ export function RuntimeSettingsDialog({
 			config?.agentPathPrepend,
 			config?.dependencyHandoffContextEnabled,
 			config?.linkedTaskAutostartEnabled,
+			config?.keepTaskWorktreesOnDone,
 			config?.maxConcurrentTaskSessions,
 			config?.queuedTaskStartMaxAgeHours,
 			config?.taskTitleMaxChars,
@@ -617,6 +618,9 @@ export function RuntimeSettingsDialog({
 		if (advancedSettings.linkedTaskAutostartEnabled !== initialAdvancedSettings.linkedTaskAutostartEnabled) {
 			return true;
 		}
+		if (advancedSettings.keepTaskWorktreesOnDone !== initialAdvancedSettings.keepTaskWorktreesOnDone) {
+			return true;
+		}
 		if (
 			parseMaxConcurrentTaskSessionsDraft(advancedSettings.maxConcurrentTaskSessions) !==
 			parseMaxConcurrentTaskSessionsDraft(initialAdvancedSettings.maxConcurrentTaskSessions)
@@ -697,6 +701,7 @@ export function RuntimeSettingsDialog({
 		advancedSettings.compactionReserveTokens,
 		advancedSettings.dependencyHandoffContextEnabled,
 		advancedSettings.linkedTaskAutostartEnabled,
+		advancedSettings.keepTaskWorktreesOnDone,
 		advancedSettings.maxConcurrentTaskSessions,
 		advancedSettings.queuedTaskStartMaxAgeHours,
 		advancedSettings.taskTitleMaxChars,
@@ -764,6 +769,7 @@ export function RuntimeSettingsDialog({
 		config?.commitPromptTemplate,
 		config?.dependencyHandoffContextEnabled,
 		config?.linkedTaskAutostartEnabled,
+		config?.keepTaskWorktreesOnDone,
 		config?.maxConcurrentTaskSessions,
 		config?.queuedTaskStartMaxAgeHours,
 		config?.taskTitleMaxChars,
@@ -979,6 +985,7 @@ export function RuntimeSettingsDialog({
 			agentEnv: buildAgentEnvRecord(advancedSettings.agentEnv),
 			dependencyHandoffContextEnabled: advancedSettings.dependencyHandoffContextEnabled,
 			linkedTaskAutostartEnabled: advancedSettings.linkedTaskAutostartEnabled,
+			keepTaskWorktreesOnDone: advancedSettings.keepTaskWorktreesOnDone,
 			maxConcurrentTaskSessions: parseMaxConcurrentTaskSessionsDraft(advancedSettings.maxConcurrentTaskSessions),
 			queuedTaskStartMaxAgeHours: parseQueuedTaskStartMaxAgeHoursDraft(advancedSettings.queuedTaskStartMaxAgeHours),
 			terminalScrollbackLines: parseTerminalScrollbackLinesDraft(advancedSettings.terminalScrollbackLines),
@@ -1413,6 +1420,7 @@ export function RuntimeSettingsDialog({
 					</div>
 					<AdvancedSettingsSection
 						draft={advancedSettings}
+						workspaceId={workspaceId}
 						onChange={handleAdvancedSettingsChange}
 						disabled={controlsDisabled}
 						showCompactionTuning={selectedAgentId === "cline"}
