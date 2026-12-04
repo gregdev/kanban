@@ -12,6 +12,8 @@ If you are new to the codebase, read these in order:
 
 1. [`../README.md`](../README.md) for the product overview and local setup.
 2. [`architecture.md`](./architecture.md) for the system map, runtime model, and key file guide.
+3. [`internals.md`](./internals.md) for the long-form detail behind the bullets in
+   [`../AGENTS.md`](../AGENTS.md): the reasoning, the full option inventories and the measurements.
 
 When you need to put Kanban somewhere other than your own machine, [`deployment.md`](./deployment.md) covers
 tunnels, reverse proxies, and the extra steps the PWA needs behind an identity-aware proxy.
