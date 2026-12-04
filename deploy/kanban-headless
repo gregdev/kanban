@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Launcher for a headless Kanban install: the ExecStart of deploy/kanban.service.
+#
+# Why this exists: systemd starts a unit with a minimal PATH, so a node installed
+# by nvm is not on it and `ExecStart=node ...` fails with 203/EXEC even though the
+# same command works in an interactive shell. This resolves the nvm default alias,
+# prepends that bin directory to PATH, and then execs the runtime - so upgrading
+# node is an nvm change, never an edit to the unit.
+#
+#   KANBAN_SRC=<clone>   run <clone>/dist/cli.js (a source build)
+#   KANBAN_SRC unset     fall back to the globally installed `kanban`
+set -euo pipefail
+
+: "${HOME:?HOME must be set - give the unit an Environment=HOME=... line}"
+
+node_bin_from_nvm() {
+  local alias_file="$HOME/.nvm/alias/default" alias_value match
+  if [ -r "$alias_file" ]; then
+    alias_value="$(tr -d '[:space:]' < "$alias_file")"
+    if [ -n "$alias_value" ]; then
+      # Full version alias, e.g. "v22.12.0".
+      if [ -d "$HOME/.nvm/versions/node/$alias_value/bin" ]; then
+        printf '%s\n' "$HOME/.nvm/versions/node/$alias_value/bin"
+        return 0
+      fi
+      # Partial alias, e.g. "22" -> the newest installed v22.x.
+      match="$(ls -d "$HOME"/.nvm/versions/node/v"$alias_value".*/bin 2>/dev/null | sort -V | tail -1 || true)"
+      if [ -n "$match" ]; then
+        printf '%s\n' "$match"
+        return 0
+      fi
+    fi
+  fi
+  # No usable alias: newest installed node, if any.
+  ls -d "$HOME"/.nvm/versions/node/v*/bin 2>/dev/null | sort -V | tail -1 || true
+}
+
+NODE_BIN="$(node_bin_from_nvm || true)"
+if [ -n "$NODE_BIN" ] && [ -x "$NODE_BIN/node" ]; then
+  export PATH="$NODE_BIN:$PATH"
+fi
+if ! command -v node >/dev/null 2>&1; then
+  echo "kanban-headless: no node found (checked \$HOME/.nvm/alias/default and PATH)" >&2
+  exit 1
+fi
+
+# A source build wins over a global install. dist/cli.js keeps native modules
+# such as node-pty external, so it must run in place with the clone's
+# node_modules alongside it - never copy dist/ somewhere else.
+if [ -n "${KANBAN_SRC:-}" ]; then
+  if [ ! -f "$KANBAN_SRC/dist/cli.js" ]; then
+    echo "kanban-headless: $KANBAN_SRC/dist/cli.js is missing - run 'pnpm run build' in $KANBAN_SRC" >&2
+    exit 1
+  fi
+  exec node "$KANBAN_SRC/dist/cli.js" "$@"
+fi
+
+KANBAN_SHIM="$HOME/.local/share/pnpm/bin/kanban"
+if [ ! -x "$KANBAN_SHIM" ]; then
+  echo "kanban-headless: set KANBAN_SRC=<clone> or install kanban globally (looked for $KANBAN_SHIM)" >&2
+  exit 1
+fi
+exec "$KANBAN_SHIM" "$@"

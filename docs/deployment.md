@@ -1,8 +1,8 @@
 # Deployment
 
 Kanban is designed to run on your own machine and be reached from your own browser. This page covers the
-non-default setups: reaching it over a tunnel or reverse proxy, and the extra steps the PWA needs once an
-identity-aware proxy sits in front of it.
+non-default setups: running it headless on a box under systemd, reaching it over a tunnel or reverse
+proxy, and the extra steps the PWA needs once an identity-aware proxy sits in front of it.
 
 Almost nothing on this page is configuration Kanban reads. The exception is the `Host`/`Origin`
 allow-list (`KANBAN_ALLOWED_HOSTS`, or `allowedHosts` in `~/.cline/kanban/config.json` - see
@@ -100,6 +100,184 @@ curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: not-allowed.example.com' http
 > the port can send `Host: kanban.<your-domain>` themselves and is through the gate. `--no-passcode`
 > is only appropriate when the proxy already authenticates the user (Cloudflare Access in the recipe
 > below).
+
+## Headless install (systemd unit plus launcher)
+
+This is the shape the rest of the page assumes: one `kanban` process started by systemd, bound to
+loopback, reached only through the tunnel. It takes two files - a launcher (shipped in this repo) and
+a unit.
+
+### The launcher, and why the unit cannot call `node`
+
+systemd starts a unit with a minimal `PATH`, so a node installed by nvm is not on it: `ExecStart=node ...`
+fails with `status=203/EXEC` even though the same command works in your shell, whose profile extended
+`PATH`.
+
+[`deploy/kanban-headless`](../deploy/kanban-headless) is that launcher. It reads `~/.nvm/alias/default`
+- a full alias such as `v22.12.0`, or a partial one such as `22` resolved to the newest installed
+`v22.*`, and the newest installed node when the file is absent - prepends that `bin` directory to
+`PATH`, then execs the runtime: `$KANBAN_SRC/dist/cli.js` when `KANBAN_SRC` is set, otherwise the
+global pnpm shim. Following the alias is the point: a node upgrade needs no unit edit.
+
+Install it verbatim rather than retyping it - the alias edge cases and the missing-build diagnostics
+are what make it worth keeping in the repo:
+
+```bash
+install -Dm 755 deploy/kanban-headless ~/.local/bin/kanban-headless
+```
+
+### The unit
+
+```ini
+# /etc/systemd/system/kanban.service
+[Unit]
+Description=Cline Kanban (headless)
+Documentation=https://github.com/cline/kanban
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=<user>
+Group=<user>
+WorkingDirectory=/home/<user>/projects/kanban
+
+# The launcher reads $HOME/.nvm/...; the runtime reads ~/.cline/kanban/config.json.
+Environment=HOME=/home/<user>
+# Run this clone's dist/cli.js, never a copied dist - see "Build and artifact notes".
+Environment=KANBAN_SRC=/home/<user>/projects/kanban
+# An auto-update would replace the source build the unit was started with.
+Environment=KANBAN_NO_AUTO_UPDATE=1
+# The tunnel's public name; the bind address cannot admit it on its own.
+Environment=KANBAN_ALLOWED_HOSTS=https://kanban.<your-domain>
+
+ExecStart=/home/<user>/.local/bin/kanban-headless --host 127.0.0.1 --port 3484 --no-open --skip-shutdown-cleanup
+
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
+```
+
+What each part is for:
+
+- `WorkingDirectory` - the clone, so relative paths and the runtime's own git calls resolve to the
+  checkout the unit serves.
+- `Environment=HOME` - systemd does not inherit your shell's `HOME`. The launcher needs it to find
+  `~/.nvm`, and the runtime needs it for `~/.cline/kanban/config.json`.
+- `Environment=KANBAN_SRC` - which build to run. Leaving it unset falls back to a global install.
+- `Environment=KANBAN_NO_AUTO_UPDATE=1` - auto-update would swap the source build for a published
+  release on shutdown and silently diverge from the checkout.
+- `Environment=KANBAN_ALLOWED_HOSTS` - the public FQDN admitted by the `Host`/`Origin` allow-list; see
+  [Accepting a public hostname](#accepting-a-public-hostname-hostorigin-allow-list). It can live in
+  `~/.cline/kanban/config.json` instead, which survives restarts without a unit edit.
+- `--host 127.0.0.1` - bind loopback only, so the tunnel is the sole ingress.
+- `--port 3484` - the runtime's own default, and the port the tunnel ingress and the rebuild health
+  probe both expect.
+- `--no-open` - never try to open a browser; there is no display, and an agent that spawns `kanban`
+  must not pop a tab.
+- `--skip-shutdown-cleanup` - a `systemctl restart` must not move sessions to done or delete task
+  worktrees; without it, every restart tears down the work in flight.
+- no `--no-passcode` - the passcode only exists for a non-loopback bind, so the flag would do nothing
+  here.
+- `Restart=always` with `RestartSec=5` - a crash restarts the board rather than leaving it down;
+  `TimeoutStopSec=30` leaves room for the graceful shutdown the runtime does still run.
+
+### Why 127.0.0.1 and the default port
+
+The allow-list is only safe because the process cannot be reached except through the proxy (see
+[The allow-list is only meaningful behind the proxy](#the-allow-list-is-only-meaningful-behind-the-proxy)).
+A headless install therefore binds loopback only, lets the tunnel be the only ingress, and admits the
+public name through `KANBAN_ALLOWED_HOSTS` (or `allowedHosts`). One process, one port: the ingress
+`service:` points at `http://127.0.0.1:3484`, the runtime itself.
+
+> [!IMPORTANT]
+> The old two-port arrangement - a `Host`-rewriting proxy on 3484 forwarding to a runtime on 3485 - is
+> gone. It existed only because builds before `KANBAN_ALLOWED_HOSTS` rejected a foreign `Host` header,
+> and it survives only further down as
+> [a fallback for older builds](#fallback-for-older-builds-the-rewriting-proxy). Do not reintroduce it
+> on a current build.
+
+### First build of a fresh clone
+
+```bash
+cd /home/<user>/projects/kanban
+corepack enable                 # the pnpm in package.json "packageManager" (pnpm 12.21)
+pnpm install                    # one pnpm workspace: installs web-ui/ too
+pnpm run build                  # -> dist/cli.js + dist/web-ui/
+sudo systemctl daemon-reload
+sudo systemctl enable --now kanban.service
+```
+
+- The node your nvm alias resolves to must satisfy `engines` (`>=22.12`).
+- `dist/cli.js` leaves native modules such as `node-pty` external and serves the UI from
+  `dist/web-ui`, both off disk next to the clone's `node_modules`. That is why `KANBAN_SRC` and
+  `WorkingDirectory` point at the clone: a copied `dist/` cannot resolve `node-pty`, and terminals
+  break. See [Build and artifact notes](#build-and-artifact-notes).
+
+Confirm it came up before pointing a tunnel at it:
+
+```bash
+systemctl status kanban.service --no-pager
+curl -sI http://127.0.0.1:3484/ | head -1        # 200
+```
+
+### Rebuild loop
+
+```bash
+cd /home/<user>/projects/kanban
+export KANBAN_RESTART_CMD="sudo systemctl restart kanban.service"
+pnpm run rebuild
+```
+
+The running runtime resolves `dist/web-ui` once at startup and serves it off disk, so an in-place
+`pnpm run build` - which begins with `rm -rf dist` - 404s every reload for the length of the build.
+`pnpm run rebuild` builds into `.rebuild/staging-<pid>` and only then swaps that directory into
+`dist/`, restarts the unit, and polls the health URL until it answers. The default probe is
+`http://127.0.0.1:3484/` - one more reason the unit keeps the default port. `--no-restart` builds and
+verifies without touching the service; the other knobs (`KANBAN_HEALTH_URL`, `--health-timeout`) are
+in [Rebuilding a running instance](../README.md#rebuilding-a-running-instance).
+
+Afterwards: it exits `0` only once the probe passed, `journalctl -u kanban -n 50 --no-pager` should
+show a clean boot, and reloading the board picks up the new UI on its own.
+
+### Prerequisites for the tunnel and Access
+
+The one-time pieces; nothing in this repo creates them. Replace every placeholder.
+
+An API token, read from a file so it never lands in shell history:
+
+| scope | resource | level |
+| --- | --- | --- |
+| Account | Cloudflare Tunnel | Edit |
+| Account | Access: Apps and Policies | Edit |
+| Account | Access: Organizations, Identity Providers, and Groups | Edit |
+| Zone | DNS | Edit |
+| Zone | Zone | Read |
+
+The identity-provider line is only needed for the one-time PIN provider below; without it, create that
+provider in the dashboard instead.
+
+```bash
+umask 077 && mkdir -p ~/.config/cloudflare
+printf '%s' '<token>' > ~/.config/cloudflare/tunnel.token
+```
+
+- Zero Trust has to be enabled on the account first; it cannot be turned on through the API while the
+  account still has no organization.
+- The tunnel is **locally managed** (`config_src: "local"`): ingress lives in the config file on the
+  box, not in dashboard ingress. That file, the credentials (`~/.cloudflared/<tunnel-id>.json`, mode
+  `600`) and the ingress entry are in
+  [Cloudflare Tunnel plus Cloudflare Access](#cloudflare-tunnel-plus-cloudflare-access).
+- The Access application is `self_hosted` for the FQDN with `session_duration: "24h"` and one allow
+  policy: an email, or a `service_token` include for anything non-interactive.
+- Pin the login method. With `allowed_idps` empty the login page offers every configured provider,
+  including "Sign in with Cloudflare", which authenticates the dashboard account and then fails an
+  email policy. Create a one-time PIN provider and set `allowed_idps: [<idp-id>]`.
+- Keep the install-surface bypass from [1. The PWA would not install](#1-the-pwa-would-not-install);
+  it belongs to the policy, not the tunnel.
 
 ## Cloudflare Tunnel plus Cloudflare Access
 

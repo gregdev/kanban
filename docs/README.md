@@ -16,7 +16,8 @@ If you are new to the codebase, read these in order:
    [`../AGENTS.md`](../AGENTS.md): the reasoning, the full option inventories and the measurements.
 
 When you need to put Kanban somewhere other than your own machine, [`deployment.md`](./deployment.md) covers
-tunnels, reverse proxies, and the extra steps the PWA needs behind an identity-aware proxy.
+a headless install under systemd (unit plus launcher), tunnels, reverse proxies, and the extra steps the PWA
+needs behind an identity-aware proxy.
 
 This `docs/` folder should stand on its own for normal onboarding. Active plans and handoffs may still exist in `.plan/docs`, but a new engineer should not need those to understand the current architecture.
 
