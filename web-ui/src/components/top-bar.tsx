@@ -30,6 +30,7 @@ import { Dialog, DialogBody, DialogFooter, DialogHeader } from "@/components/ui/
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useIsMobile } from "@/hooks/use-is-mobile";
+import { useWindowControlsOverlay } from "@/hooks/use-window-controls-overlay";
 import type { RuntimeGitSyncAction, RuntimeProjectShortcut } from "@/runtime/types";
 import {
 	useHomeGitSummaryValue,
@@ -353,6 +354,17 @@ export function TopBar({
 	hideProjectDependentActions?: boolean;
 }): React.ReactElement {
 	const isMobile = useIsMobile();
+	// In an installed PWA with the title bar hidden the browser paints the OS
+	// window controls over the page, and the bar is laid inside the rect the
+	// browser reserves for it (see the window-controls-overlay block in
+	// globals.css). The drag region is only safe while that overlay is actually
+	// shown, so the state is published as an attribute for CSS to key on.
+	const windowControlsOverlay = useWindowControlsOverlay();
+	const windowControlsOverlayState = windowControlsOverlay.isSupported
+		? windowControlsOverlay.visible
+			? "visible"
+			: "hidden"
+		: undefined;
 	const displayWorkspacePath = workspacePath ? formatPathForDisplay(workspacePath) : null;
 	const workspaceSegments = displayWorkspacePath ? getWorkspacePathSegments(displayWorkspacePath) : [];
 	const hasAbsoluteLeadingSlash = Boolean(displayWorkspacePath?.startsWith("/"));
@@ -403,6 +415,7 @@ export function TopBar({
 		<>
 			<nav
 				className="kb-top-bar flex flex-nowrap items-center h-10 min-h-[40px] min-w-0 bg-surface-1"
+				data-wco-overlay={windowControlsOverlayState}
 				style={{
 					paddingLeft: onBack ? 6 : 12,
 					paddingRight: 8,
@@ -410,7 +423,7 @@ export function TopBar({
 				}}
 			>
 				{/* ---- Left side: hamburger/back, path, hints, git ---- */}
-				<div className="flex flex-nowrap items-center h-10 flex-1 min-w-0 overflow-hidden gap-1.5">
+				<div className="flex flex-nowrap items-center h-full flex-1 min-w-0 overflow-hidden gap-1.5">
 					{isMobile && onToggleSidebar ? (
 						<Button
 							variant="ghost"
@@ -521,7 +534,7 @@ export function TopBar({
 				</div>
 
 				{/* ---- Right side: actions ---- */}
-				<div className="flex flex-nowrap items-center h-10 pr-0.5 shrink-0">
+				<div className="flex flex-nowrap items-center h-full pr-0.5 shrink-0">
 					{/* Desktop: inline shortcut, terminal, debug buttons */}
 					{!isMobile ? (
 						<>

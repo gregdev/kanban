@@ -1434,24 +1434,77 @@ body.kb-dependency-link-mode .kb-board-card-shell button {
 }
 
 /* -- PWA Window Controls Overlay --
-   When installed as a PWA with display_override: window-controls-overlay,
-   the title bar disappears and web content extends to the top of the window.
-   The traffic light buttons (macOS) are overlaid, so the navbar needs left
-   padding to avoid them, and drag regions so the window can be repositioned. */
+   An installed PWA can ask the browser to drop its title bar and paint the OS
+   window controls over the top of the page (manifest display_override:
+   window-controls-overlay). The four titlebar-area-* env() values describe the
+   rect the browser reserves for our content and are the only source of truth
+   for it: the Windows 11 cluster grows when the snap-layout affordance shows,
+   and macOS puts the controls on the opposite side, so nothing here may be a
+   hardcoded offset.
+
+   The bar is laid *inside* that rect instead of being padded towards it, so
+   the app's right-aligned actions line up with the OS cluster rather than
+   running underneath it. jsdom cannot evaluate env() or (display-mode), so
+   there is no unit test for the rendered geometry: globals-css.test.ts only
+   pins the declarations below, and the layout was measured in a real Chromium
+   with this rule forced on and the env() values substituted. The installed-PWA
+   check (window dragging, OS cluster not overlapped, buttons still clickable
+   after a resize) stays a manual one. */
 
 @media (display-mode: window-controls-overlay) {
+  /* The strip is painted over the page, so reserve it once on the shell and
+     let every panel start below it. The background keeps the part of the
+     strip the OS controls sit in the same colour as the bar itself. */
+  .kb-app-shell {
+    padding-top: calc(
+      env(titlebar-area-y, 0px) + env(titlebar-area-height, 40px)
+    );
+    background: var(--color-surface-1);
+  }
+
   .kb-top-bar {
-    padding-left: env(titlebar-area-x, 12px) !important;
+    /* Fixed rather than in-flow: this is the only way a viewport-relative rect
+       is reachable from inside the content column, which starts to the right
+       of the project rail. `overflow: hidden` on the shell does not clip it,
+       and the shell's padding-top keeps the board below the strip. */
+    position: fixed;
+    top: env(titlebar-area-y, 0px);
+    left: env(titlebar-area-x, 0px);
+    /* Width is the reserved rect, which leaves exactly
+       100vw - env(titlebar-area-x) - env(titlebar-area-width) on the right. */
+    width: env(titlebar-area-width, 100%);
+    height: env(titlebar-area-height, 40px);
+    min-height: env(titlebar-area-height, 40px);
+    /* Above the board, below the expanded project panel (z-50) and its
+       backdrop (z-[45]) so an open sheet covers the strip. */
+    z-index: 30;
+  }
+
+  /* Dragging is only offered while the overlay is actually visible: the media
+     query still matches for a moment after the custom title bar is turned back
+     on, and the API is the authority there. Browsers without the API leave the
+     attribute off entirely, and then the media query alone decides. */
+  .kb-top-bar:not([data-wco-overlay="hidden"]) {
     -webkit-app-region: drag;
     app-region: drag;
   }
 
+  /* A control inside a drag region cannot be clicked, so every interactive
+     descendant has to opt back out. */
   .kb-top-bar button,
   .kb-top-bar a,
   .kb-top-bar input,
   .kb-top-bar select,
+  .kb-top-bar textarea,
   .kb-top-bar [role="button"],
   .kb-top-bar [role="menu"],
+  .kb-top-bar [role="menuitem"],
+  .kb-top-bar [role="option"],
+  .kb-top-bar [role="combobox"],
+  .kb-top-bar [role="textbox"],
+  .kb-top-bar [role="checkbox"],
+  .kb-top-bar [role="switch"],
+  .kb-top-bar [role="tab"],
   .kb-top-bar [data-radix-collection-item] {
     -webkit-app-region: no-drag;
     app-region: no-drag;

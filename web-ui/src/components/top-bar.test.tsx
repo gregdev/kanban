@@ -16,12 +16,56 @@ function setInputValue(input: HTMLInputElement, value: string): void {
 	input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-describe("TopBar script shortcut onboarding", () => {
+function createTitlebarAreaRect(): DOMRect {
+	return {
+		x: 0,
+		y: 0,
+		width: 1280,
+		height: 40,
+		top: 0,
+		left: 0,
+		right: 1280,
+		bottom: 40,
+		toJSON: () => ({}),
+	} as DOMRect;
+}
+
+function installWindowControlsOverlay(visible: boolean): void {
+	Object.defineProperty(navigator, "windowControlsOverlay", {
+		configurable: true,
+		value: Object.assign(new EventTarget(), {
+			visible,
+			getTitlebarAreaRect: () => createTitlebarAreaRect(),
+		}),
+	});
+}
+
+function clearWindowControlsOverlay(): void {
+	Reflect.deleteProperty(navigator, "windowControlsOverlay");
+}
+
+async function renderTopBar(root: Root): Promise<void> {
+	await act(async () => {
+		root.render(
+			<TopBar
+				openTargetOptions={[]}
+				selectedOpenTargetId="vscode"
+				onSelectOpenTarget={() => {}}
+				onOpenWorkspace={() => {}}
+				canOpenWorkspace={false}
+				isOpeningWorkspace={false}
+			/>,
+		);
+	});
+}
+
+describe("TopBar", () => {
 	let container: HTMLDivElement;
 	let root: Root;
 	let previousActEnvironment: boolean | undefined;
 
 	beforeEach(() => {
+		clearWindowControlsOverlay();
 		previousActEnvironment = (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean })
 			.IS_REACT_ACT_ENVIRONMENT;
 		(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -35,6 +79,7 @@ describe("TopBar script shortcut onboarding", () => {
 			root.unmount();
 		});
 		container.remove();
+		clearWindowControlsOverlay();
 		if (previousActEnvironment === undefined) {
 			delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
 		} else {
@@ -162,5 +207,35 @@ describe("TopBar script shortcut onboarding", () => {
 		});
 
 		expect(onOpenKanbanAgent).toHaveBeenCalledTimes(1);
+	});
+
+	describe("window controls overlay marker", () => {
+		it("leaves the marker off when the browser has no overlay API", async () => {
+			await renderTopBar(root);
+
+			// No attribute means the (display-mode: window-controls-overlay)
+			// media query alone decides, which is the pre-existing behaviour on
+			// Firefox, Safari and every normal browser tab.
+			expect(container.querySelector(".kb-top-bar")?.hasAttribute("data-wco-overlay")).toBe(false);
+		});
+
+		it("marks the bar visible while the OS window controls overlay is shown", async () => {
+			installWindowControlsOverlay(true);
+
+			await renderTopBar(root);
+
+			// `visible` is what the drag region keys on in globals.css.
+			expect(container.querySelector(".kb-top-bar")?.getAttribute("data-wco-overlay")).toBe("visible");
+		});
+
+		it("marks the bar hidden when the overlay reports it is no longer shown", async () => {
+			installWindowControlsOverlay(false);
+
+			await renderTopBar(root);
+
+			// A drag region must never survive the overlay going away: every
+			// control inside it would stop receiving clicks.
+			expect(container.querySelector(".kb-top-bar")?.getAttribute("data-wco-overlay")).toBe("hidden");
+		});
 	});
 });
