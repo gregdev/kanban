@@ -805,7 +805,7 @@ export const BoardCard = memo(function BoardCard({
 							)}
 						>
 							<div className="flex items-center -mr-2.5" style={{ minHeight: 24 }}>
-								{statusMarker ? <div className="inline-flex items-center">{statusMarker}</div> : null}
+								{statusMarker ? <div className="inline-flex items-center mr-2">{statusMarker}</div> : null}
 								<div className="flex-1 min-w-0">
 									{isEditingTitle ? (
 										<input
