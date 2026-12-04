@@ -11,6 +11,22 @@ What NOT to add: Stuff you can figure out from reading a few files, obvious patt
 
 ---
 
+Checks before reporting done
+- Gate: `pnpm run lint`, `pnpm run format:check`, `pnpm run typecheck`, `pnpm run test:fast`. Add
+  `pnpm run test:integration` for server/runtime/session changes, and `pnpm run check:links` after
+  any install anywhere (see the dead-symlink entries below).
+- `pnpm run web:test` only when the diff can reach the web bundle: `web-ui/**`, the root
+  `package.json`/lockfile (`web-ui` is a workspace of it), or a `src/**` module the web build
+  imports - the `@runtime-*` alias targets in `web-ui/tsconfig.json` (`vite.config.ts` and
+  `vitest.config.ts` carry the same list) plus everything those import transitively, which is why
+  a shared `src/core/*` edit counts with no `web-ui/` file changed. Decide from
+  `git diff --name-only <base>...HEAD`, not from memory, and name the skip in the report. CI runs
+  `web:test` unconditionally (`.github/workflows/ci.yml` -> `test.yml`), so the skip moves that
+  cost to CI rather than losing coverage.
+- `pnpm run format` rather than hand-fixing formatting.
+- Report which checks ran and the resulting commit SHA; call out failures that are pre-existing on
+  `main` instead of fixing or hiding them.
+
 TypeScript principles
 - No any types unless absolutely necessary.
 - Check node_modules for external API type definitions instead of guessing.
