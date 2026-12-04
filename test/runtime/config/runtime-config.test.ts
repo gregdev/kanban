@@ -1018,6 +1018,44 @@ describe("runtime-config auto agent selection", { concurrent: false }, () => {
 		}
 	});
 
+	it("stores the Host allow-list in the global config and preserves it on unrelated saves", async () => {
+		const { path: tempHome, cleanup: cleanupHome } = createTempDir("kanban-home-runtime-config-allowed-hosts-");
+		const { path: tempProject, cleanup: cleanupProject } = createTempDir(
+			"kanban-project-runtime-config-allowed-hosts-",
+		);
+		const globalConfigPath = join(tempHome, ".cline", "kanban", "config.json");
+		const readGlobalPayload = () => JSON.parse(readFileSync(globalConfigPath, "utf8")) as { allowedHosts?: string[] };
+
+		try {
+			await withTemporaryEnv({ home: tempHome }, async () => {
+				expect((await loadRuntimeConfig(tempProject)).allowedHosts).toEqual([]);
+
+				// Entries are normalised (lowercased, invalid dropped) on save.
+				const updated = await updateRuntimeConfig(tempProject, {
+					allowedHosts: ["  Kanban.Example.COM ", "https://Tunnel.Example.com", "*"],
+				});
+				expect(updated.allowedHosts).toEqual(["kanban.example.com", "https://tunnel.example.com"]);
+				expect(readGlobalPayload().allowedHosts).toEqual(updated.allowedHosts);
+
+				// An unrelated save that omits the key keeps the stored list.
+				const otherUpdate = await updateRuntimeConfig(tempProject, { agentAutonomousModeEnabled: false });
+				expect(otherUpdate.allowedHosts).toEqual(updated.allowedHosts);
+				expect(readGlobalPayload().allowedHosts).toEqual(updated.allowedHosts);
+
+				// Instance-wide, so the global scope reports the same list.
+				expect(toGlobalRuntimeConfigState(otherUpdate).allowedHosts).toEqual(updated.allowedHosts);
+
+				// Clearing the list drops the key from the global file.
+				const cleared = await updateRuntimeConfig(tempProject, { allowedHosts: [] });
+				expect(cleared.allowedHosts).toEqual([]);
+				expect(readGlobalPayload().allowedHosts).toBeUndefined();
+			});
+		} finally {
+			cleanupProject();
+			cleanupHome();
+		}
+	});
+
 	it("preserves concurrent config updates across processes", async () => {
 		const { path: tempHome, cleanup: cleanupHome } = createTempDir("kanban-home-runtime-config-concurrent-");
 		const { path: tempProject, cleanup: cleanupProject } = createTempDir("kanban-project-runtime-config-concurrent-");

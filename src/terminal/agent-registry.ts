@@ -115,6 +115,7 @@ export function buildRuntimeConfigResponse(
 		clineContextCompaction: runtimeConfig.clineContextCompaction,
 		agentEnv: runtimeConfig.agentEnv,
 		agentPathPrepend: runtimeConfig.agentPathPrepend,
+		allowedHosts: runtimeConfig.allowedHosts,
 		debugModeEnabled: isRuntimeDebugModeEnabled(),
 		effectiveCommand,
 		globalConfigPath: runtimeConfig.globalConfigPath,

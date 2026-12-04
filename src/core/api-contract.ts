@@ -1196,6 +1196,12 @@ export const runtimeConfigResponseSchema = z.object({
 	agentEnv: z.record(z.string(), z.string()).optional(),
 	/** Absolute directories prepended to PATH for detection and spawns. */
 	agentPathPrepend: z.array(z.string()).optional(),
+	/**
+	 * Extra `Host`/`Origin` values the request gate accepts, on top of the
+	 * runtime's own bind endpoint. Empty/absent means today's localhost-only
+	 * behaviour. Absent on older runtimes.
+	 */
+	allowedHosts: z.array(z.string()).optional(),
 	debugModeEnabled: z.boolean().optional(),
 	effectiveCommand: z.string().nullable(),
 	globalConfigPath: z.string(),
@@ -1311,6 +1317,11 @@ export const runtimeConfigSaveRequestSchema = z.object({
 	agentEnv: z.record(z.string(), z.string()).optional(),
 	/** Full replacement: entries are normalized (home expansion, dedupe) on save. */
 	agentPathPrepend: z.array(z.string()).optional(),
+	/**
+	 * Full replacement of the accepted `Host`/`Origin` allow-list (global
+	 * config). Omit the key to keep whatever is stored; `[]` clears it.
+	 */
+	allowedHosts: z.array(z.string()).optional(),
 	shortcuts: z.array(runtimeProjectShortcutSchema).optional(),
 	/**
 	 * Full replacement of the per-project new-task defaults. Omit the key to

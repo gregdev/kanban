@@ -201,6 +201,7 @@ function createRuntimeConfigState(): RuntimeConfigState {
 		openPrPromptTemplateDefault: "pr",
 		agentEnv: {},
 		agentPathPrepend: [],
+		allowedHosts: [],
 		autoResumeInterruptedTasks: false,
 		dependencyHandoffContextEnabled: true,
 		linkedTaskAutostartEnabled: true,

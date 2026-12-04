@@ -32,6 +32,7 @@ function createRuntimeConfigState(overrides: Partial<RuntimeConfigState> = {}): 
 		openPrPromptTemplateDefault: "pr",
 		agentEnv: {},
 		agentPathPrepend: [],
+		allowedHosts: [],
 		autoResumeInterruptedTasks: false,
 		dependencyHandoffContextEnabled: true,
 		linkedTaskAutostartEnabled: true,

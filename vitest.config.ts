@@ -10,6 +10,9 @@ delete process.env.KANBAN_RUNTIME_PORT;
 delete process.env.KANBAN_RUNTIME_HOST;
 delete process.env.KANBAN_RUNTIME_HTTPS;
 delete process.env.KANBAN_RUNTIME_TLS_CA;
+// The extra Host allow-list widens what the request gate accepts, so a value
+// exported in the developer's shell must not leak into the middleware tests.
+delete process.env.KANBAN_ALLOWED_HOSTS;
 
 export default defineConfig({
 	test: {

@@ -101,6 +101,7 @@ function createRuntimeConfig(overrides: Partial<RuntimeConfigState> = {}): Runti
 		openPrPromptTemplateDefault: "pr",
 		agentEnv: {},
 		agentPathPrepend: [],
+		allowedHosts: [],
 		autoResumeInterruptedTasks: true,
 		dependencyHandoffContextEnabled: true,
 		linkedTaskAutostartEnabled: true,

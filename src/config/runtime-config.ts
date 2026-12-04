@@ -5,6 +5,7 @@ import { readFile, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { getRuntimeAgentCatalogEntry, isRuntimeAgentLaunchSupported } from "../core/agent-catalog";
+import { areAllowedHostsEqual, normalizeAllowedHosts } from "../core/allowed-hosts";
 import {
 	DEFAULT_AGENT_COMMAND_TIMEOUT_SEC,
 	DEFAULT_MAX_CONCURRENT_TASK_SESSIONS,
@@ -91,6 +92,14 @@ interface RuntimeGlobalConfigFileShape {
 	openPrPromptTemplate?: string;
 	agentEnv?: Record<string, string>;
 	agentPathPrepend?: string[];
+	/**
+	 * Extra `Host`/`Origin` values the runtime accepts, on top of its own bind
+	 * endpoint. Same syntax as `KANBAN_ALLOWED_HOSTS` (`host`, `host:port`,
+	 * `*.example.com`, `scheme://host`). Only meaningful when the process is
+	 * reachable solely through a trusted reverse proxy or tunnel, because the
+	 * `Host` header itself is client-controlled.
+	 */
+	allowedHosts?: string[];
 	/**
 	 * When true, Kanban resumes tasks that were running when the previous runtime
 	 * process died. This consumes model tokens for every resumed turn, so it stays
@@ -201,6 +210,12 @@ export interface RuntimeConfigState {
 	openPrPromptTemplateDefault: string;
 	agentEnv: Record<string, string>;
 	agentPathPrepend: string[];
+	/**
+	 * Extra `Host`/`Origin` values accepted by the request gate, in their
+	 * canonical (lowercased, scheme-preserving) text form. Empty means only the
+	 * runtime's own bind endpoint is accepted.
+	 */
+	allowedHosts: string[];
 	autoResumeInterruptedTasks: boolean;
 	/** Gates the harness handoff note for auto-started linked dependents. */
 	dependencyHandoffContextEnabled: boolean;
@@ -280,6 +295,11 @@ export interface RuntimeConfigUpdateInput {
 	openPrPromptTemplate?: string;
 	agentEnv?: Record<string, string>;
 	agentPathPrepend?: string[];
+	/**
+	 * Full replacement of the accepted `Host`/`Origin` allow-list (global
+	 * config). Omit the key to keep what is stored; an empty list clears it.
+	 */
+	allowedHosts?: string[];
 	autoResumeInterruptedTasks?: boolean;
 	dependencyHandoffContextEnabled?: boolean;
 	/** Global off switch for starting linked backlog dependents automatically. */
@@ -615,6 +635,7 @@ function toRuntimeConfigState({
 		openPrPromptTemplateDefault: DEFAULT_OPEN_PR_PROMPT_TEMPLATE,
 		agentEnv: normalizeAgentEnv(globalConfig?.agentEnv),
 		agentPathPrepend: normalizeAgentPathPrepend(globalConfig?.agentPathPrepend),
+		allowedHosts: normalizeAllowedHosts(globalConfig?.allowedHosts),
 		autoResumeInterruptedTasks: normalizeBoolean(
 			globalConfig?.autoResumeInterruptedTasks,
 			DEFAULT_AUTO_RESUME_INTERRUPTED_TASKS,
@@ -669,6 +690,11 @@ async function writeRuntimeGlobalConfigFile(
 		openPrPromptTemplate?: string;
 		agentEnv?: Record<string, string>;
 		agentPathPrepend?: string[];
+		/**
+		 * `undefined` preserves whatever the file already stores; an empty list
+		 * removes the key.
+		 */
+		allowedHosts?: string[];
 		autoResumeInterruptedTasks?: boolean;
 		dependencyHandoffContextEnabled?: boolean;
 		linkedTaskAutostartEnabled?: boolean;
@@ -878,6 +904,15 @@ async function writeRuntimeGlobalConfigFile(
 			: normalizeAgentPathPrepend(config.agentPathPrepend);
 	if (agentPathPrepend.length > 0) {
 		payload.agentPathPrepend = agentPathPrepend;
+	}
+	// Same opt-in rule as `agentEnv`: omitting the key keeps the stored list, so a
+	// hand-edited allow-list survives an unrelated settings save.
+	const allowedHosts =
+		config.allowedHosts === undefined
+			? normalizeAllowedHosts(existing?.allowedHosts)
+			: normalizeAllowedHosts(config.allowedHosts);
+	if (allowedHosts.length > 0) {
+		payload.allowedHosts = allowedHosts;
 	}
 	// Same opt-in rule: omitting the key keeps the stored endpoints (including
 	// during the legacy project-config migration, which passes them explicitly).
@@ -1101,6 +1136,7 @@ function createRuntimeConfigStateFromValues(input: {
 	openPrPromptTemplate: string;
 	agentEnv?: Record<string, string>;
 	agentPathPrepend?: string[];
+	allowedHosts?: string[];
 	autoResumeInterruptedTasks?: boolean;
 	dependencyHandoffContextEnabled?: boolean;
 	linkedTaskAutostartEnabled?: boolean;
@@ -1144,6 +1180,7 @@ function createRuntimeConfigStateFromValues(input: {
 		openPrPromptTemplateDefault: DEFAULT_OPEN_PR_PROMPT_TEMPLATE,
 		agentEnv: normalizeAgentEnv(input.agentEnv),
 		agentPathPrepend: normalizeAgentPathPrepend(input.agentPathPrepend),
+		allowedHosts: normalizeAllowedHosts(input.allowedHosts),
 		autoResumeInterruptedTasks: normalizeBoolean(
 			input.autoResumeInterruptedTasks,
 			DEFAULT_AUTO_RESUME_INTERRUPTED_TASKS,
@@ -1190,6 +1227,7 @@ export function toGlobalRuntimeConfigState(current: RuntimeConfigState): Runtime
 		openPrPromptTemplate: current.openPrPromptTemplate,
 		agentEnv: current.agentEnv,
 		agentPathPrepend: current.agentPathPrepend,
+		allowedHosts: current.allowedHosts,
 		autoResumeInterruptedTasks: current.autoResumeInterruptedTasks,
 		dependencyHandoffContextEnabled: current.dependencyHandoffContextEnabled,
 		linkedTaskAutostartEnabled: current.linkedTaskAutostartEnabled,
@@ -1252,6 +1290,8 @@ export async function saveRuntimeConfig(
 		openPrPromptTemplate: string;
 		agentEnv?: Record<string, string>;
 		agentPathPrepend?: string[];
+		/** Full replacement of the global config's accepted Host/Origin list. */
+		allowedHosts?: string[];
 		autoResumeInterruptedTasks: boolean;
 		dependencyHandoffContextEnabled?: boolean;
 		linkedTaskAutostartEnabled?: boolean;
@@ -1282,6 +1322,7 @@ export async function saveRuntimeConfig(
 			openPrPromptTemplate: config.openPrPromptTemplate,
 			agentEnv: config.agentEnv,
 			agentPathPrepend: config.agentPathPrepend,
+			allowedHosts: config.allowedHosts,
 			autoResumeInterruptedTasks: config.autoResumeInterruptedTasks,
 			dependencyHandoffContextEnabled: config.dependencyHandoffContextEnabled,
 			linkedTaskAutostartEnabled: config.linkedTaskAutostartEnabled,
@@ -1326,6 +1367,7 @@ export async function saveRuntimeConfig(
 			openPrPromptTemplate: config.openPrPromptTemplate,
 			agentEnv: config.agentEnv,
 			agentPathPrepend: config.agentPathPrepend,
+			allowedHosts: config.allowedHosts,
 			autoResumeInterruptedTasks: config.autoResumeInterruptedTasks,
 			dependencyHandoffContextEnabled: config.dependencyHandoffContextEnabled,
 			linkedTaskAutostartEnabled: config.linkedTaskAutostartEnabled,
@@ -1406,6 +1448,8 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 				updates.agentPathPrepend === undefined
 					? current.agentPathPrepend
 					: normalizeAgentPathPrepend(updates.agentPathPrepend),
+			allowedHosts:
+				updates.allowedHosts === undefined ? current.allowedHosts : normalizeAllowedHosts(updates.allowedHosts),
 			autoResumeInterruptedTasks: updates.autoResumeInterruptedTasks ?? current.autoResumeInterruptedTasks,
 			dependencyHandoffContextEnabled:
 				updates.dependencyHandoffContextEnabled ?? current.dependencyHandoffContextEnabled,
@@ -1460,6 +1504,7 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			nextConfig.openPrPromptTemplate !== current.openPrPromptTemplate ||
 			!areAgentEnvValuesEqual(nextConfig.agentEnv, current.agentEnv) ||
 			!areAgentPathPrependValuesEqual(nextConfig.agentPathPrepend, current.agentPathPrepend) ||
+			!areAllowedHostsEqual(nextConfig.allowedHosts, current.allowedHosts) ||
 			nextConfig.autoResumeInterruptedTasks !== current.autoResumeInterruptedTasks ||
 			nextConfig.dependencyHandoffContextEnabled !== current.dependencyHandoffContextEnabled ||
 			nextConfig.linkedTaskAutostartEnabled !== current.linkedTaskAutostartEnabled ||
@@ -1498,6 +1543,7 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			openPrPromptTemplate: nextConfig.openPrPromptTemplate,
 			agentEnv: nextConfig.agentEnv,
 			agentPathPrepend: nextConfig.agentPathPrepend,
+			allowedHosts: nextConfig.allowedHosts,
 			autoResumeInterruptedTasks: nextConfig.autoResumeInterruptedTasks,
 			dependencyHandoffContextEnabled: nextConfig.dependencyHandoffContextEnabled,
 			linkedTaskAutostartEnabled: nextConfig.linkedTaskAutostartEnabled,
@@ -1532,6 +1578,7 @@ export async function updateRuntimeConfig(cwd: string, updates: RuntimeConfigUpd
 			openPrPromptTemplate: nextConfig.openPrPromptTemplate,
 			agentEnv: nextConfig.agentEnv,
 			agentPathPrepend: nextConfig.agentPathPrepend,
+			allowedHosts: nextConfig.allowedHosts,
 			autoResumeInterruptedTasks: nextConfig.autoResumeInterruptedTasks,
 			dependencyHandoffContextEnabled: nextConfig.dependencyHandoffContextEnabled,
 			linkedTaskAutostartEnabled: nextConfig.linkedTaskAutostartEnabled,
@@ -1585,6 +1632,8 @@ export async function updateGlobalRuntimeConfig(
 					updates.agentPathPrepend === undefined
 						? current.agentPathPrepend
 						: normalizeAgentPathPrepend(updates.agentPathPrepend),
+				allowedHosts:
+					updates.allowedHosts === undefined ? current.allowedHosts : normalizeAllowedHosts(updates.allowedHosts),
 				autoResumeInterruptedTasks: updates.autoResumeInterruptedTasks ?? current.autoResumeInterruptedTasks,
 				dependencyHandoffContextEnabled:
 					updates.dependencyHandoffContextEnabled ?? current.dependencyHandoffContextEnabled,
@@ -1632,6 +1681,7 @@ export async function updateGlobalRuntimeConfig(
 				nextConfig.openPrPromptTemplate !== current.openPrPromptTemplate ||
 				!areAgentEnvValuesEqual(nextConfig.agentEnv, current.agentEnv) ||
 				!areAgentPathPrependValuesEqual(nextConfig.agentPathPrepend, current.agentPathPrepend) ||
+				!areAllowedHostsEqual(nextConfig.allowedHosts, current.allowedHosts) ||
 				nextConfig.autoResumeInterruptedTasks !== current.autoResumeInterruptedTasks ||
 				nextConfig.dependencyHandoffContextEnabled !== current.dependencyHandoffContextEnabled ||
 				nextConfig.linkedTaskAutostartEnabled !== current.linkedTaskAutostartEnabled ||
@@ -1661,6 +1711,7 @@ export async function updateGlobalRuntimeConfig(
 				openPrPromptTemplate: nextConfig.openPrPromptTemplate,
 				agentEnv: nextConfig.agentEnv,
 				agentPathPrepend: nextConfig.agentPathPrepend,
+				allowedHosts: nextConfig.allowedHosts,
 				autoResumeInterruptedTasks: nextConfig.autoResumeInterruptedTasks,
 				dependencyHandoffContextEnabled: nextConfig.dependencyHandoffContextEnabled,
 				linkedTaskAutostartEnabled: nextConfig.linkedTaskAutostartEnabled,
@@ -1688,6 +1739,7 @@ export async function updateGlobalRuntimeConfig(
 				openPrPromptTemplate: nextConfig.openPrPromptTemplate,
 				agentEnv: nextConfig.agentEnv,
 				agentPathPrepend: nextConfig.agentPathPrepend,
+				allowedHosts: nextConfig.allowedHosts,
 				autoResumeInterruptedTasks: nextConfig.autoResumeInterruptedTasks,
 				dependencyHandoffContextEnabled: nextConfig.dependencyHandoffContextEnabled,
 				linkedTaskAutostartEnabled: nextConfig.linkedTaskAutostartEnabled,

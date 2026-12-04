@@ -1,10 +1,18 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
+import { readConfiguredAllowedHostRules } from "../config/allowed-hosts";
+import {
+	createAllowedHostRule,
+	matchesAllowedHost,
+	matchesAllowedOrigin,
+	type AllowedHostRule,
+	type AllowedHostScheme,
+} from "../core/allowed-hosts";
 import {
 	getKanbanRuntimeHost,
-	getKanbanRuntimeOrigin,
 	getKanbanRuntimePort,
 	isKanbanRemoteHost,
+	isKanbanRuntimeHttps,
 } from "../core/runtime-endpoint";
 
 export type CorsDecision =
@@ -15,26 +23,24 @@ export type CorsDecision =
 export interface CorsGateInput {
 	method: string | undefined;
 	originHeader: string | undefined;
-	allowedOrigin: string;
+	/** Every host this runtime accepts; an Origin must match one of them. */
+	allowedHosts: readonly AllowedHostRule[];
 }
 
 const isDev = process.env.NODE_ENV === "development";
 
 export function evaluateCors(input: CorsGateInput): CorsDecision {
 	const origin = input.originHeader || null;
-	const isPreflight = input.method === "OPTIONS";
 
 	if (origin === null) {
 		return { kind: "allow", origin: null };
 	}
 
-	const isDevServer = isDev && (origin === "http://localhost:4173" || origin === "http://127.0.0.1:4173");
-
-	if (origin !== input.allowedOrigin && !isDevServer) {
+	if (!matchesAllowedOrigin(input.allowedHosts, origin)) {
 		return { kind: "reject", origin };
 	}
 
-	if (isPreflight) {
+	if (input.method === "OPTIONS") {
 		return { kind: "preflight", origin };
 	}
 
@@ -43,7 +49,7 @@ export function evaluateCors(input: CorsGateInput): CorsDecision {
 
 export interface HostGateInput {
 	hostHeader: string | undefined;
-	allowedHosts: ReadonlySet<string>;
+	allowedHosts: readonly AllowedHostRule[];
 }
 
 export type HostDecision = { kind: "allow" } | { kind: "reject"; host: string | null };
@@ -53,34 +59,51 @@ export function evaluateHost(input: HostGateInput): HostDecision {
 		return { kind: "reject", host: null };
 	}
 
-	if (!input.allowedHosts.has(input.hostHeader.toLowerCase())) {
+	if (!matchesAllowedHost(input.allowedHosts, input.hostHeader)) {
 		return { kind: "reject", host: input.hostHeader };
 	}
 
 	return { kind: "allow" };
 }
 
-export function getAllowedHostHeaders(): ReadonlySet<string> {
+/**
+ * The endpoints the runtime always accepts, whatever `KANBAN_ALLOWED_HOSTS`
+ * says: its own bind host and port, with the scheme an Origin must carry for it.
+ *
+ * This is the historical behaviour, deliberately unchanged. In local mode that
+ * is `localhost` / `127.0.0.1`; bound to a routable address, it is that address
+ * and nothing else. An extra public hostname is opted into explicitly, through
+ * the env var or the global config's `allowedHosts`.
+ */
+function getBuiltinAllowedHostRules(): AllowedHostRule[] {
 	const port = getKanbanRuntimePort();
+	const runtimeScheme: AllowedHostScheme = isKanbanRuntimeHttps() ? "https" : "http";
 	const boundHost = getKanbanRuntimeHost().toLowerCase();
-	const allowed = new Set<string>();
-	const addHostPort = (host: string) => {
-		allowed.add(`${host}:${port}`);
-	};
 
 	if (isKanbanRemoteHost()) {
-		addHostPort(boundHost);
-		return allowed;
+		return [createAllowedHostRule({ host: boundHost, port, scheme: runtimeScheme })];
 	}
 
-	addHostPort("localhost");
-	addHostPort("127.0.0.1");
+	const rules = [
+		createAllowedHostRule({ host: "localhost", port, scheme: runtimeScheme }),
+		createAllowedHostRule({ host: "127.0.0.1", port, scheme: runtimeScheme }),
+	];
 	if (isDev) {
-		// Vite's default dev server host:port
-		allowed.add("localhost:4173");
-		allowed.add("127.0.0.1:4173");
+		// Vite's default dev server, which serves the UI from another port.
+		rules.push(createAllowedHostRule({ host: "localhost", port: 4173, scheme: "http" }));
+		rules.push(createAllowedHostRule({ host: "127.0.0.1", port: 4173, scheme: "http" }));
 	}
-	return allowed;
+	return rules;
+}
+
+/**
+ * Every `Host`/`Origin` this runtime accepts: the built-in endpoints plus the
+ * configured allow-list (`KANBAN_ALLOWED_HOSTS`, then the global config file).
+ */
+export function getAllowedHostRules(): readonly AllowedHostRule[] {
+	const builtinRules = getBuiltinAllowedHostRules();
+	const configuredRules = readConfiguredAllowedHostRules();
+	return configuredRules.length === 0 ? builtinRules : [...builtinRules, ...configuredRules];
 }
 
 const ALLOWED_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].join(", ");
@@ -109,9 +132,10 @@ function rejectSocket(socket: Duplex): { end: boolean } {
 }
 
 export function handleHttpRequest(req: IncomingMessage, res: ServerResponse): { end: boolean } {
+	const allowedHosts = getAllowedHostRules();
 	const hostDecision = evaluateHost({
 		hostHeader: req.headers.host,
-		allowedHosts: getAllowedHostHeaders(),
+		allowedHosts,
 	});
 	if (hostDecision.kind === "reject") {
 		return rejectRequest(res, "Host not allowed.");
@@ -120,7 +144,7 @@ export function handleHttpRequest(req: IncomingMessage, res: ServerResponse): { 
 	const corsDecision = evaluateCors({
 		method: req.method,
 		originHeader: req.headers.origin,
-		allowedOrigin: getKanbanRuntimeOrigin(),
+		allowedHosts,
 	});
 
 	switch (corsDecision.kind) {
@@ -146,9 +170,10 @@ export function handleHttpRequest(req: IncomingMessage, res: ServerResponse): { 
 }
 
 export function handleSocketUpgrade(request: IncomingMessage, socket: Duplex): { end: boolean } {
+	const allowedHosts = getAllowedHostRules();
 	const hostDecision = evaluateHost({
 		hostHeader: request.headers.host,
-		allowedHosts: getAllowedHostHeaders(),
+		allowedHosts,
 	});
 	if (hostDecision.kind === "reject") {
 		return rejectSocket(socket);
@@ -157,7 +182,7 @@ export function handleSocketUpgrade(request: IncomingMessage, socket: Duplex): {
 	const corsDecision = evaluateCors({
 		method: request.method,
 		originHeader: request.headers.origin,
-		allowedOrigin: getKanbanRuntimeOrigin(),
+		allowedHosts,
 	});
 	if (corsDecision.kind === "reject") {
 		return rejectSocket(socket);

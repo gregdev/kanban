@@ -17,9 +17,9 @@
 //
 // The same resolved values feed agent detection and task-agent spawn env, so
 // detection and execution cannot disagree about what is installed.
-import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { clearCachedConfigFile, readCachedConfigFile } from "./cached-config-file";
 import { getRuntimeGlobalConfigPath } from "./runtime-paths";
 
 export interface AgentRuntimeEnvConfig {
@@ -30,10 +30,6 @@ export interface AgentRuntimeEnvConfig {
 }
 
 const HOME_TOKEN_PATTERN = /\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g;
-
-function createEmptyAgentRuntimeEnvConfig(): AgentRuntimeEnvConfig {
-	return { agentEnv: {}, agentPathPrepend: [] };
-}
 
 /**
  * Expand a leading `~` and any `$HOME` / `${HOME}` tokens. Only the leading
@@ -186,50 +182,37 @@ export function applyAgentRuntimeEnv(baseEnv: NodeJS.ProcessEnv, config: AgentRu
 
 interface CachedAgentRuntimeEnvConfig {
 	configPath: string;
-	mtimeMs: number;
-	size: number;
+	rawConfig: Record<string, unknown> | null;
 	config: AgentRuntimeEnvConfig;
 }
 
-let cachedConfig: CachedAgentRuntimeEnvConfig | null = null;
+let cachedAgentRuntimeEnvConfig: CachedAgentRuntimeEnvConfig | null = null;
 
 /**
  * Synchronously read the agent environment section of the global runtime
- * config. Detection runs on hot paths and is synchronous, so this stays cheap:
- * the file is only re-parsed when its mtime/size changed since the last read.
+ * config. Detection runs on hot paths and is synchronous, so this goes through
+ * the shared mtime-cached file read and only re-normalizes when that parse
+ * changed.
  */
 export function readAgentRuntimeEnvConfig(configPath: string = getRuntimeGlobalConfigPath()): AgentRuntimeEnvConfig {
-	let stats: ReturnType<typeof statSync>;
-	try {
-		stats = statSync(configPath);
-	} catch {
-		return createEmptyAgentRuntimeEnvConfig();
-	}
+	const rawConfig = readCachedConfigFile(configPath);
 	if (
-		cachedConfig &&
-		cachedConfig.configPath === configPath &&
-		cachedConfig.mtimeMs === stats.mtimeMs &&
-		cachedConfig.size === stats.size
+		cachedAgentRuntimeEnvConfig &&
+		cachedAgentRuntimeEnvConfig.configPath === configPath &&
+		cachedAgentRuntimeEnvConfig.rawConfig === rawConfig
 	) {
-		return cachedConfig.config;
+		return cachedAgentRuntimeEnvConfig.config;
 	}
-
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(readFileSync(configPath, "utf8"));
-	} catch {
-		return createEmptyAgentRuntimeEnvConfig();
-	}
-	const fileShape = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
 	const config: AgentRuntimeEnvConfig = {
-		agentEnv: normalizeAgentEnv(fileShape.agentEnv),
-		agentPathPrepend: normalizeAgentPathPrepend(fileShape.agentPathPrepend),
+		agentEnv: normalizeAgentEnv(rawConfig?.agentEnv),
+		agentPathPrepend: normalizeAgentPathPrepend(rawConfig?.agentPathPrepend),
 	};
-	cachedConfig = { configPath, mtimeMs: stats.mtimeMs, size: stats.size, config };
+	cachedAgentRuntimeEnvConfig = { configPath, rawConfig, config };
 	return config;
 }
 
 /** Drop the cached config so the next read reflects a just-written file. */
 export function clearAgentRuntimeEnvConfigCache(): void {
-	cachedConfig = null;
+	cachedAgentRuntimeEnvConfig = null;
+	clearCachedConfigFile();
 }
