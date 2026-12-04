@@ -3,7 +3,7 @@ import type { Components } from "react-markdown";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
-import { INLINE_CODE_CLASS_NAME } from "@/components/detail-panels/inline-code-text";
+import { CODE_BLOCK_CLASS_NAME, INLINE_CODE_CLASS_NAME } from "@/components/detail-panels/code-text";
 import { extractMarkdownCodeBlock, type MarkdownNode } from "@/components/detail-panels/markdown-code-block";
 import { highlightFencedCode } from "@/components/detail-panels/markdown-code-highlight";
 import { cn } from "@/components/ui/cn";
@@ -23,9 +23,6 @@ function withoutNode<T extends { node?: unknown }>(props: T): Omit<T, "node"> {
 	const { node: _node, ...rest } = props;
 	return rest;
 }
-
-const CODE_BLOCK_CLASS_NAME =
-	"kb-markdown-code my-0.5 overflow-x-auto rounded-md border border-border bg-surface-1 px-2 py-1.5 text-xs leading-5 text-text-primary";
 
 /**
  * Builds the contents of a code block's `<pre>`.

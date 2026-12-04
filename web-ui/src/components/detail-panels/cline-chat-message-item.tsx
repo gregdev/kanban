@@ -8,7 +8,7 @@ import {
 	parseToolOutput,
 } from "@/components/detail-panels/cline-chat-message-utils";
 import { ClineMarkdownContent } from "@/components/detail-panels/cline-markdown-content";
-import { InlineCodeText } from "@/components/detail-panels/inline-code-text";
+import { CodeText } from "@/components/detail-panels/code-text";
 import { TaskImageStrip } from "@/components/task-image-strip";
 import { cn } from "@/components/ui/cn";
 import { Spinner } from "@/components/ui/spinner";
@@ -198,9 +198,9 @@ function ReasoningMessageBlock({
 				</button>
 			</Collapsible.Trigger>
 			<Collapsible.Content className="overflow-hidden data-[state=closed]:animate-[kb-collapsible-up_150ms_ease-out] data-[state=open]:animate-[kb-collapsible-down_150ms_ease-out] motion-reduce:animate-none!">
-				{/* Reasoning streams in per delta, so it gets inline-code chips rather than a markdown parse. */}
+				{/* Reasoning streams in per delta, so it gets code spans and fenced blocks rather than a markdown parse. */}
 				<div className="mt-1 w-full px-1.5 text-sm italic whitespace-pre-wrap break-words text-text-tertiary">
-					<InlineCodeText content={message.content} />
+					<CodeText content={message.content} />
 				</div>
 			</Collapsible.Content>
 		</Collapsible.Root>
@@ -271,7 +271,7 @@ export const ClineChatMessageItem = React.memo(function ClineChatMessageItem({
 	return (
 		<div className="w-fit max-w-[85%] rounded-md border border-border bg-surface-3/70 px-3 py-2 text-sm whitespace-pre-wrap break-all text-text-secondary">
 			<div className="mb-1 text-xs uppercase tracking-wide text-text-tertiary">{label}</div>
-			<InlineCodeText content={message.content} />
+			<CodeText content={message.content} />
 		</div>
 	);
 });

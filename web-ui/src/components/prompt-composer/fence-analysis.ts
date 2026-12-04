@@ -1,5 +1,6 @@
 /**
- * Fenced code block analysis for the prompt composer.
+ * Fenced code block analysis for the prompt composer, also used to render
+ * fenced blocks in streamed chat text (`code-text-segments.ts`).
  *
  * The composer is a plain markdown-ish text field, so we only need to know two
  * things about the text: which lines belong to a fenced code block (so they can

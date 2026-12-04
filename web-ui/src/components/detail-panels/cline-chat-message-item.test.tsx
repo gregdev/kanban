@@ -112,6 +112,35 @@ describe("ClineChatMessageItem", () => {
 		});
 	});
 
+	describe("reasoning fenced code blocks", () => {
+		it("renders a fenced block as a code block rather than literal backticks", () => {
+			renderMessage(createReasoningMessage("Plan:\n```ts\nconst answer = 1;\n```\nDone"));
+
+			const pre = container.querySelector("pre.kb-markdown-code");
+			expect(pre).not.toBeNull();
+			expect(pre?.querySelector("code.language-typescript")).not.toBeNull();
+			expect(pre?.querySelector(".token.keyword")?.textContent).toBe("const");
+			expect(container.textContent).not.toContain("`");
+			expect(container.textContent).toContain("Plan:");
+			expect(container.textContent).toContain("Done");
+		});
+
+		it("keeps the block upright inside the italic reasoning body", () => {
+			renderMessage(createReasoningMessage("```md\nx\n```"));
+
+			const pre = container.querySelector("pre");
+			expect(pre?.className).toContain("not-italic");
+			expect(pre?.parentElement?.className).toContain("italic");
+		});
+
+		it("still renders a block while it streams without its closing fence", () => {
+			renderMessage(createReasoningMessage("```ts\nconst answer = 1;"));
+
+			expect(container.querySelector("pre.kb-markdown-code")?.textContent).toBe("const answer = 1;");
+			expect(container.textContent).not.toContain("`");
+		});
+	});
+
 	// jsdom has no layout, so these assert the width contract on the classes: `w-fit`
 	// (width: fit-content) shrinks the block to its content while `max-w-[85%]` still caps
 	// and wraps a long message, and `ml-auto` right-aligns it without a flex parent.
