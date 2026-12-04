@@ -80,15 +80,20 @@ pnpm run rebuild --no-restart
 
 # build, restart the service, then poll until it answers
 KANBAN_RESTART_CMD="sudo systemctl restart kanban.service" pnpm run rebuild
+
+# what would run, and where that command came from
+pnpm run rebuild --show
 ```
 
 Everything machine-specific is a parameter:
 
 | what | flag | environment | default |
 | --- | --- | --- | --- |
-| restart command | `--restart-cmd <cmd>` | `KANBAN_RESTART_CMD` | none (pass `--no-restart` to skip restarts) |
+| restart command | `--restart-cmd <cmd>` | `KANBAN_RESTART_CMD` | the command remembered from the last successful restart; none until then (`--no-restart` skips restarts) |
 | health URL | `--health-url <url>` | `KANBAN_HEALTH_URL` | the runtime's own endpoint, `http://127.0.0.1:3484/`, following `KANBAN_RUNTIME_HOST` / `KANBAN_RUNTIME_PORT` |
 | poll timeout | `--health-timeout <seconds>` | - | 60 |
+
+The first run needs the restart command; every later run does not. A command that exits zero is remembered in `.cline/kanban/rebuild.local.json` (git-ignored, mode 0600), and precedence is `--restart-cmd` > `KANBAN_RESTART_CMD` > that file, with the layer printed on every run (`restarting via: … (remembered)`). A failed command is never remembered, passing a new one overwrites the old, and `--show` / `--forget` inspect or clear it without building anything.
 
 The script prints the git sha, warns when the working tree is dirty, and on any failure prints the command to run next (build output, journal, curl, or the manual swap) instead of a bare exit code.
 

@@ -1,5 +1,6 @@
 // Repository guard: `.cline/kanban/config.json` is runtime-written local state,
-// so it must stay out of git.
+// so it must stay out of git. The same applies to the restart command that
+// `pnpm run rebuild` remembers in `.cline/kanban/rebuild.local.json`.
 //
 // It was tracked once, which made the app dirty the working tree on every
 // settings change - and this repo's commit choreography stashes/pops pending
@@ -13,6 +14,7 @@ import { describe, expect, it } from "vitest";
 
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const RUNTIME_CONFIG_PATH = ".cline/kanban/config.json";
+const REBUILD_STATE_PATH = ".cline/kanban/rebuild.local.json";
 const EXAMPLE_CONFIG_PATH = ".cline/kanban/config.example.json";
 
 function readIgnoreLines(): string[] {
@@ -26,6 +28,12 @@ function readIgnoreLines(): string[] {
 describe("runtime config gitignore guard", () => {
 	it("ignores the exact runtime config path", () => {
 		expect(readIgnoreLines()).toContain(RUNTIME_CONFIG_PATH);
+	});
+
+	it("ignores the rebuild restart-command cache", () => {
+		// Machine-local state written by `pnpm run rebuild`; a tracked copy would
+		// hand one machine's service command to the next checkout.
+		expect(readIgnoreLines()).toContain(REBUILD_STATE_PATH);
 	});
 
 	it("does not ignore the whole .cline directory", () => {

@@ -16,6 +16,7 @@ Non-obvious tribal knowledge only: add when the user had to intervene, several a
 ## Build, dependencies and tooling
 - Keep `minify: "terser"` in `web-ui/vite.config.ts`: esbuild's minifier mis-compiles xterm 6's DECRQM `requestMode`, so the first `ESC [ ? 2026 $ p` a TUI sends throws. `pnpm run build` runs `scripts/verify-web-xterm-bundle.mjs`.
 - `pnpm run rebuild` builds into `.rebuild/staging-<pid>` and swaps that into `dist/` afterwards, because an in-place `build` starts with `rm -rf dist` and 404s every reload. Run it from the checkout that owns `dist`.
+- That same script remembers a successful `--restart-cmd`/`KANBAN_RESTART_CMD` in `.cline/kanban/rebuild.local.json` (flag > env > file), so a later plain run prints `(remembered)`; `--show`/`--forget` inspect and clear it without building.
 - A `src/core/*` import in browser code needs a `@runtime-*` alias in three files: `web-ui/vite.config.ts`, `web-ui/vitest.config.ts` (it does not inherit the first) and `web-ui/tsconfig.json`. A missing vitest entry fails only at test time.
 - Dead symlinks: `pnpm run check:links --fix` repairs them, but `.bin` shims bake the target into `# cmd-shim-target=`, and a symlinked `node_modules` must never be `rm -rf`'d. An in-worktree install is blocked by `scripts/guard-worktree-install.mjs` (`KANBAN_ALLOW_WORKTREE_INSTALL=1` escapes).
 - A `TS2607`/`TS2786` cluster plus implicit-`any` on library callbacks means a library's React typings vanished through a broken link, not that the code is wrong. `tsc --traceResolution` showing `react/index.js` is the tell.

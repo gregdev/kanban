@@ -1,16 +1,26 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
 import {
 	DEFAULT_HEALTH_TIMEOUT_MS,
+	REBUILD_STATE_RELATIVE_PATH,
 	REQUIRED_ARTIFACTS,
+	describeRestartCommandSource,
 	findMissingArtifacts,
+	forgetRememberedRestartCommand,
+	formatEffectiveConfig,
 	isHealthResponseOk,
 	parseRebuildArgs,
+	planRestartCommand,
 	pollHealth,
+	readRememberedRestartCommand,
+	rememberRestartCommand,
 	resolveDefaultHealthUrl,
+	resolveRebuildStatePath,
+	resolveRestartCommand,
+	shouldRememberRestartCommand,
 	swapBuildIntoPlace,
 } from "../../scripts/rebuild.mjs";
 
@@ -104,6 +114,257 @@ describe("rebuild argument parsing", () => {
 		const options = parseRebuildArgs(["--help"], { KANBAN_HEALTH_URL: "not a url" });
 
 		expect(options.help).toBe(true);
+	});
+
+	it("tracks which layer supplied the restart command", () => {
+		expect(parseRebuildArgs([], {}).restartCommandSource).toBeNull();
+		expect(parseRebuildArgs([], { KANBAN_RESTART_CMD: "from-env" }).restartCommandSource).toBe("env");
+		expect(
+			parseRebuildArgs(["--restart-cmd", "from-flag"], { KANBAN_RESTART_CMD: "from-env" }).restartCommandSource,
+		).toBe("flag");
+	});
+
+	it("accepts --show and --forget, but not together with each other or a new command", () => {
+		const show = parseRebuildArgs(["--show"], {});
+		expect(show.show).toBe(true);
+		expect(show.forget).toBe(false);
+		expect(show.restart).toBe(true);
+
+		const forget = parseRebuildArgs(["--forget"], { KANBAN_RESTART_CMD: "from-env" });
+		expect(forget.forget).toBe(true);
+		expect(forget.show).toBe(false);
+
+		expect(() => parseRebuildArgs(["--show", "--forget"], {})).toThrow(/cannot be combined/);
+		expect(() => parseRebuildArgs(["--forget", "--restart-cmd", "x"], {})).toThrow(/cannot be combined/);
+	});
+});
+
+describe("rebuild restart command memory", () => {
+	const REMEMBERED = "sudo systemctl restart kanban.service";
+
+	it("follows flag > environment > remembered > none end to end", () => {
+		const plan = (argv: string[], env: NodeJS.ProcessEnv, rememberedCommand: string | null) =>
+			planRestartCommand(parseRebuildArgs(argv, env), rememberedCommand);
+
+		expect(plan(["--restart-cmd", "from-flag"], { KANBAN_RESTART_CMD: "from-env" }, REMEMBERED)).toEqual({
+			command: "from-flag",
+			source: "flag",
+		});
+		expect(plan([], { KANBAN_RESTART_CMD: "from-env" }, REMEMBERED)).toEqual({
+			command: "from-env",
+			source: "env",
+		});
+		expect(plan([], {}, REMEMBERED)).toEqual({ command: REMEMBERED, source: "remembered" });
+		expect(plan([], {}, null)).toEqual({ command: null, source: null });
+	});
+
+	it("ignores blank layers instead of treating them as a command", () => {
+		expect(resolveRestartCommand({ flagCommand: "   ", envCommand: "", rememberedCommand: REMEMBERED })).toEqual({
+			command: REMEMBERED,
+			source: "remembered",
+		});
+		expect(planRestartCommand(parseRebuildArgs([], {}), "   ")).toEqual({ command: null, source: null });
+	});
+
+	it("names the layer that supplied the command", () => {
+		expect(describeRestartCommandSource("flag")).toBe("--restart-cmd");
+		expect(describeRestartCommandSource("env")).toBe("KANBAN_RESTART_CMD");
+		expect(describeRestartCommandSource("remembered")).toBe("remembered");
+		expect(describeRestartCommandSource(null)).toBeNull();
+	});
+
+	it("remembers only an explicit command that actually restarted the service", () => {
+		expect(shouldRememberRestartCommand({ restart: true, source: "flag", exitCode: 0 })).toBe(true);
+		expect(shouldRememberRestartCommand({ restart: true, source: "env", exitCode: 0 })).toBe(true);
+		// A failed restart is not evidence that later runs want that command.
+		expect(shouldRememberRestartCommand({ restart: true, source: "flag", exitCode: 1 })).toBe(false);
+		expect(shouldRememberRestartCommand({ restart: true, source: "env", exitCode: null })).toBe(false);
+		// --no-restart never ran it, so nothing was proven.
+		expect(shouldRememberRestartCommand({ restart: false, source: "flag", exitCode: 0 })).toBe(false);
+		// An explicit command overwrites; an already-remembered one needs no rewrite.
+		expect(shouldRememberRestartCommand({ restart: true, source: "remembered", exitCode: 0 })).toBe(false);
+		expect(shouldRememberRestartCommand({ restart: true, source: null, exitCode: 0 })).toBe(false);
+	});
+
+	it("resolves the state file next to the project's other local state", () => {
+		expect(REBUILD_STATE_RELATIVE_PATH).toBe(".cline/kanban/rebuild.local.json");
+		expect(resolveRebuildStatePath("/repo")).toBe(join("/repo", ".cline", "kanban", "rebuild.local.json"));
+	});
+});
+
+describe("rebuild remembered-command file", () => {
+	const REMEMBERED = "sudo systemctl restart kanban.service";
+
+	function createStateFile(): { filePath: string; cleanup: () => void } {
+		const { path, cleanup } = createTempDir("kanban-rebuild-memory-file-");
+		return { filePath: join(path, ...REBUILD_STATE_RELATIVE_PATH.split("/")), cleanup };
+	}
+
+	it("round-trips through a 0600 file, creating the directory", () => {
+		const { filePath, cleanup } = createStateFile();
+
+		try {
+			expect(existsSync(filePath)).toBe(false);
+			expect(readRememberedRestartCommand(filePath)).toEqual({ command: null, warning: null });
+
+			rememberRestartCommand(filePath, `  ${REMEMBERED}  `);
+
+			expect(readRememberedRestartCommand(filePath)).toEqual({ command: REMEMBERED, warning: null });
+			expect(JSON.parse(readFileSync(filePath, "utf8"))).toEqual({ restartCommand: REMEMBERED });
+			if (!isWindows) {
+				expect(statSync(filePath).mode & 0o777).toBe(0o600);
+			}
+		} finally {
+			cleanup();
+		}
+	});
+
+	it("tightens an existing file to 0600 and overwrites the command", () => {
+		const { filePath, cleanup } = createStateFile();
+
+		try {
+			mkdirSync(dirname(filePath), { recursive: true });
+			writeFileSync(filePath, JSON.stringify({ restartCommand: "systemctl restart broken" }), { mode: 0o644 });
+
+			rememberRestartCommand(filePath, REMEMBERED);
+
+			expect(readRememberedRestartCommand(filePath).command).toBe(REMEMBERED);
+			if (!isWindows) {
+				expect(statSync(filePath).mode & 0o777).toBe(0o600);
+			}
+		} finally {
+			cleanup();
+		}
+	});
+
+	it("warns once and ignores a corrupt file instead of failing", () => {
+		const { filePath, cleanup } = createStateFile();
+
+		try {
+			mkdirSync(dirname(filePath), { recursive: true });
+			writeFileSync(filePath, "{ restartCommand: ");
+
+			const remembered = readRememberedRestartCommand(filePath);
+
+			expect(remembered.command).toBeNull();
+			expect(remembered.warning).toContain("not valid JSON");
+			expect(remembered.warning).toContain("--forget");
+			// An ignored file leaves the rebuild exactly where the first run was.
+			expect(planRestartCommand(parseRebuildArgs([], {}), remembered.command)).toEqual({
+				command: null,
+				source: null,
+			});
+		} finally {
+			cleanup();
+		}
+	});
+
+	it("ignores a file without a restartCommand string", () => {
+		const { filePath, cleanup } = createStateFile();
+
+		try {
+			mkdirSync(dirname(filePath), { recursive: true });
+			writeFileSync(filePath, JSON.stringify({ command: "systemctl restart kanban" }));
+
+			const remembered = readRememberedRestartCommand(filePath);
+
+			expect(remembered.command).toBeNull();
+			expect(remembered.warning).toContain("restartCommand");
+		} finally {
+			cleanup();
+		}
+	});
+
+	it("--forget clears the file and reports when there was nothing to clear", () => {
+		const { filePath, cleanup } = createStateFile();
+
+		try {
+			rememberRestartCommand(filePath, REMEMBERED);
+
+			expect(forgetRememberedRestartCommand(filePath)).toBe(true);
+			expect(existsSync(filePath)).toBe(false);
+			expect(forgetRememberedRestartCommand(filePath)).toBe(false);
+		} finally {
+			cleanup();
+		}
+	});
+
+	it("--forget deletes what a mirrored symlink points at, not just the link", () => {
+		// A task worktree mirrors git-ignored paths as symlinks, so forgetting only
+		// the link would leave the command remembered in the owning checkout.
+		const { path: root, cleanup } = createTempDir("kanban-rebuild-memory-link-");
+
+		try {
+			const ownerPath = join(root, "checkout", ...REBUILD_STATE_RELATIVE_PATH.split("/"));
+			rememberRestartCommand(ownerPath, REMEMBERED);
+
+			const mirroredPath = join(root, ...REBUILD_STATE_RELATIVE_PATH.split("/"));
+			mkdirSync(dirname(mirroredPath), { recursive: true });
+			symlinkSync(ownerPath, mirroredPath, isWindows ? "file" : undefined);
+
+			expect(forgetRememberedRestartCommand(mirroredPath)).toBe(true);
+			expect(existsSync(ownerPath)).toBe(false);
+		} finally {
+			cleanup();
+		}
+	});
+
+	it("leaves no file when the restart failed or was skipped", () => {
+		// Mirrors the CLI guard (`shouldRememberRestartCommand` then the write), so
+		// the behaviour is covered without spawning systemctl.
+		const { filePath, cleanup } = createStateFile();
+		const runRestartStep = (restart: boolean, exitCode: number | null) => {
+			if (shouldRememberRestartCommand({ restart, source: "flag", exitCode })) {
+				rememberRestartCommand(filePath, REMEMBERED);
+			}
+		};
+
+		try {
+			runRestartStep(true, 1);
+			expect(existsSync(filePath)).toBe(false);
+
+			runRestartStep(false, 0);
+			expect(existsSync(filePath)).toBe(false);
+
+			runRestartStep(true, 0);
+			expect(readRememberedRestartCommand(filePath).command).toBe(REMEMBERED);
+		} finally {
+			cleanup();
+		}
+	});
+
+	it("--show prints the command, its source and the health URL", () => {
+		const text = formatEffectiveConfig({
+			restart: true,
+			restartCommand: REMEMBERED,
+			restartSource: "remembered",
+			healthUrl: HEALTH_URL,
+			healthTimeoutMs: DEFAULT_HEALTH_TIMEOUT_MS,
+			statePath: REBUILD_STATE_RELATIVE_PATH,
+			remembered: true,
+		}).join("\n");
+
+		expect(text).toContain(`${REMEMBERED} (remembered)`);
+		expect(text).toContain(HEALTH_URL);
+		expect(text).toContain("60.0s");
+		expect(text).toContain(REBUILD_STATE_RELATIVE_PATH);
+		expect(text).not.toContain("(absent)");
+	});
+
+	it("--show explains the first run instead of printing an empty command", () => {
+		const text = formatEffectiveConfig({
+			restart: false,
+			restartCommand: null,
+			restartSource: null,
+			healthUrl: HEALTH_URL,
+			healthTimeoutMs: 1_000,
+			statePath: REBUILD_STATE_RELATIVE_PATH,
+			remembered: false,
+		}).join("\n");
+
+		expect(text).toContain("none yet");
+		expect(text).toContain("skipped (--no-restart)");
+		expect(text).toContain("(absent)");
 	});
 });
 
