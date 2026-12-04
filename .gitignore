@@ -3,6 +3,8 @@ dist
 coverage
 # Integration-test CLI bundle (built once per run by test/utilities/integration-global-setup.ts)
 .test-artifacts
+# Staging + previous-build directories for `pnpm run rebuild` (scripts/rebuild.mjs)
+.rebuild
 .DS_Store
 test-results
 playwright-report

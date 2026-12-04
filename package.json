@@ -49,7 +49,8 @@
 	"scripts": {
 		"clean": "shx rm -rf dist coverage",
 		"assets:favicon": "node scripts/make-favicon.mjs",
-		"build": "pnpm run clean && pnpm run web:build && node scripts/build.mjs && shx mkdir -p dist/web-ui && shx cp -r web-ui/dist/* dist/web-ui && node scripts/verify-web-xterm-bundle.mjs && node scripts/upload-sentry-sourcemaps.mjs && shx chmod +x dist/cli.js",
+		"build": "node scripts/build.mjs",
+		"rebuild": "node scripts/rebuild.mjs",
 		"dogfood": "node scripts/dogfood.mjs",
 		"link": "pnpm run build && pnpm add --global .",
 		"unlink": "pnpm remove --global kanban",

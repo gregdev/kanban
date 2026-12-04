@@ -70,6 +70,31 @@ When the work looks good, hit **Commit** or **Open PR**. Kanban sends a dynamic 
 ### 7. Keep track with git interface
 Click the branch name in the navbar to open a full git interface to browse commit history, switch branches, fetch, pull, push, and visualize your git all without leaving Kanban. Keep track of everything your agents are doing across branches as work is completed.
 
+### Rebuilding a running instance
+
+If you run Kanban from a checkout as a background service, `pnpm run rebuild` builds and (optionally) restarts it without the "app 404s while the build runs" window: the build goes into a staging directory and is swapped into `dist/` in one step at the end, so a reload during the build still gets the previous UI.
+
+```bash
+# build + verify only (no restart)
+pnpm run rebuild --no-restart
+
+# build, restart the service, then poll until it answers
+KANBAN_RESTART_CMD="sudo systemctl restart kanban.service" pnpm run rebuild
+```
+
+Everything machine-specific is a parameter:
+
+| what | flag | environment | default |
+| --- | --- | --- | --- |
+| restart command | `--restart-cmd <cmd>` | `KANBAN_RESTART_CMD` | none (pass `--no-restart` to skip restarts) |
+| health URL | `--health-url <url>` | `KANBAN_HEALTH_URL` | the runtime's own endpoint, `http://127.0.0.1:3484/`, following `KANBAN_RUNTIME_HOST` / `KANBAN_RUNTIME_PORT` |
+| poll timeout | `--health-timeout <seconds>` | - | 60 |
+
+The script prints the git sha, warns when the working tree is dirty, and on any failure prints the command to run next (build output, journal, curl, or the manual swap) instead of a bare exit code.
+
+> [!NOTE]
+> If you keep a wrapper such as `~/projects/kanban-remote/rebuild.sh`, shrink it to `exec pnpm --dir <checkout> run rebuild "$@"` (or delete it) so the service-specific parts live in the environment instead of a second copy of the build logic.
+
 ---
 
 [Apache 2.0 © 2026 Cline Bot Inc.](./LICENSE)
