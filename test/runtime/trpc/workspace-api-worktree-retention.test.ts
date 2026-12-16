@@ -69,6 +69,21 @@ function mockPolicy(keepTaskWorktreesOnDone: boolean): void {
 	mocks.loadGlobalRuntimeConfig.mockResolvedValue({ keepTaskWorktreesOnDone });
 }
 
+function createBoardWithDoneTask(baseRef = "main"): RuntimeBoardData {
+	const board = createBoard();
+	const doneColumn = board.columns.find((column) => column.id === "trash");
+	doneColumn?.cards.push({
+		id: "task-1",
+		title: "Task 1",
+		prompt: "Do work",
+		startInPlanMode: false,
+		baseRef,
+		createdAt: 0,
+		updatedAt: 0,
+	});
+	return board;
+}
+
 describe("workspace deleteWorktree keep policy", () => {
 	beforeEach(() => {
 		for (const mock of Object.values(mocks)) {
@@ -89,6 +104,7 @@ describe("workspace deleteWorktree keep policy", () => {
 
 	it("removes the worktree when keepTaskWorktreesOnDone is off", async () => {
 		mockPolicy(false);
+		mocks.loadWorkspaceBoardById.mockResolvedValue(createBoardWithDoneTask());
 
 		const result = await createApi().deleteWorktree(scope, { taskId: "task-1" });
 
@@ -97,7 +113,20 @@ describe("workspace deleteWorktree keep policy", () => {
 			repoPath: "/tmp/repo",
 			taskId: "task-1",
 			requireCleanWorktree: false,
+			baseRef: "main",
+			guardUnlandedCommits: true,
 		});
+	});
+
+	it("keeps the worktree when the Done card's base ref cannot be resolved", async () => {
+		mockPolicy(false);
+
+		const result = await createApi().deleteWorktree(scope, { taskId: "task-1" });
+
+		expect(result.ok).toBe(false);
+		expect(result.removed).toBe(false);
+		expect(result.error).toContain("base ref");
+		expect(mocks.deleteTaskWorktree).not.toHaveBeenCalled();
 	});
 
 	it("lets an explicit cleanup win over the keep policy but refuses a dirty worktree", async () => {

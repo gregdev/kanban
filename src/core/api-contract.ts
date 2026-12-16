@@ -155,9 +155,17 @@ export const runtimeTaskPendingGitActionSchema = z.object({
 	action: runtimeTaskAutoReviewModeSchema,
 	requestedAt: z.number(),
 	headCommitAtRequest: z.string().nullable(),
+	baseHeadCommitAtRequest: z.string().nullable().default(null),
 	attempt: z.number().int().nonnegative().default(0),
 });
 export type RuntimeTaskPendingGitAction = z.infer<typeof runtimeTaskPendingGitActionSchema>;
+
+export const runtimeTaskAutoReviewNoticeSchema = z.object({
+	kind: z.literal("commit_not_landed"),
+	baseRef: z.string(),
+	detectedAt: z.number(),
+});
+export type RuntimeTaskAutoReviewNotice = z.infer<typeof runtimeTaskAutoReviewNoticeSchema>;
 
 export const runtimeBoardCardSchema = z
 	.object({
@@ -177,6 +185,7 @@ export const runtimeBoardCardSchema = z
 		createdAt: z.number(),
 		updatedAt: z.number(),
 		pendingGitAction: runtimeTaskPendingGitActionSchema.nullable().optional(),
+		autoReviewNotice: runtimeTaskAutoReviewNoticeSchema.nullable().optional(),
 	})
 	.transform(
 		({
@@ -716,6 +725,8 @@ export const runtimeWorktreeDeleteResponseSchema = z.object({
 	retained: z.boolean().optional(),
 	/** True when removal was refused because tracked files have uncommitted changes. */
 	dirty: z.boolean().optional(),
+	/** True when removal was refused because the worktree has commits missing from its base ref. */
+	unlandedCommits: z.boolean().optional(),
 	error: z.string().optional(),
 });
 export type RuntimeWorktreeDeleteResponse = z.infer<typeof runtimeWorktreeDeleteResponseSchema>;

@@ -13,7 +13,7 @@ import type {
 	CreateAutoReviewReconcilerDependencies,
 	TaskGitPromptTemplates,
 } from "../../../src/server/auto-review-reconciler";
-import { createAutoReviewReconciler } from "../../../src/server/auto-review-reconciler";
+import { AUTO_REVIEW_MAX_COMMIT_RETRIES, createAutoReviewReconciler } from "../../../src/server/auto-review-reconciler";
 import type { TerminalSessionManager } from "../../../src/terminal/session-manager";
 
 interface StoredWorkspaceState {
@@ -32,6 +32,32 @@ function createCard(overrides: Partial<RuntimeBoardCard> & { id: string }): Runt
 		updatedAt: 0,
 		...overrides,
 	};
+}
+
+function createProbe(overrides: Partial<AutoReviewTaskProbe> = {}): AutoReviewTaskProbe {
+	return {
+		exists: true,
+		headCommit: null,
+		changedFiles: 0,
+		baseHeadCommit: null,
+		commitsMissingFromBaseRef: null,
+		...overrides,
+	};
+}
+
+function createArmedCard(overrides: Partial<RuntimeBoardCard> = {}): RuntimeBoardCard {
+	return createCard({
+		id: "task-1",
+		autoReviewEnabled: true,
+		pendingGitAction: {
+			action: "commit",
+			requestedAt: Date.now(),
+			headCommitAtRequest: "commit-1",
+			baseHeadCommitAtRequest: "base-1",
+			attempt: 0,
+		},
+		...overrides,
+	});
 }
 
 function createBoard(cardsByColumn: Partial<Record<RuntimeBoardColumnId, RuntimeBoardCard[]>>): RuntimeBoardData {
@@ -172,7 +198,16 @@ function createHarness(options: HarnessOptions) {
 	const probeResults = new Map<string, AutoReviewTaskProbe>();
 	const probeTaskWorkspace = vi.fn(async ({ taskId }: { taskId: string }) => {
 		await Promise.resolve();
-		return probeResults.get(taskId) ?? { exists: false, headCommit: null, changedFiles: 0 };
+		return (
+			probeResults.get(taskId) ??
+			createProbe({
+				exists: false,
+				headCommit: null,
+				changedFiles: 0,
+				baseHeadCommit: null,
+				commitsMissingFromBaseRef: null,
+			})
+		);
 	});
 	const terminal = createFakeTerminalManager();
 	const onBoardMutated = vi.fn();
@@ -240,7 +275,15 @@ describe("auto-review reconciler", () => {
 	it("advances a review card with no browser client connected", async () => {
 		const card = createCard({ id: "task-1", autoReviewEnabled: true });
 		const harness = createHarness({ board: createBoard({ review: [card] }) });
-		harness.setProbe("task-1", { exists: true, headCommit: "commit-1", changedFiles: 3 });
+		harness.setProbe(
+			"task-1",
+			createProbe({
+				headCommit: "commit-1",
+				changedFiles: 3,
+				baseHeadCommit: "base-1",
+				commitsMissingFromBaseRef: 0,
+			}),
+		);
 
 		await harness.evaluate();
 
@@ -250,6 +293,7 @@ describe("auto-review reconciler", () => {
 			action: "commit",
 			requestedAt: expect.any(Number),
 			headCommitAtRequest: "commit-1",
+			baseHeadCommitAtRequest: "base-1",
 			attempt: 0,
 		});
 		expect(harness.terminal.writeInput).toHaveBeenCalledTimes(1);
@@ -262,8 +306,16 @@ describe("auto-review reconciler", () => {
 		expect(harness.terminal.writeInput).toHaveBeenCalledTimes(2);
 		expect(harness.terminal.writeInput.mock.calls[1]?.[1]?.toString("utf8")).toBe("\r");
 
-		// HEAD moves once the agent finishes the commit: the card completes.
-		harness.setProbe("task-1", { exists: true, headCommit: "commit-2", changedFiles: 0 });
+		// HEAD moves and the patch lands in baseRef: the card completes.
+		harness.setProbe(
+			"task-1",
+			createProbe({
+				headCommit: "commit-2",
+				changedFiles: 0,
+				baseHeadCommit: "base-2",
+				commitsMissingFromBaseRef: 0,
+			}),
+		);
 		await harness.evaluate();
 
 		const completed = findCardInBoard(harness.store.stored.board, "task-1");
@@ -280,14 +332,23 @@ describe("auto-review reconciler", () => {
 				action: "commit",
 				requestedAt: Date.now(),
 				headCommitAtRequest: "commit-1",
+				baseHeadCommitAtRequest: "base-1",
 				attempt: 0,
 			},
 		});
 		const harness = createHarness({ board: createBoard({ review: [armedCard] }) });
-		harness.setProbe("task-1", { exists: true, headCommit: "commit-2", changedFiles: 0 });
+		harness.setProbe(
+			"task-1",
+			createProbe({
+				headCommit: "commit-2",
+				changedFiles: 0,
+				baseHeadCommit: "base-2",
+				commitsMissingFromBaseRef: 0,
+			}),
+		);
 
 		// A fresh reconciler instance sees only the persisted arming state and
-		// completes the action once HEAD has moved past the recorded commit.
+		// completes the action once the commit landed in baseRef.
 		await harness.evaluate();
 
 		const completed = findCardInBoard(harness.store.stored.board, "task-1");
@@ -311,7 +372,15 @@ describe("auto-review reconciler", () => {
 			sessions,
 		});
 		for (const card of interruptedCards) {
-			harness.setProbe(card.id, { exists: true, headCommit: "commit-1", changedFiles: 2 });
+			harness.setProbe(
+				card.id,
+				createProbe({
+					headCommit: "commit-1",
+					changedFiles: 2,
+					baseHeadCommit: "base-1",
+					commitsMissingFromBaseRef: 0,
+				}),
+			);
 		}
 
 		await harness.evaluate();
@@ -341,8 +410,24 @@ describe("auto-review reconciler", () => {
 				],
 			}),
 		});
-		harness.setProbe("task-running", { exists: true, headCommit: "commit-1", changedFiles: 4 });
-		harness.setProbe("task-review-default", { exists: true, headCommit: "commit-1", changedFiles: 4 });
+		harness.setProbe(
+			"task-running",
+			createProbe({
+				headCommit: "commit-1",
+				changedFiles: 4,
+				baseHeadCommit: "base-1",
+				commitsMissingFromBaseRef: 0,
+			}),
+		);
+		harness.setProbe(
+			"task-review-default",
+			createProbe({
+				headCommit: "commit-1",
+				changedFiles: 4,
+				baseHeadCommit: "base-1",
+				commitsMissingFromBaseRef: 0,
+			}),
+		);
 
 		await harness.evaluate();
 
@@ -358,7 +443,15 @@ describe("auto-review reconciler", () => {
 	it("starts exactly one git action when two evaluations race", async () => {
 		const card = createCard({ id: "task-1", autoReviewEnabled: true });
 		const harness = createHarness({ board: createBoard({ review: [card] }) });
-		harness.setProbe("task-1", { exists: true, headCommit: "commit-1", changedFiles: 3 });
+		harness.setProbe(
+			"task-1",
+			createProbe({
+				headCommit: "commit-1",
+				changedFiles: 3,
+				baseHeadCommit: "base-1",
+				commitsMissingFromBaseRef: 0,
+			}),
+		);
 
 		// Both evaluations observed the unarmed board before either persisted the
 		// arming state. The compare-and-set mutation must let only one through.
@@ -381,7 +474,15 @@ describe("auto-review reconciler", () => {
 			selectedAgentId: "cline",
 			clineService: cline.service,
 		});
-		harness.setProbe("task-1", { exists: true, headCommit: "commit-1", changedFiles: 3 });
+		harness.setProbe(
+			"task-1",
+			createProbe({
+				headCommit: "commit-1",
+				changedFiles: 3,
+				baseHeadCommit: "base-1",
+				commitsMissingFromBaseRef: 0,
+			}),
+		);
 
 		await harness.evaluate();
 
@@ -392,8 +493,16 @@ describe("auto-review reconciler", () => {
 		// The terminal path must not be used for native Cline sessions.
 		expect(harness.terminal.writeInput).not.toHaveBeenCalled();
 
-		// Completion still works once HEAD moves.
-		harness.setProbe("task-1", { exists: true, headCommit: "commit-2", changedFiles: 0 });
+		// Completion still works once HEAD moves and the patch lands in baseRef.
+		harness.setProbe(
+			"task-1",
+			createProbe({
+				headCommit: "commit-2",
+				changedFiles: 0,
+				baseHeadCommit: "base-2",
+				commitsMissingFromBaseRef: 0,
+			}),
+		);
 		await harness.evaluate();
 
 		const completed = findCardInBoard(harness.store.stored.board, "task-1");
@@ -408,7 +517,15 @@ describe("auto-review reconciler", () => {
 			selectedAgentId: "cline",
 			// No Cline service exists for the workspace yet.
 		});
-		harness.setProbe("task-1", { exists: true, headCommit: "commit-1", changedFiles: 3 });
+		harness.setProbe(
+			"task-1",
+			createProbe({
+				headCommit: "commit-1",
+				changedFiles: 3,
+				baseHeadCommit: "base-1",
+				commitsMissingFromBaseRef: 0,
+			}),
+		);
 
 		await harness.evaluate();
 
@@ -426,7 +543,15 @@ describe("auto-review reconciler", () => {
 		const card = createCard({ id: "task-1", autoReviewEnabled: true });
 		const harness = createHarness({ board: createBoard({ review: [card] }) });
 		harness.terminal.setSummary("task-1", createUserAttentionSummary("task-1"));
-		harness.setProbe("task-1", { exists: true, headCommit: "commit-1", changedFiles: 3 });
+		harness.setProbe(
+			"task-1",
+			createProbe({
+				headCommit: "commit-1",
+				changedFiles: 3,
+				baseHeadCommit: "base-1",
+				commitsMissingFromBaseRef: 0,
+			}),
+		);
 
 		await harness.evaluate();
 
@@ -449,24 +574,24 @@ describe("auto-review reconciler", () => {
 	});
 
 	it("does not complete an armed card while the agent is waiting on user input", async () => {
-		const armedCard = createCard({
-			id: "task-1",
-			autoReviewEnabled: true,
-			pendingGitAction: {
-				action: "commit",
-				requestedAt: Date.now(),
-				headCommitAtRequest: "commit-1",
-				attempt: 0,
-			},
-		});
+		const armedCard = createArmedCard();
 		const harness = createHarness({ board: createBoard({ review: [armedCard] }) });
 		harness.terminal.setSummary("task-1", createUserAttentionSummary("task-1"));
-		harness.setProbe("task-1", { exists: true, headCommit: "commit-2", changedFiles: 0 });
+		harness.setProbe(
+			"task-1",
+			createProbe({
+				headCommit: "commit-2",
+				changedFiles: 0,
+				baseHeadCommit: "base-2",
+				commitsMissingFromBaseRef: 0,
+			}),
+		);
 
 		await harness.evaluate();
 
-		// HEAD moved, but the agent is still parked on a question: keep the card in
-		// review and keep its arming state so it can complete later.
+		// HEAD moved and the patch landed, but the agent is still parked on a
+		// question: keep the card in review and keep its arming state so it can
+		// complete later.
 		const held = findCardInBoard(harness.store.stored.board, "task-1");
 		expect(held?.columnId).toBe("review");
 		expect(held?.card.pendingGitAction ?? null).not.toBeNull();
@@ -482,13 +607,12 @@ describe("auto-review reconciler", () => {
 
 	it("clears a pending git action once it goes stale", async () => {
 		let currentTime = 1_000_000;
-		const armedCard = createCard({
-			id: "task-1",
-			autoReviewEnabled: true,
+		const armedCard = createArmedCard({
 			pendingGitAction: {
 				action: "commit",
 				requestedAt: 0,
 				headCommitAtRequest: "commit-1",
+				baseHeadCommitAtRequest: "base-1",
 				attempt: 2,
 			},
 		});
@@ -496,7 +620,15 @@ describe("auto-review reconciler", () => {
 			board: createBoard({ review: [armedCard] }),
 			now: () => currentTime,
 		});
-		harness.setProbe("task-1", { exists: true, headCommit: "commit-1", changedFiles: 0 });
+		harness.setProbe(
+			"task-1",
+			createProbe({
+				headCommit: "commit-1",
+				changedFiles: 0,
+				baseHeadCommit: "base-1",
+				commitsMissingFromBaseRef: 0,
+			}),
+		);
 
 		// Just inside the staleness window the card stays armed.
 		currentTime = 14 * 60_000;
@@ -508,6 +640,166 @@ describe("auto-review reconciler", () => {
 		await harness.evaluate();
 		expect(findCardInBoard(harness.store.stored.board, "task-1")?.card.pendingGitAction ?? null).toBeNull();
 		expect(harness.terminal.writeInput).not.toHaveBeenCalled();
+	});
+
+	it("does not complete when the worktree HEAD moved but baseRef did not", async () => {
+		const armedCard = createArmedCard();
+		const harness = createHarness({ board: createBoard({ review: [armedCard] }) });
+		harness.setProbe(
+			"task-1",
+			createProbe({
+				headCommit: "commit-2",
+				changedFiles: 0,
+				baseHeadCommit: "base-1",
+				commitsMissingFromBaseRef: 1,
+			}),
+		);
+
+		await harness.evaluate();
+
+		const held = findCardInBoard(harness.store.stored.board, "task-1");
+		expect(held?.columnId).toBe("review");
+		expect(held?.card.pendingGitAction ?? null).not.toBeNull();
+	});
+
+	it("does not complete when worktree and baseRef both moved but the patch is absent", async () => {
+		const armedCard = createArmedCard();
+		const harness = createHarness({ board: createBoard({ review: [armedCard] }) });
+		harness.setProbe(
+			"task-1",
+			createProbe({
+				headCommit: "commit-2",
+				changedFiles: 0,
+				baseHeadCommit: "base-2",
+				commitsMissingFromBaseRef: 1,
+			}),
+		);
+
+		await harness.evaluate();
+
+		const held = findCardInBoard(harness.store.stored.board, "task-1");
+		expect(held?.columnId).toBe("review");
+		expect(held?.card.pendingGitAction ?? null).not.toBeNull();
+	});
+
+	it("does not satisfy completion when baseRef advanced for another task while this patch is missing", async () => {
+		const armedCard = createArmedCard();
+		const harness = createHarness({ board: createBoard({ review: [armedCard] }) });
+		harness.setProbe(
+			"task-1",
+			createProbe({
+				headCommit: "commit-2",
+				changedFiles: 0,
+				baseHeadCommit: "base-other-task",
+				commitsMissingFromBaseRef: 1,
+			}),
+		);
+
+		await harness.evaluate();
+
+		const held = findCardInBoard(harness.store.stored.board, "task-1");
+		expect(held?.columnId).toBe("review");
+		expect(held?.card.pendingGitAction ?? null).not.toBeNull();
+	});
+
+	it("completes when both moved and git cherry reports the patch applied", async () => {
+		const armedCard = createArmedCard();
+		const harness = createHarness({ board: createBoard({ review: [armedCard] }) });
+		harness.setProbe(
+			"task-1",
+			createProbe({
+				headCommit: "commit-2",
+				changedFiles: 0,
+				baseHeadCommit: "base-2",
+				commitsMissingFromBaseRef: 0,
+			}),
+		);
+
+		await harness.evaluate();
+
+		const completed = findCardInBoard(harness.store.stored.board, "task-1");
+		expect(completed?.columnId).toBe("trash");
+		expect(completed?.card.pendingGitAction ?? null).toBeNull();
+	});
+
+	it("re-prompts for a missing cherry-pick and completes once the patch lands", async () => {
+		const armedCard = createArmedCard();
+		const harness = createHarness({ board: createBoard({ review: [armedCard] }) });
+		harness.setProbe(
+			"task-1",
+			createProbe({
+				headCommit: "commit-2",
+				changedFiles: 0,
+				baseHeadCommit: "base-1",
+				commitsMissingFromBaseRef: 1,
+			}),
+		);
+
+		await harness.evaluate();
+
+		const retried = findCardInBoard(harness.store.stored.board, "task-1");
+		expect(retried?.columnId).toBe("review");
+		expect(retried?.card.pendingGitAction?.attempt).toBe(1);
+		expect(harness.terminal.writeInput).toHaveBeenCalledTimes(1);
+		expect(harness.terminal.writeInput.mock.calls[0]?.[1]?.toString("utf8")).toBe(
+			"Commit the working changes onto main.",
+		);
+		expect(harness.warn).toHaveBeenCalledWith(expect.stringContaining("retry 1 of 2"));
+
+		harness.setProbe(
+			"task-1",
+			createProbe({
+				headCommit: "commit-2",
+				changedFiles: 0,
+				baseHeadCommit: "base-2",
+				commitsMissingFromBaseRef: 0,
+			}),
+		);
+		await harness.evaluate();
+
+		const completed = findCardInBoard(harness.store.stored.board, "task-1");
+		expect(completed?.columnId).toBe("trash");
+		expect(completed?.card.pendingGitAction ?? null).toBeNull();
+	});
+
+	it("stops retrying at the cap and leaves a commit-not-landed marker in Review", async () => {
+		const armedCard = createArmedCard({
+			pendingGitAction: {
+				action: "commit",
+				requestedAt: Date.now(),
+				headCommitAtRequest: "commit-1",
+				baseHeadCommitAtRequest: "base-1",
+				attempt: AUTO_REVIEW_MAX_COMMIT_RETRIES,
+			},
+		});
+		const harness = createHarness({ board: createBoard({ review: [armedCard] }) });
+		harness.setProbe(
+			"task-1",
+			createProbe({
+				headCommit: "commit-2",
+				changedFiles: 3,
+				baseHeadCommit: "base-1",
+				commitsMissingFromBaseRef: 1,
+			}),
+		);
+
+		await harness.evaluate();
+
+		const marked = findCardInBoard(harness.store.stored.board, "task-1");
+		expect(marked?.columnId).toBe("review");
+		expect(marked?.card.pendingGitAction ?? null).toBeNull();
+		expect(marked?.card.autoReviewNotice).toEqual({
+			kind: "commit_not_landed",
+			baseRef: "main",
+			detectedAt: expect.any(Number),
+		});
+		expect(harness.warn).toHaveBeenCalledWith(expect.stringContaining('never reached "main"'));
+		expect(harness.terminal.writeInput).not.toHaveBeenCalled();
+
+		// No further prompts, even though the worktree still has changes.
+		await harness.evaluate();
+		expect(harness.terminal.writeInput).not.toHaveBeenCalled();
+		expect(findCardInBoard(harness.store.stored.board, "task-1")?.columnId).toBe("review");
 	});
 });
 

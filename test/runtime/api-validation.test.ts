@@ -126,7 +126,38 @@ describe("runtimeBoardCardSchema pendingGitAction", () => {
 			action: "commit",
 			requestedAt: 123,
 			headCommitAtRequest: "abc123",
+			baseHeadCommitAtRequest: null,
 			attempt: 0,
+		});
+	});
+
+	it("parses baseHeadCommitAtRequest when recorded and autoReviewNotice markers", () => {
+		const parsed = runtimeBoardCardSchema.parse({
+			...legacyCard,
+			pendingGitAction: {
+				action: "commit",
+				requestedAt: 123,
+				headCommitAtRequest: "abc123",
+				baseHeadCommitAtRequest: "def456",
+				attempt: 1,
+			},
+			autoReviewNotice: {
+				kind: "commit_not_landed",
+				baseRef: "main",
+				detectedAt: 456,
+			},
+		});
+		expect(parsed.pendingGitAction).toEqual({
+			action: "commit",
+			requestedAt: 123,
+			headCommitAtRequest: "abc123",
+			baseHeadCommitAtRequest: "def456",
+			attempt: 1,
+		});
+		expect(parsed.autoReviewNotice).toEqual({
+			kind: "commit_not_landed",
+			baseRef: "main",
+			detectedAt: 456,
 		});
 	});
 

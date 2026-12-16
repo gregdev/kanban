@@ -3,6 +3,7 @@ import type {
 	RuntimeAgentId,
 	RuntimeBoardColumnId,
 	RuntimeTaskAutoReviewMode,
+	RuntimeTaskAutoReviewNotice,
 	RuntimeTaskClineSettings,
 	RuntimeTaskImage,
 	RuntimeTaskPendingGitAction,
@@ -12,6 +13,7 @@ export { isPendingGitActionStale, PENDING_GIT_ACTION_STALE_AFTER_MS };
 export type BoardColumnId = RuntimeBoardColumnId;
 
 export type TaskAutoReviewMode = RuntimeTaskAutoReviewMode;
+export type TaskAutoReviewNotice = RuntimeTaskAutoReviewNotice;
 export type TaskImage = RuntimeTaskImage;
 
 export const DEFAULT_TASK_AUTO_REVIEW_MODE: TaskAutoReviewMode = "commit";
@@ -55,6 +57,7 @@ export interface BoardCard {
 	createdAt: number;
 	updatedAt: number;
 	pendingGitAction?: TaskPendingGitAction | null;
+	autoReviewNotice?: TaskAutoReviewNotice | null;
 }
 
 export interface BoardColumn {

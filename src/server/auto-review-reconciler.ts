@@ -28,6 +28,7 @@ import type {
 	RuntimeWorkspaceAtomicMutationResult,
 } from "../state/workspace-state";
 import type { TerminalSessionManager } from "../terminal/session-manager";
+import { probeGitCommitEvidence } from "../workspace/git-commit-evidence";
 import { probeGitWorkspaceState } from "../workspace/git-sync";
 import { getTaskWorkspacePathInfo } from "../workspace/task-worktree";
 
@@ -50,6 +51,14 @@ const AUTO_REVIEW_INPUT_SUBMIT_DELAY_MS = 200;
 
 const AUTO_REVIEW_BASE_REF_TOKEN = "{{base_ref}}";
 
+/**
+ * How many times a partial git action (worktree commit present, base ref
+ * missing it) is re-prompted before the reconciler stops and leaves a visible
+ * marker on the card. `pendingGitAction.attempt` counts retries: 0 is the
+ * first prompt.
+ */
+export const AUTO_REVIEW_MAX_COMMIT_RETRIES = 2;
+
 export interface TaskGitPromptTemplates {
 	commitPromptTemplate?: string | null;
 	openPrPromptTemplate?: string | null;
@@ -68,6 +77,14 @@ export interface AutoReviewTaskProbe {
 	exists: boolean;
 	headCommit: string | null;
 	changedFiles: number;
+	/** Resolved HEAD of the card's baseRef at probe time, or null when unknown. */
+	baseHeadCommit: string | null;
+	/**
+	 * Count of commits in `baseRef..worktreeHead` still missing from baseRef
+	 * (`git cherry` `+` lines). Zero means every worktree commit is an ancestor
+	 * of, or patch-equivalent in, baseRef; null means unknown.
+	 */
+	commitsMissingFromBaseRef: number | null;
 }
 
 export type MutateWorkspaceState = <T>(
@@ -215,13 +232,28 @@ async function defaultProbeTaskWorkspace(input: {
 		baseRef: input.baseRef,
 	});
 	if (!pathInfo.exists) {
-		return { exists: false, headCommit: null, changedFiles: 0 };
+		return {
+			exists: false,
+			headCommit: null,
+			changedFiles: 0,
+			baseHeadCommit: null,
+			commitsMissingFromBaseRef: null,
+		};
 	}
-	const probe = await probeGitWorkspaceState(pathInfo.path);
+	const [probe, evidence] = await Promise.all([
+		probeGitWorkspaceState(pathInfo.path),
+		probeGitCommitEvidence({
+			repoPath: input.workspacePath,
+			worktreePath: pathInfo.path,
+			baseRef: input.baseRef,
+		}),
+	]);
 	return {
 		exists: true,
 		headCommit: probe.headCommit,
 		changedFiles: probe.changedFiles,
+		baseHeadCommit: evidence.baseHeadCommit,
+		commitsMissingFromBaseRef: evidence.commitsMissingFromBaseRef,
 	};
 }
 
@@ -246,6 +278,7 @@ export function createAutoReviewReconciler(deps: CreateAutoReviewReconcilerDepen
 		taskId: string,
 		action: RuntimeTaskAutoReviewMode,
 		headCommitAtRequest: string | null,
+		baseHeadCommitAtRequest: string | null,
 		timestamp: number,
 	): Promise<boolean> => {
 		try {
@@ -263,12 +296,14 @@ export function createAutoReviewReconciler(deps: CreateAutoReviewReconcilerDepen
 					action,
 					requestedAt: timestamp,
 					headCommitAtRequest,
+					baseHeadCommitAtRequest,
 					attempt: existing ? existing.attempt + 1 : 0,
 				};
 				return {
 					board: replaceBoardCard(currentState.board, taskId, {
 						...location.card,
 						pendingGitAction,
+						autoReviewNotice: null,
 						updatedAt: timestamp,
 					}),
 					value: "armed" as const,
@@ -284,13 +319,17 @@ export function createAutoReviewReconciler(deps: CreateAutoReviewReconcilerDepen
 		try {
 			const response = await deps.mutateWorkspaceState(workspacePath, (currentState) => {
 				const location = findCardLocation(currentState.board, taskId);
-				if (!location || (location.card.pendingGitAction ?? null) === null) {
+				if (
+					!location ||
+					((location.card.pendingGitAction ?? null) === null && (location.card.autoReviewNotice ?? null) === null)
+				) {
 					return { board: currentState.board, value: false, save: false };
 				}
 				return {
 					board: replaceBoardCard(currentState.board, taskId, {
 						...location.card,
 						pendingGitAction: null,
+						autoReviewNotice: null,
 						updatedAt: deps.now?.() ?? Date.now(),
 					}),
 					value: true,
@@ -299,6 +338,66 @@ export function createAutoReviewReconciler(deps: CreateAutoReviewReconcilerDepen
 			return response.value;
 		} catch {
 			return false;
+		}
+	};
+
+	type PendingGitActionRetryOutcome = "retried" | "exhausted" | "unavailable";
+
+	/**
+	 * A worktree commit that never reached baseRef is retried a bounded number
+	 * of times using `attempt`, then turned into a durable marker on the card
+	 * with the pending action cleared. The card stays in Review so the manual
+	 * Commit action remains available.
+	 */
+	const retryOrFailPendingGitAction = async (
+		workspacePath: string,
+		taskId: string,
+		timestamp: number,
+	): Promise<PendingGitActionRetryOutcome> => {
+		try {
+			const response = await deps.mutateWorkspaceState(workspacePath, (currentState) => {
+				const location = findCardLocation(currentState.board, taskId);
+				if (
+					!location ||
+					location.columnId !== "review" ||
+					location.card.autoReviewEnabled !== true ||
+					!location.card.pendingGitAction
+				) {
+					return { board: currentState.board, value: "unavailable" as const, save: false };
+				}
+				const pendingGitAction = location.card.pendingGitAction;
+				if (pendingGitAction.attempt >= AUTO_REVIEW_MAX_COMMIT_RETRIES) {
+					return {
+						board: replaceBoardCard(currentState.board, taskId, {
+							...location.card,
+							pendingGitAction: null,
+							autoReviewNotice: {
+								kind: "commit_not_landed",
+								baseRef: location.card.baseRef,
+								detectedAt: timestamp,
+							},
+							updatedAt: timestamp,
+						}),
+						value: "exhausted" as const,
+					};
+				}
+				return {
+					board: replaceBoardCard(currentState.board, taskId, {
+						...location.card,
+						pendingGitAction: {
+							...pendingGitAction,
+							requestedAt: timestamp,
+							attempt: pendingGitAction.attempt + 1,
+						},
+						autoReviewNotice: null,
+						updatedAt: timestamp,
+					}),
+					value: "retried" as const,
+				};
+			});
+			return response.value;
+		} catch {
+			return "unavailable";
 		}
 	};
 
@@ -324,6 +423,7 @@ export function createAutoReviewReconciler(deps: CreateAutoReviewReconcilerDepen
 					board: replaceBoardCard(moved.board, taskId, {
 						...moved.task,
 						pendingGitAction: null,
+						autoReviewNotice: null,
 					}),
 					value: true,
 				};
@@ -424,15 +524,16 @@ export function createAutoReviewReconciler(deps: CreateAutoReviewReconcilerDepen
 		for (const column of board.columns) {
 			for (const card of column.cards) {
 				const pendingGitAction = card.pendingGitAction ?? null;
+				const hasAutoReviewState = pendingGitAction !== null || (card.autoReviewNotice ?? null) !== null;
 				if (column.id !== "review") {
 					// A card that left review while armed must not stay armed forever.
-					if (pendingGitAction && stillTracked() && (await clearPendingGitAction(workspacePath, card.id))) {
+					if (hasAutoReviewState && stillTracked() && (await clearPendingGitAction(workspacePath, card.id))) {
 						boardMutated = true;
 					}
 					continue;
 				}
 				if (card.autoReviewEnabled !== true) {
-					if (pendingGitAction && stillTracked() && (await clearPendingGitAction(workspacePath, card.id))) {
+					if (hasAutoReviewState && stillTracked() && (await clearPendingGitAction(workspacePath, card.id))) {
 						boardMutated = true;
 					}
 					continue;
@@ -468,7 +569,16 @@ export function createAutoReviewReconciler(deps: CreateAutoReviewReconcilerDepen
 					workspacePath,
 					taskId: card.id,
 					baseRef: card.baseRef,
-				}).catch(() => ({ exists: false, headCommit: null, changedFiles: 0 }) satisfies AutoReviewTaskProbe);
+				}).catch(
+					() =>
+						({
+							exists: false,
+							headCommit: null,
+							changedFiles: 0,
+							baseHeadCommit: null,
+							commitsMissingFromBaseRef: null,
+						}) satisfies AutoReviewTaskProbe,
+				);
 				probeCache.set(card.id, probe);
 				return probe;
 			};
@@ -501,18 +611,70 @@ export function createAutoReviewReconciler(deps: CreateAutoReviewReconcilerDepen
 					if (awaitingUserInput) {
 						continue;
 					}
-					// Completion is judged on evidence: HEAD moved past the commit
-					// recorded at arming time. Zero changed files alone proves nothing.
+					// Completion is judged on evidence: the worktree gained a commit
+					// AND that commit reached baseRef by patch equivalence. A moved
+					// worktree HEAD alone proves nothing.
 					const probe = await probeTask(card);
-					if (
+					const worktreeGainedCommit =
 						probe.exists &&
 						probe.headCommit !== null &&
-						probe.headCommit !== pendingGitAction.headCommitAtRequest
-					) {
+						probe.headCommit !== pendingGitAction.headCommitAtRequest;
+					if (!worktreeGainedCommit) {
+						continue;
+					}
+					const baseHeadAtRequest = pendingGitAction.baseHeadCommitAtRequest ?? null;
+					const baseHeadAdvanced =
+						baseHeadAtRequest === null ||
+						(probe.baseHeadCommit !== null && probe.baseHeadCommit !== baseHeadAtRequest);
+					const commitsLanded = probe.commitsMissingFromBaseRef === 0;
+					if (baseHeadAdvanced && commitsLanded) {
 						if (stillTracked() && (await completePendingGitAction(workspacePath, card.id, timestamp))) {
 							boardMutated = true;
 						}
+						continue;
 					}
+					// Committed in the worktree, but baseRef does not contain it. Never
+					// complete and never touch the worktree; re-prompt a bounded number
+					// of times, then leave a durable marker in Review so the manual
+					// Commit action stays available.
+					if (sessionSummary?.state === "running") {
+						// Let the agent finish its current turn before re-prompting it.
+						continue;
+					}
+					if (!stillTracked()) {
+						break;
+					}
+					const retryNumber = pendingGitAction.attempt + 1;
+					const retryOutcome = await retryOrFailPendingGitAction(workspacePath, card.id, timestamp);
+					if (retryOutcome === "unavailable") {
+						continue;
+					}
+					boardMutated = true;
+					if (retryOutcome === "exhausted") {
+						deps.warn?.(
+							`Auto-review: task "${card.id}" committed in its worktree but its commits never reached "${card.baseRef}" after ${AUTO_REVIEW_MAX_COMMIT_RETRIES + 1} attempts; leaving the card in Review.`,
+						);
+						continue;
+					}
+					deps.warn?.(
+						`Auto-review: task "${card.id}" committed in its worktree but the commit is not in "${card.baseRef}"; re-prompting the agent (retry ${retryNumber} of ${AUTO_REVIEW_MAX_COMMIT_RETRIES}).`,
+					);
+					runtime.gitActionInFlightTaskIds.add(card.id);
+					try {
+						const triggered = await triggerGitAction({ workspace, card, effectiveAgent, templates, runtime });
+						if (!triggered && stillTracked() && (await clearPendingGitAction(workspacePath, card.id))) {
+							boardMutated = true;
+						}
+					} finally {
+						runtime.gitActionInFlightTaskIds.delete(card.id);
+					}
+					continue;
+				}
+
+				// A card whose auto-commit already exhausted its retries stays in
+				// Review with a marker until the user moves it or turns auto-review
+				// back on; it must not be re-armed automatically.
+				if ((card.autoReviewNotice ?? null) !== null) {
 					continue;
 				}
 
@@ -551,6 +713,7 @@ export function createAutoReviewReconciler(deps: CreateAutoReviewReconcilerDepen
 						card.id,
 						resolveAutoReviewMode(card),
 						probe.headCommit,
+						probe.baseHeadCommit,
 						timestamp,
 					);
 					if (!armed || !stillTracked()) {

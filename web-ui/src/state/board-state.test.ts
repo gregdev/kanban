@@ -568,6 +568,54 @@ describe("board dependency state", () => {
 		]);
 	});
 
+	it("keeps the pending git action base head and commit-not-landed marker", () => {
+		const normalized = normalizeBoardData({
+			columns: [
+				{
+					id: "review",
+					cards: [
+						{
+							id: "a",
+							prompt: "Task A",
+							startInPlanMode: false,
+							autoReviewEnabled: true,
+							autoReviewMode: "commit",
+							baseRef: "main",
+							createdAt: 1,
+							updatedAt: 2,
+							pendingGitAction: {
+								action: "commit",
+								requestedAt: 3,
+								headCommitAtRequest: "commit-1",
+								baseHeadCommitAtRequest: "base-1",
+								attempt: 1,
+							},
+							autoReviewNotice: {
+								kind: "commit_not_landed",
+								baseRef: "main",
+								detectedAt: 4,
+							},
+						},
+					],
+				},
+			],
+			dependencies: [],
+		});
+		const card = normalized?.columns.find((column) => column.id === "review")?.cards[0];
+		expect(card?.pendingGitAction).toEqual({
+			action: "commit",
+			requestedAt: 3,
+			headCommitAtRequest: "commit-1",
+			baseHeadCommitAtRequest: "base-1",
+			attempt: 1,
+		});
+		expect(card?.autoReviewNotice).toEqual({
+			kind: "commit_not_landed",
+			baseRef: "main",
+			detectedAt: 4,
+		});
+	});
+
 	it("disables auto-review settings for a task", () => {
 		let board = createInitialBoardData();
 		board = addTaskToColumn(board, "review", {

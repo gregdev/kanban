@@ -15,6 +15,7 @@ import {
 	DEFAULT_TASK_AUTO_REVIEW_MODE,
 	resolveTaskAutoReviewMode,
 	type TaskAutoReviewMode,
+	type TaskAutoReviewNotice,
 	type TaskImage,
 	type TaskPendingGitAction,
 } from "@/types";
@@ -154,6 +155,7 @@ function normalizeTaskPendingGitAction(rawPending: unknown): TaskPendingGitActio
 		action?: unknown;
 		requestedAt?: unknown;
 		headCommitAtRequest?: unknown;
+		baseHeadCommitAtRequest?: unknown;
 		attempt?: unknown;
 	};
 	if (pending.action !== "commit" && pending.action !== "pr") {
@@ -169,11 +171,41 @@ function normalizeTaskPendingGitAction(rawPending: unknown): TaskPendingGitActio
 	if (headCommitAtRequest === undefined) {
 		return undefined;
 	}
+	const baseHeadCommitAtRequest =
+		pending.baseHeadCommitAtRequest === null || typeof pending.baseHeadCommitAtRequest === "string"
+			? pending.baseHeadCommitAtRequest
+			: null;
 	return {
 		action: pending.action,
 		requestedAt: pending.requestedAt,
 		headCommitAtRequest,
+		baseHeadCommitAtRequest,
 		attempt: typeof pending.attempt === "number" && pending.attempt >= 0 ? Math.floor(pending.attempt) : 0,
+	};
+}
+
+function normalizeTaskAutoReviewNotice(rawNotice: unknown): TaskAutoReviewNotice | null | undefined {
+	if (rawNotice === null) {
+		return null;
+	}
+	if (!rawNotice || typeof rawNotice !== "object") {
+		return undefined;
+	}
+	const notice = rawNotice as {
+		kind?: unknown;
+		baseRef?: unknown;
+		detectedAt?: unknown;
+	};
+	if (notice.kind !== "commit_not_landed" || typeof notice.baseRef !== "string" || !notice.baseRef.trim()) {
+		return undefined;
+	}
+	if (typeof notice.detectedAt !== "number") {
+		return undefined;
+	}
+	return {
+		kind: "commit_not_landed",
+		baseRef: notice.baseRef.trim(),
+		detectedAt: notice.detectedAt,
 	};
 }
 
@@ -199,6 +231,7 @@ function normalizeCard(rawCard: unknown): BoardCard | null {
 		createdAt?: unknown;
 		updatedAt?: unknown;
 		pendingGitAction?: unknown;
+		autoReviewNotice?: unknown;
 	};
 	const prompt = typeof card.prompt === "string" ? card.prompt.trim() : "";
 	if (!prompt) {
@@ -221,6 +254,7 @@ function normalizeCard(rawCard: unknown): BoardCard | null {
 
 	const now = Date.now();
 	const pendingGitAction = normalizeTaskPendingGitAction(card.pendingGitAction);
+	const autoReviewNotice = normalizeTaskAutoReviewNotice(card.autoReviewNotice);
 
 	return {
 		id: typeof card.id === "string" && card.id ? card.id : createShortTaskId(createBrowserUuid),
@@ -238,6 +272,7 @@ function normalizeCard(rawCard: unknown): BoardCard | null {
 		createdAt: typeof card.createdAt === "number" ? card.createdAt : now,
 		updatedAt: typeof card.updatedAt === "number" ? card.updatedAt : now,
 		...(pendingGitAction !== undefined ? { pendingGitAction } : {}),
+		...(autoReviewNotice !== undefined && autoReviewNotice !== null ? { autoReviewNotice } : {}),
 	};
 }
 

@@ -11,6 +11,7 @@ import { type LockRequest, lockedFileSystem } from "../fs/locked-file-system";
 import { pathExists } from "../fs/path-exists";
 import { getRuntimeHomePath, getTaskWorktreesHomePath, loadWorkspaceContext } from "../state/workspace-state";
 import { getGitCommandErrorMessage, getGitStdout, readGitHeadInfo, runGit } from "./git-utils";
+import { probeGitCommitEvidence } from "./git-commit-evidence";
 import {
 	clearWorktreeSetupStamp,
 	describeWorktreeSetupFallback,
@@ -972,6 +973,14 @@ export async function deleteTaskWorktree(options: {
 	 * its historical behaviour (capture a patch, then remove).
 	 */
 	requireCleanWorktree?: boolean;
+	/**
+	 * Base ref the task's commits must have reached before a Done cleanup may
+	 * delete the worktree. When set (and `guardUnlandedCommits` is not false),
+	 * removal is refused while any worktree commit is still missing from it.
+	 */
+	baseRef?: string | null;
+	/** Set false for an explicit user cleanup that may discard unlanded commits. */
+	guardUnlandedCommits?: boolean;
 }): Promise<RuntimeWorktreeDeleteResponse> {
 	try {
 		const taskId = normalizeTaskIdForWorktreePath(options.taskId);
@@ -987,6 +996,30 @@ export async function deleteTaskWorktree(options: {
 				ok: true,
 				removed: false,
 			};
+		}
+
+		const baseRef = options.baseRef?.trim() ?? "";
+		if (baseRef.length > 0 && options.guardUnlandedCommits !== false) {
+			const evidence = await probeGitCommitEvidence({
+				repoPath: options.repoPath,
+				worktreePath,
+				baseRef,
+			});
+			if (evidence.commitsMissingFromBaseRef === null) {
+				return {
+					ok: false,
+					removed: false,
+					error: `Could not verify that the task worktree's commits are in baseRef "${baseRef}". Keeping the worktree.`,
+				};
+			}
+			if (evidence.commitsMissingFromBaseRef > 0) {
+				return {
+					ok: false,
+					removed: false,
+					unlandedCommits: true,
+					error: `Task worktree has ${evidence.commitsMissingFromBaseRef} commit(s) not in baseRef "${baseRef}". Keeping the worktree.`,
+				};
+			}
 		}
 
 		if (options.requireCleanWorktree === true && (await worktreeHasUncommittedTrackedChanges(worktreePath))) {

@@ -25,6 +25,7 @@ import type { KeyboardEvent, MouseEvent } from "react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { BoardCardOverflowMenu } from "@/components/board-card-overflow-menu";
+import { CommitNotLandedBadge } from "@/components/commit-not-landed-badge";
 import { ContextMenuArea } from "@/components/ui/context-menu";
 import { type MenuItemSpec, type MenuSectionSpec } from "@/components/ui/menu-sections";
 import { NextUpTasksBadge } from "@/components/dependencies/next-up-tasks-badge";
@@ -369,6 +370,7 @@ export const BoardCard = memo(function BoardCard({
 	// Same reasoning for the restore-failure marker: it stays on the card after a
 	// failed restore so the outcome cannot be missed like a transient toast.
 	const restoreFailure = useTaskRestoreFailure(card.id);
+	const autoReviewNotice = columnId === "review" ? (card.autoReviewNotice ?? null) : null;
 	// Same store pattern as the start queue: only the affected card re-renders
 	// when the retained set changes.
 	const isWorktreeRetained = useIsTaskWorktreeRetained(card.id);
@@ -916,6 +918,11 @@ export const BoardCard = memo(function BoardCard({
 							{restoreFailure ? (
 								<div className="mt-1.5">
 									<RestoreFailedBadge failure={restoreFailure} />
+								</div>
+							) : null}
+							{autoReviewNotice ? (
+								<div className="mt-1.5">
+									<CommitNotLandedBadge notice={autoReviewNotice} />
 								</div>
 							) : null}
 							{waitingOnTasks && waitingOnTasks.length > 0 ? (

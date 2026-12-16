@@ -867,6 +867,66 @@ describe("task-worktree integration", { concurrent: false }, () => {
 			}
 		});
 	});
+
+	it("keeps a Done worktree whose commits never reached baseRef", async () => {
+		await withTemporaryHome(async () => {
+			const { path: sandboxRoot, cleanup } = createTempDir("kanban-task-worktree-unlanded-");
+			try {
+				const repoPath = join(sandboxRoot, "repo");
+				mkdirSync(repoPath, { recursive: true });
+				runGit(repoPath, ["init"]);
+				runGit(repoPath, ["config", "user.name", "Kanban Test"]);
+				runGit(repoPath, ["config", "user.email", "kanban-test@example.com"]);
+				writeFileSync(join(repoPath, "README.md"), "hello\n", "utf8");
+				runGit(repoPath, ["add", "README.md"]);
+				runGit(repoPath, ["commit", "-m", "init"]);
+				runGit(repoPath, ["checkout", "-B", "main"]);
+
+				const taskId = `task-unlanded-${Date.now()}`;
+				const ensured = await ensureTaskWorktreeIfDoesntExist({
+					cwd: repoPath,
+					taskId,
+					baseRef: "main",
+				});
+				expect(ensured.ok).toBe(true);
+				if (!ensured.ok || !ensured.path) {
+					throw new Error("Task worktree was not created");
+				}
+
+				writeFileSync(join(ensured.path, "task.txt"), "work\n", "utf8");
+				runGit(ensured.path, ["add", "task.txt"]);
+				runGit(ensured.path, ["commit", "-m", "task work"]);
+				const taskCommit = runGit(ensured.path, ["rev-parse", "HEAD"]);
+
+				// The Done transition must keep committed work that is not in baseRef.
+				const guarded = await deleteTaskWorktree({
+					repoPath,
+					taskId,
+					baseRef: "main",
+					guardUnlandedCommits: true,
+				});
+				expect(guarded.ok).toBe(false);
+				expect(guarded.removed).toBe(false);
+				expect(guarded.unlandedCommits).toBe(true);
+				expect(existsSync(ensured.path)).toBe(true);
+
+				// Once an equivalent patch reaches baseRef (cherry-pick rewrites the
+				// sha), patch equivalence lets the cleanup proceed.
+				runGit(repoPath, ["cherry-pick", taskCommit]);
+				const deleted = await deleteTaskWorktree({
+					repoPath,
+					taskId,
+					baseRef: "main",
+					guardUnlandedCommits: true,
+				});
+				expect(deleted.ok, JSON.stringify(deleted)).toBe(true);
+				expect(deleted.removed).toBe(true);
+				expect(existsSync(ensured.path)).toBe(false);
+			} finally {
+				cleanup();
+			}
+		});
+	});
 });
 
 describe("retained task worktrees", () => {

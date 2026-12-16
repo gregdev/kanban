@@ -220,6 +220,17 @@ function isMissingTaskWorktreeError(error: unknown): boolean {
 	return error.message.startsWith("Task worktree not found for task ");
 }
 
+function findTaskBaseRef(board: RuntimeBoardData, taskId: string): string | null {
+	for (const column of board.columns) {
+		for (const card of column.cards) {
+			if (card.id === taskId) {
+				return card.baseRef;
+			}
+		}
+	}
+	return null;
+}
+
 export function createWorkspaceApi(deps: CreateWorkspaceApiDependencies): RuntimeTrpcContext["workspaceApi"] {
 	const autoStartReadyDependentTasksAfterSave = async (
 		workspaceScope: RuntimeTrpcWorkspaceScope,
@@ -391,9 +402,10 @@ export function createWorkspaceApi(deps: CreateWorkspaceApiDependencies): Runtim
 			// global config the CLI `task done` path reads. An explicit cleanup
 			// (the card action) always wins.
 			const policy = await loadGlobalRuntimeConfig();
+			const explicit = body.force === true;
 			const decision = decideTaskWorktreeCleanup({
 				keepTaskWorktreesOnDone: policy.keepTaskWorktreesOnDone,
-				explicit: body.force === true,
+				explicit,
 			});
 			if (decision === "retain") {
 				return {
@@ -402,12 +414,34 @@ export function createWorkspaceApi(deps: CreateWorkspaceApiDependencies): Runtim
 					retained: true,
 				};
 			}
+			// The normal Done transition must never delete commits that never
+			// reached the task's base ref. Explicit cleanup is the user asking
+			// for the worktree itself, so it keeps the old behaviour. When the
+			// card's base ref cannot be resolved, keep the worktree rather than
+			// delete it unverified.
+			let baseRef: string | null = null;
+			if (!explicit) {
+				try {
+					const board = await loadWorkspaceBoardById(workspaceScope.workspaceId);
+					baseRef = findTaskBaseRef(board, body.taskId);
+				} catch {
+					baseRef = null;
+				}
+				if (!baseRef) {
+					return {
+						ok: false,
+						removed: false,
+						error: `Could not resolve the base ref for task "${body.taskId}" to verify its commits landed. Keeping the worktree.`,
+					};
+				}
+			}
 			return await deleteTaskWorktree({
 				repoPath: workspaceScope.workspacePath,
 				taskId: body.taskId,
 				// Only an explicit cleanup refuses a dirty worktree; the normal
 				// Done path keeps capturing a patch and removing it.
-				requireCleanWorktree: body.force === true && body.confirmDirty !== true,
+				requireCleanWorktree: explicit && body.confirmDirty !== true,
+				...(baseRef ? { baseRef, guardUnlandedCommits: true } : {}),
 			});
 		},
 		listRetainedWorktrees: async (workspaceScope) => {

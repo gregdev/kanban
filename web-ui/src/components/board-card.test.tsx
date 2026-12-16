@@ -1404,4 +1404,25 @@ describe("BoardCard", () => {
 
 		expect(container.querySelector("[aria-label^='Context usage']")).toBeNull();
 	});
+
+	it("marks a Review card whose auto-commit never reached its base ref", async () => {
+		await act(async () => {
+			renderCard(
+				<BoardCard
+					card={createCard({
+						autoReviewNotice: {
+							kind: "commit_not_landed",
+							baseRef: "main",
+							detectedAt: 123,
+						},
+					})}
+					index={0}
+					columnId="review"
+					sessionSummary={createSummary("awaiting_review")}
+				/>,
+			);
+		});
+
+		expect(container.textContent).toContain("Commit did not reach main");
+	});
 });
