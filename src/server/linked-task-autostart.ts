@@ -10,6 +10,9 @@
 //   - the runtime server invokes it from the `saveState` handler after the board
 //     is persisted and broadcast, diffing the previous persisted board against
 //     the incoming one so only an actual review -> trash transition triggers it;
+//   - the auto-review reconciler invokes it after an auto-commit completion moves
+//     a review card to Done, passing the mutation's before/after boards so the
+//     same server-side transition starts dependents with no browser attached;
 //   - the CLI trash command invokes the same service with its runtime-backed
 //     session starter instead of keeping its own copy of the loop.
 //
@@ -19,6 +22,7 @@
 // Cline or PTY session start), and which the CLI binds to its runtime tRPC
 // client. Moving the task to in_progress is persisted here so both callers and
 // both agent runtimes behave identically.
+import type { ClineTaskSessionService } from "../cline-sdk/cline-task-session-service";
 import type {
 	RuntimeBoardCard,
 	RuntimeBoardColumnId,
@@ -28,7 +32,7 @@ import type {
 	RuntimeTaskSessionSummary,
 	RuntimeWorkspaceStateResponse,
 } from "../core/api-contract";
-import { loadGlobalRuntimeConfig } from "../config/runtime-config";
+import { loadGlobalRuntimeConfig, type RuntimeConfigState } from "../config/runtime-config";
 import { buildDependencyHandoffNote, prependDependencyHandoffNote } from "../core/dependency-handoff";
 import {
 	getReadyLinkedTaskIdsForTaskInTrash,
@@ -38,9 +42,11 @@ import {
 } from "../core/task-board-mutations";
 import { BOARD_COLUMN_LABEL } from "../core/task-session-column";
 import { mutateWorkspaceState, type RuntimeWorkspaceAtomicMutationResponse } from "../state/workspace-state";
+import type { TerminalSessionManager } from "../terminal/session-manager";
 import type { RuntimeTrpcWorkspaceScope } from "../trpc/app-router";
 import { resolveDependencyHandoffCommit } from "../workspace/dependency-handoff-commit";
 import { describeTaskSessionCapacityLimit } from "./task-session-capacity";
+import { type StartWorkspaceTaskSessionDependencies, startWorkspaceTaskSession } from "./task-session-start";
 
 export type ReadyDependentTaskSkipReason =
 	| "not_backlog"
@@ -432,20 +438,72 @@ function createTaskSessionStartRequest(card: RuntimeBoardCard, handoffNote: stri
  * the runtime `saveState` handler and the auto-start service cannot disagree
  * about which flags are on.
  */
+async function loadDefaultAutomationGates(): Promise<LinkedTaskAutomationGates> {
+	const runtimeConfig = await loadGlobalRuntimeConfig();
+	return {
+		dependencyHandoffContextEnabled: runtimeConfig.dependencyHandoffContextEnabled,
+		linkedTaskAutostartEnabled: runtimeConfig.linkedTaskAutostartEnabled,
+	};
+}
+
 async function loadAutomationGates(deps: StartReadyDependentTasksDependencies): Promise<LinkedTaskAutomationGates> {
 	try {
 		if (deps.loadAutomationGates) {
 			return await deps.loadAutomationGates();
 		}
-		const runtimeConfig = await loadGlobalRuntimeConfig();
-		return {
-			dependencyHandoffContextEnabled: runtimeConfig.dependencyHandoffContextEnabled,
-			linkedTaskAutostartEnabled: runtimeConfig.linkedTaskAutostartEnabled,
-		};
+		return await loadDefaultAutomationGates();
 	} catch {
 		// A config read failure must never block an auto-start; keep the defaults.
 		return DEFAULT_AUTOMATION_GATES;
 	}
+}
+
+/**
+ * The shared wiring behind both linked-task auto-start entry points: the
+ * runtime `saveState` handler and the auto-review reconciler completion path.
+ * Keeping `startTaskSession`, the live-session probe, the automation gates and
+ * the log sinks in one place means the two callers cannot drift apart.
+ */
+export interface RuntimeStartReadyDependentTasksWiring {
+	getScopedTerminalManager: (scope: RuntimeTrpcWorkspaceScope) => Promise<TerminalSessionManager>;
+	getScopedClineTaskSessionService: (scope: RuntimeTrpcWorkspaceScope) => Promise<ClineTaskSessionService>;
+	loadScopedRuntimeConfig: (scope: RuntimeTrpcWorkspaceScope) => Promise<RuntimeConfigState>;
+	listRunningTaskSessionIds: () => readonly string[];
+	broadcastTaskChatCleared?: (workspaceId: string, taskId: string) => void;
+	getExistingClineTaskSessionService: (workspaceId: string) => ClineTaskSessionService | null;
+	log?: (message: string) => void;
+	warn?: (message: string) => void;
+}
+
+export function createRuntimeStartReadyDependentTasksDependencies(
+	wiring: RuntimeStartReadyDependentTasksWiring,
+): StartReadyDependentTasksDependencies {
+	const sessionStartDependencies: StartWorkspaceTaskSessionDependencies = {
+		getScopedTerminalManager: wiring.getScopedTerminalManager,
+		getScopedClineTaskSessionService: wiring.getScopedClineTaskSessionService,
+		loadScopedRuntimeConfig: wiring.loadScopedRuntimeConfig,
+		listRunningTaskSessionIds: wiring.listRunningTaskSessionIds,
+		broadcastTaskChatCleared: wiring.broadcastTaskChatCleared,
+		warn: wiring.warn,
+	};
+	return {
+		startTaskSession: (workspaceScope, request) =>
+			startWorkspaceTaskSession(sessionStartDependencies, workspaceScope, request),
+		isTaskSessionRunning: async (workspaceScope, taskId) => {
+			const terminalManager = await wiring.getScopedTerminalManager(workspaceScope);
+			if (terminalManager.getSummary(taskId)?.state === "running") {
+				return true;
+			}
+			// Only consult an already-created Cline service; a running Cline task
+			// always has one, and creating one here would boot more machinery than a
+			// running-session check needs.
+			const clineTaskSessionService = wiring.getExistingClineTaskSessionService(workspaceScope.workspaceId);
+			return clineTaskSessionService?.getSummary(taskId)?.state === "running";
+		},
+		loadAutomationGates: loadDefaultAutomationGates,
+		log: wiring.log,
+		warn: wiring.warn,
+	};
 }
 
 interface DependencyHandoffNoteContext {
@@ -516,21 +574,13 @@ export async function startReadyDependentTasks(
 
 	for (const taskId of planned.readyTaskIds) {
 		const inFlightKey = createInFlightTaskKey(workspaceScope.workspaceId, taskId);
-		// Re-check per task: a concurrent save can plan the same dependent before
-		// either caller registers it as in flight.
+		// Re-check per task: a concurrent save or reconciler completion can plan
+		// the same dependent before either caller registers it as in flight.
 		if (inFlightTaskStartKeys.has(inFlightKey)) {
 			result.skipped.push({
 				taskId,
 				reason: "already_starting",
 				message: `Linked task "${taskId}" is already being started.`,
-			});
-			continue;
-		}
-		if (deps.isTaskSessionRunning && (await deps.isTaskSessionRunning(workspaceScope, taskId))) {
-			result.skipped.push({
-				taskId,
-				reason: "session_running",
-				message: `Linked task "${taskId}" already has a running session.`,
 			});
 			continue;
 		}
@@ -544,8 +594,19 @@ export async function startReadyDependentTasks(
 			continue;
 		}
 
+		// Reserve before the first await: two callers that both planned this
+		// dependent would otherwise pass the check while awaiting the live
+		// session probe and both start it.
 		inFlightTaskStartKeys.add(inFlightKey);
 		try {
+			if (deps.isTaskSessionRunning && (await deps.isTaskSessionRunning(workspaceScope, taskId))) {
+				result.skipped.push({
+					taskId,
+					reason: "session_running",
+					message: `Linked task "${taskId}" already has a running session.`,
+				});
+				continue;
+			}
 			const prerequisiteTaskId = planned.prerequisiteTaskIdByReadyTaskId[taskId] ?? "";
 			const handoffNote =
 				handoffContextEnabled && prerequisiteTaskId

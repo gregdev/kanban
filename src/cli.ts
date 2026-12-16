@@ -463,6 +463,7 @@ async function startServer(): Promise<{
 		{ createWebhookDispatcher },
 		{ resolveInteractiveShellCommand },
 		{ shutdownRuntimeServer },
+		{ createRuntimeStartReadyDependentTasksDependencies, startReadyDependentTasks },
 		{ loadWorkspaceBoardById, mutateWorkspaceState },
 		{ collectProjectWorktreeTaskIdsForRemoval, createWorkspaceRegistry },
 		{ clearPendingUpdateNotification, getPendingUpdateNotification },
@@ -475,6 +476,7 @@ async function startServer(): Promise<{
 		import("./server/webhook-dispatcher.js"),
 		import("./server/shell.js"),
 		import("./server/shutdown-coordinator.js"),
+		import("./server/linked-task-autostart.js"),
 		import("./state/workspace-state.js"),
 		import("./server/workspace-registry.js"),
 		import("./update/update.js"),
@@ -598,6 +600,22 @@ async function startServer(): Promise<{
 		},
 	});
 
+	const linkedTaskAutostartDependencies = createRuntimeStartReadyDependentTasksDependencies({
+		getScopedTerminalManager: runtimeServer.getScopedTerminalManager,
+		getScopedClineTaskSessionService: runtimeServer.getScopedClineTaskSessionService,
+		loadScopedRuntimeConfig: workspaceRegistry.loadScopedRuntimeConfig,
+		listRunningTaskSessionIds: runtimeServer.listRunningTaskSessionIds,
+		broadcastTaskChatCleared: runtimeHub.broadcastTaskChatCleared,
+		getExistingClineTaskSessionService: (workspaceId) =>
+			clineTaskSessionServiceByWorkspaceId.get(workspaceId) ?? null,
+		log: (message) => {
+			console.log(`[kanban] ${message}`);
+		},
+		warn: (message) => {
+			console.warn(`[kanban] ${message}`);
+		},
+	});
+
 	// Auto-review runs here in the runtime so it keeps advancing review cards
 	// with no browser tab open and recovers armed cards after a restart. It is
 	// started only after the server has bound: processes that merely attach to an
@@ -622,6 +640,13 @@ async function startServer(): Promise<{
 			return config.selectedAgentId;
 		},
 		getClineTaskSessionService: (workspaceId) => clineTaskSessionServiceByWorkspaceId.get(workspaceId) ?? null,
+		getOrCreateClineTaskSessionService: async (workspaceId, workspacePath) =>
+			await runtimeServer.getScopedClineTaskSessionService({ workspaceId, workspacePath }),
+		autoStartReadyDependentTasks: (workspaceScope, input) =>
+			startReadyDependentTasks(linkedTaskAutostartDependencies, {
+				workspaceScope,
+				...input,
+			}),
 		onBoardMutated: (workspaceId, workspacePath) =>
 			void runtimeHub.broadcastRuntimeWorkspaceStateUpdated(workspaceId, workspacePath),
 		warn: (message) => {

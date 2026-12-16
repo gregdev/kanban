@@ -28,9 +28,11 @@ import type {
 	RuntimeWorkspaceAtomicMutationResult,
 } from "../state/workspace-state";
 import type { TerminalSessionManager } from "../terminal/session-manager";
+import type { RuntimeTrpcWorkspaceScope } from "../trpc/app-router";
 import { probeGitCommitEvidence } from "../workspace/git-commit-evidence";
 import { probeGitWorkspaceState } from "../workspace/git-sync";
 import { getTaskWorkspacePathInfo } from "../workspace/task-worktree";
+import type { StartReadyDependentTasksInput, StartReadyDependentTasksResult } from "./linked-task-autostart";
 
 /**
  * Evaluation cadence. Nothing here is latency critical: a slower interval
@@ -108,6 +110,23 @@ export interface CreateAutoReviewReconcilerDependencies {
 	getSelectedAgentId?: (workspaceId: string, workspacePath: string) => Promise<RuntimeAgentId | null>;
 	/** Native Cline session service for a workspace, when one exists. */
 	getClineTaskSessionService?: (workspaceId: string) => ClineTaskSessionService | null;
+	/**
+	 * Lazily creates the workspace's native Cline session service when no
+	 * browser request has done so yet (for example right after a restart).
+	 * Creation must only load state; it must not start agents or kick turns.
+	 */
+	getOrCreateClineTaskSessionService?: (
+		workspaceId: string,
+		workspacePath: string,
+	) => Promise<ClineTaskSessionService> | ClineTaskSessionService;
+	/**
+	 * Drives linked-task auto-start after the reconciler completes an armed
+	 * card, using the same server wiring as the runtime `saveState` path.
+	 */
+	autoStartReadyDependentTasks?: (
+		workspaceScope: RuntimeTrpcWorkspaceScope,
+		input: Omit<StartReadyDependentTasksInput, "workspaceScope">,
+	) => Promise<StartReadyDependentTasksResult>;
 	/** Probes one task worktree; injected in tests to count calls. */
 	probeTaskWorkspace?: (input: {
 		workspacePath: string;
@@ -401,36 +420,120 @@ export function createAutoReviewReconciler(deps: CreateAutoReviewReconcilerDepen
 		}
 	};
 
+	interface PendingGitActionCompletion {
+		previousBoard: RuntimeBoardData;
+		nextBoard: RuntimeBoardData;
+		sessions: Record<string, RuntimeTaskSessionSummary>;
+	}
+
+	interface PendingGitActionBoards {
+		previousBoard: RuntimeBoardData;
+		nextBoard: RuntimeBoardData;
+	}
+
 	const completePendingGitAction = async (
 		workspacePath: string,
 		taskId: string,
 		timestamp: number,
-	): Promise<boolean> => {
+	): Promise<PendingGitActionCompletion | null> => {
 		try {
-			const response = await deps.mutateWorkspaceState(workspacePath, (currentState) => {
-				const location = findCardLocation(currentState.board, taskId);
-				if (!location || location.columnId !== "review") {
-					return { board: currentState.board, value: false, save: false };
-				}
-				if (location.card.autoReviewEnabled !== true || !location.card.pendingGitAction) {
-					return { board: currentState.board, value: false, save: false };
-				}
-				const moved = moveTaskToColumn(currentState.board, taskId, "trash", timestamp);
-				if (!moved.moved || !moved.task) {
-					return { board: currentState.board, value: false, save: false };
-				}
-				return {
-					board: replaceBoardCard(moved.board, taskId, {
+			const response = await deps.mutateWorkspaceState<PendingGitActionBoards | null>(
+				workspacePath,
+				(currentState) => {
+					const location = findCardLocation(currentState.board, taskId);
+					if (!location || location.columnId !== "review") {
+						return { board: currentState.board, value: null, save: false };
+					}
+					if (location.card.autoReviewEnabled !== true || !location.card.pendingGitAction) {
+						return { board: currentState.board, value: null, save: false };
+					}
+					const moved = moveTaskToColumn(currentState.board, taskId, "trash", timestamp);
+					if (!moved.moved || !moved.task) {
+						return { board: currentState.board, value: null, save: false };
+					}
+					const nextBoard = replaceBoardCard(moved.board, taskId, {
 						...moved.task,
 						pendingGitAction: null,
 						autoReviewNotice: null,
-					}),
-					value: true,
-				};
-			});
-			return response.value;
+					});
+					return {
+						board: nextBoard,
+						value: { previousBoard: currentState.board, nextBoard },
+					};
+				},
+			);
+			if (!response.value) {
+				return null;
+			}
+			return {
+				previousBoard: response.value.previousBoard,
+				nextBoard: response.value.nextBoard,
+				sessions: response.state.sessions,
+			};
 		} catch {
-			return false;
+			return null;
+		}
+	};
+
+	const autoStartReadyDependentTasksAfterCompletion = async (
+		workspace: AutoReviewWorkspace,
+		workspacePath: string,
+		completion: PendingGitActionCompletion,
+	): Promise<void> => {
+		if (!deps.autoStartReadyDependentTasks) {
+			return;
+		}
+		try {
+			const result = await deps.autoStartReadyDependentTasks(
+				{ workspaceId: workspace.workspaceId, workspacePath },
+				{
+					previousBoard: completion.previousBoard,
+					nextBoard: completion.nextBoard,
+					sessions: completion.sessions,
+				},
+			);
+			for (const skipped of result.skipped) {
+				deps.warn?.(`Skipped linked-task auto-start. ${skipped.message}`);
+			}
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			deps.warn?.(`Linked-task auto-start failed. ${message}`);
+		}
+	};
+
+	const getClineSessionSummary = async (
+		service: ClineTaskSessionService,
+		taskId: string,
+	): Promise<RuntimeTaskSessionSummary | null> => {
+		const existing = service.getSummary(taskId);
+		if (existing) {
+			return existing;
+		}
+		try {
+			// A freshly created service is empty after a restart; loading the
+			// persisted SDK session gives the arming guard a delivery channel
+			// without starting an agent or kicking a turn.
+			return await service.rebindPersistedTaskSession(taskId);
+		} catch {
+			return null;
+		}
+	};
+
+	const resolveClineTaskSessionService = async (
+		workspaceId: string,
+		workspacePath: string,
+	): Promise<ClineTaskSessionService | null> => {
+		const existing = deps.getClineTaskSessionService?.(workspaceId) ?? null;
+		if (existing) {
+			return existing;
+		}
+		if (!deps.getOrCreateClineTaskSessionService) {
+			return null;
+		}
+		try {
+			return await deps.getOrCreateClineTaskSessionService(workspaceId, workspacePath);
+		} catch {
+			return null;
 		}
 	};
 
@@ -464,14 +567,10 @@ export function createAutoReviewReconciler(deps: CreateAutoReviewReconcilerDepen
 	};
 
 	const triggerClineGitAction = async (
-		workspaceId: string,
+		service: ClineTaskSessionService,
 		card: RuntimeBoardCard,
 		prompt: string,
 	): Promise<boolean> => {
-		const service = deps.getClineTaskSessionService?.(workspaceId) ?? null;
-		if (!service) {
-			return false;
-		}
 		try {
 			// Mirrors the chat-send route: retry once after rebinding a persisted
 			// session whose SDK handle was lost (for example across a restart).
@@ -492,13 +591,16 @@ export function createAutoReviewReconciler(deps: CreateAutoReviewReconcilerDepen
 		workspace: AutoReviewWorkspace;
 		card: RuntimeBoardCard;
 		effectiveAgent: RuntimeAgentId | null;
+		clineSessionService: ClineTaskSessionService | null;
 		templates: TaskGitPromptTemplates | null;
 		runtime: ReconcilerWorkspaceRuntime;
 	}): Promise<boolean> => {
 		const action = resolveAutoReviewMode(input.card);
 		const prompt = buildGitActionPrompt(action, input.card.baseRef, input.templates);
 		if (input.effectiveAgent === "cline") {
-			return await triggerClineGitAction(input.workspace.workspaceId, input.card, prompt);
+			return input.clineSessionService
+				? await triggerClineGitAction(input.clineSessionService, input.card, prompt)
+				: false;
 		}
 		if (!input.workspace.terminalManager) {
 			return false;
@@ -560,6 +662,14 @@ export function createAutoReviewReconciler(deps: CreateAutoReviewReconcilerDepen
 			// One probe per card per cycle, even if both the armed and unarmed
 			// branches look at the same card.
 			const probeCache = new Map<string, Promise<AutoReviewTaskProbe>>();
+			let resolvedClineSessionService: ClineTaskSessionService | null | undefined;
+			const getClineSessionServiceForCycle = async (): Promise<ClineTaskSessionService | null> => {
+				if (resolvedClineSessionService !== undefined) {
+					return resolvedClineSessionService;
+				}
+				resolvedClineSessionService = await resolveClineTaskSessionService(workspace.workspaceId, workspacePath);
+				return resolvedClineSessionService;
+			};
 			const probeTask = (card: RuntimeBoardCard): Promise<AutoReviewTaskProbe> => {
 				const cached = probeCache.get(card.id);
 				if (cached) {
@@ -589,11 +699,10 @@ export function createAutoReviewReconciler(deps: CreateAutoReviewReconcilerDepen
 				}
 				const pendingGitAction = card.pendingGitAction ?? null;
 				const effectiveAgent = card.agentId ?? selectedAgentId;
-				const clineSessionService =
-					effectiveAgent === "cline" ? (deps.getClineTaskSessionService?.(workspace.workspaceId) ?? null) : null;
+				const clineSessionService = effectiveAgent === "cline" ? await getClineSessionServiceForCycle() : null;
 				const sessionSummary =
 					clineSessionService !== null
-						? clineSessionService.getSummary(card.id)
+						? await getClineSessionSummary(clineSessionService, card.id)
 						: (workspace.terminalManager?.getSummary(card.id) ?? null);
 				// An agent parked on a question is not finished, even when its
 				// worktree already has changes: hold both arming and completion until
@@ -628,8 +737,14 @@ export function createAutoReviewReconciler(deps: CreateAutoReviewReconcilerDepen
 						(probe.baseHeadCommit !== null && probe.baseHeadCommit !== baseHeadAtRequest);
 					const commitsLanded = probe.commitsMissingFromBaseRef === 0;
 					if (baseHeadAdvanced && commitsLanded) {
-						if (stillTracked() && (await completePendingGitAction(workspacePath, card.id, timestamp))) {
-							boardMutated = true;
+						if (stillTracked()) {
+							const completion = await completePendingGitAction(workspacePath, card.id, timestamp);
+							if (completion) {
+								boardMutated = true;
+								if (stillTracked()) {
+									await autoStartReadyDependentTasksAfterCompletion(workspace, workspacePath, completion);
+								}
+							}
 						}
 						continue;
 					}
@@ -661,7 +776,14 @@ export function createAutoReviewReconciler(deps: CreateAutoReviewReconcilerDepen
 					);
 					runtime.gitActionInFlightTaskIds.add(card.id);
 					try {
-						const triggered = await triggerGitAction({ workspace, card, effectiveAgent, templates, runtime });
+						const triggered = await triggerGitAction({
+							workspace,
+							card,
+							effectiveAgent,
+							clineSessionService,
+							templates,
+							runtime,
+						});
 						if (!triggered && stillTracked() && (await clearPendingGitAction(workspacePath, card.id))) {
 							boardMutated = true;
 						}
@@ -720,7 +842,14 @@ export function createAutoReviewReconciler(deps: CreateAutoReviewReconcilerDepen
 						continue;
 					}
 					boardMutated = true;
-					const triggered = await triggerGitAction({ workspace, card, effectiveAgent, templates, runtime });
+					const triggered = await triggerGitAction({
+						workspace,
+						card,
+						effectiveAgent,
+						clineSessionService,
+						templates,
+						runtime,
+					});
 					if (!triggered && stillTracked() && (await clearPendingGitAction(workspacePath, card.id))) {
 						boardMutated = true;
 					}

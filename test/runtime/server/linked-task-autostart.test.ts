@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
+import type { ClineTaskSessionService } from "../../../src/cline-sdk/cline-task-session-service";
 import type {
 	RuntimeBoardCard,
 	RuntimeBoardData,
@@ -12,12 +13,14 @@ import type {
 	RuntimeTaskSessionSummary,
 } from "../../../src/core/api-contract";
 import {
+	createRuntimeStartReadyDependentTasksDependencies,
 	describeMoveTaskToInProgressOutcome,
 	findTasksMovedFromReviewToTrash,
 	type MoveTaskToInProgressOutcome,
 	planReadyDependentTaskStarts,
 	startReadyDependentTasks,
 } from "../../../src/server/linked-task-autostart";
+import type { TerminalSessionManager } from "../../../src/terminal/session-manager";
 import {
 	describeTaskSessionCapacityLimit,
 	evaluateTaskSessionCapacity,
@@ -279,6 +282,33 @@ async function withWorkspace(run: (fixture: WorkspaceFixture) => Promise<void>):
 	}
 }
 
+describe("createRuntimeStartReadyDependentTasksDependencies", () => {
+	it("shares the runtime log sinks and live-session probe with both autostart callers", async () => {
+		const log = vi.fn();
+		const warn = vi.fn();
+		const getSummary = vi.fn(() => null);
+		const clineSummary = vi.fn(() => ({ state: "running" }));
+		const clineService = { getSummary: clineSummary } as unknown as ClineTaskSessionService;
+		const deps = createRuntimeStartReadyDependentTasksDependencies({
+			getScopedTerminalManager: vi.fn(async () => ({ getSummary }) as unknown as TerminalSessionManager),
+			getScopedClineTaskSessionService: vi.fn(),
+			loadScopedRuntimeConfig: vi.fn(),
+			listRunningTaskSessionIds: () => [],
+			getExistingClineTaskSessionService: () => clineService,
+			log,
+			warn,
+		});
+
+		expect(deps.log).toBe(log);
+		expect(deps.warn).toBe(warn);
+		await expect(
+			deps.isTaskSessionRunning?.({ workspaceId: "ws", workspacePath: "/repo" }, DEPENDENT_ID),
+		).resolves.toBe(true);
+		expect(getSummary).toHaveBeenCalledWith(DEPENDENT_ID);
+		expect(clineSummary).toHaveBeenCalledWith(DEPENDENT_ID);
+	});
+});
+
 describe("startReadyDependentTasks", () => {
 	it("prepends the harness handoff note to the kickoff prompt", async () => {
 		await withWorkspace(async ({ workspaceId, workspacePath }) => {
@@ -523,6 +553,55 @@ describe("startReadyDependentTasks", () => {
 			releaseStart();
 			const firstResult = await first;
 			expect(firstResult.started).toEqual([expect.objectContaining({ taskId: DEPENDENT_ID, ok: true })]);
+		});
+	});
+
+	it("does not double-start when a save and the reconciler observe the same completion", async () => {
+		await withWorkspace(async ({ workspaceId, workspacePath }) => {
+			let releaseSessionProbe: () => void = () => {};
+			const sessionProbeGate = new Promise<void>((resolve) => {
+				releaseSessionProbe = () => {
+					resolve();
+				};
+			});
+			const isTaskSessionRunning = vi.fn(async () => {
+				await sessionProbeGate;
+				return false;
+			});
+			const startTaskSession = vi.fn(async (_scope: unknown, request: { taskId: string }) => ({
+				ok: true as const,
+				summary: createRunningSummary(request.taskId),
+			}));
+			const input = {
+				workspaceScope: { workspaceId, workspacePath },
+				previousBoard: createBoard({ review: [PREREQUISITE_ID], backlog: [DEPENDENT_ID] }, [
+					createDependency(DEPENDENT_ID, PREREQUISITE_ID),
+				]),
+				nextBoard: createBoard({ trash: [PREREQUISITE_ID], backlog: [DEPENDENT_ID] }, [
+					createDependency(DEPENDENT_ID, PREREQUISITE_ID),
+				]),
+			};
+			const deps = {
+				startTaskSession,
+				isTaskSessionRunning,
+				loadAutomationGates: () => ({ dependencyHandoffContextEnabled: false, linkedTaskAutostartEnabled: true }),
+			};
+
+			// Both callers plan the same dependent before either has reserved it as
+			// in flight, then both meet the asynchronous live-session probe.
+			const saveStateStart = startReadyDependentTasks(deps, input);
+			const reconcilerStart = startReadyDependentTasks(deps, input);
+			for (let index = 0; index < 8; index += 1) {
+				await Promise.resolve();
+			}
+			releaseSessionProbe();
+			const [saveResult, reconcilerResult] = await Promise.all([saveStateStart, reconcilerStart]);
+
+			expect(startTaskSession).toHaveBeenCalledTimes(1);
+			expect([...saveResult.started, ...reconcilerResult.started]).toHaveLength(1);
+			expect([...saveResult.skipped, ...reconcilerResult.skipped]).toContainEqual(
+				expect.objectContaining({ taskId: DEPENDENT_ID, reason: "already_starting" }),
+			);
 		});
 	});
 

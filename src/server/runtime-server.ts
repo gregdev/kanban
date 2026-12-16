@@ -52,7 +52,7 @@ import { createProjectsApi } from "../trpc/projects-api";
 import { createRuntimeApi } from "../trpc/runtime-api";
 import { createWorkspaceApi } from "../trpc/workspace-api";
 import { getWebUiDir, normalizeRequestPath } from "./assets";
-import { startReadyDependentTasks } from "./linked-task-autostart";
+import { createRuntimeStartReadyDependentTasksDependencies, startReadyDependentTasks } from "./linked-task-autostart";
 import { handleHttpRequest, handleSocketUpgrade } from "./middleware";
 import type { RuntimeStateHub } from "./runtime-state-hub";
 import { createStaticAssetResponse } from "./static-assets";
@@ -106,6 +106,14 @@ export interface CreateRuntimeServerDependencies {
 
 export interface RuntimeServer {
 	url: string;
+	/**
+	 * Shared runtime primitives exposed so the CLI's auto-review reconciler can
+	 * wire the same task-session start and autostart behavior as the HTTP
+	 * handlers without going through a request.
+	 */
+	getScopedTerminalManager: (scope: RuntimeTrpcWorkspaceScope) => Promise<TerminalSessionManager>;
+	getScopedClineTaskSessionService: (scope: RuntimeTrpcWorkspaceScope) => Promise<ClineTaskSessionService>;
+	listRunningTaskSessionIds: () => string[];
 	close: () => Promise<void>;
 }
 
@@ -388,6 +396,17 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 	const disposeClineTaskSessionService = (workspaceId: string): void => {
 		void disposeClineTaskSessionServiceAsync(workspaceId);
 	};
+	const readyDependentTaskStartDependencies = createRuntimeStartReadyDependentTasksDependencies({
+		getScopedTerminalManager,
+		getScopedClineTaskSessionService,
+		loadScopedRuntimeConfig: deps.workspaceRegistry.loadScopedRuntimeConfig,
+		listRunningTaskSessionIds,
+		broadcastTaskChatCleared: deps.runtimeStateHub.broadcastTaskChatCleared,
+		getExistingClineTaskSessionService: (workspaceId) =>
+			clineTaskSessionServiceByWorkspaceId.get(workspaceId) ?? null,
+		log: deps.log,
+		warn: deps.warn,
+	});
 	const prepareForStateReset = async (): Promise<void> => {
 		const workspaceIds = new Set<string>();
 		for (const { workspaceId } of deps.workspaceRegistry.listManagedWorkspaces()) {
@@ -444,40 +463,10 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 				buildWorkspaceStateSnapshot: deps.workspaceRegistry.buildWorkspaceStateSnapshot,
 				syncQueuedTaskStartsAfterSave: (scope, board) => taskStartQueue.syncWithBoard(scope, board),
 				autoStartReadyDependentTasks: (workspaceScope, input) =>
-					startReadyDependentTasks(
-						{
-							startTaskSession: (taskScope, request) =>
-								startWorkspaceTaskSession(
-									{
-										getScopedTerminalManager,
-										getScopedClineTaskSessionService,
-										loadScopedRuntimeConfig: deps.workspaceRegistry.loadScopedRuntimeConfig,
-										listRunningTaskSessionIds,
-										broadcastTaskChatCleared: deps.runtimeStateHub.broadcastTaskChatCleared,
-										warn: deps.warn,
-									},
-									taskScope,
-									request,
-								),
-							isTaskSessionRunning: async (taskScope, taskId) => {
-								const terminalManager = await getScopedTerminalManager(taskScope);
-								if (terminalManager.getSummary(taskId)?.state === "running") {
-									return true;
-								}
-								// Only consult an already-created Cline service; a running
-								// Cline task always has one, and creating one here would boot
-								// more machinery than a running-session check needs.
-								const clineTaskSessionService = clineTaskSessionServiceByWorkspaceId.get(taskScope.workspaceId);
-								return clineTaskSessionService?.getSummary(taskId)?.state === "running";
-							},
-							log: deps.log,
-							warn: deps.warn,
-						},
-						{
-							workspaceScope,
-							...input,
-						},
-					),
+					startReadyDependentTasks(readyDependentTaskStartDependencies, {
+						workspaceScope,
+						...input,
+					}),
 				warn: deps.warn,
 			}),
 			projectsApi: createProjectsApi({
@@ -817,6 +806,9 @@ export async function createRuntimeServer(deps: CreateRuntimeServerDependencies)
 
 	return {
 		url,
+		getScopedTerminalManager,
+		getScopedClineTaskSessionService,
+		listRunningTaskSessionIds,
 		close: async () => {
 			stopTranscriptRetention();
 			unsubscribeQueuedTaskSweep();

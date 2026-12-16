@@ -60,7 +60,10 @@ function createArmedCard(overrides: Partial<RuntimeBoardCard> = {}): RuntimeBoar
 	});
 }
 
-function createBoard(cardsByColumn: Partial<Record<RuntimeBoardColumnId, RuntimeBoardCard[]>>): RuntimeBoardData {
+function createBoard(
+	cardsByColumn: Partial<Record<RuntimeBoardColumnId, RuntimeBoardCard[]>>,
+	dependencies: RuntimeBoardData["dependencies"] = [],
+): RuntimeBoardData {
 	const columnIds: RuntimeBoardColumnId[] = ["backlog", "in_progress", "review", "trash"];
 	return {
 		columns: columnIds.map((columnId) => ({
@@ -68,7 +71,7 @@ function createBoard(cardsByColumn: Partial<Record<RuntimeBoardColumnId, Runtime
 			title: columnId,
 			cards: cardsByColumn[columnId] ?? [],
 		})),
-		dependencies: [],
+		dependencies,
 	};
 }
 
@@ -187,6 +190,10 @@ interface HarnessOptions {
 	clineService?: ClineTaskSessionService;
 	promptTemplates?: TaskGitPromptTemplates;
 	now?: () => number;
+	autoStartReadyDependentTasks?: NonNullable<CreateAutoReviewReconcilerDependencies["autoStartReadyDependentTasks"]>;
+	getOrCreateClineTaskSessionService?: NonNullable<
+		CreateAutoReviewReconcilerDependencies["getOrCreateClineTaskSessionService"]
+	>;
 }
 
 function createHarness(options: HarnessOptions) {
@@ -213,8 +220,32 @@ function createHarness(options: HarnessOptions) {
 	const onBoardMutated = vi.fn();
 	const warn = vi.fn();
 	let staleSnapshot: RuntimeWorkspaceStateResponse | null = null;
+	let currentClineService = options.clineService ?? null;
 
 	const getBoard = vi.fn(async () => (staleSnapshot ?? (await store.getWorkspaceState())).board);
+	const getPromptTemplates = vi.fn(
+		async (_workspaceId: string, _workspacePath: string): Promise<TaskGitPromptTemplates> =>
+			options.promptTemplates ?? {
+				commitPromptTemplate: "Commit the working changes onto {{base_ref}}.",
+				openPrPromptTemplate: "Open a pull request against {{base_ref}}.",
+				commitPromptTemplateDefault: null,
+				openPrPromptTemplateDefault: null,
+			},
+	);
+	const getSelectedAgentId = vi.fn(
+		async (_workspaceId: string, _workspacePath: string) => options.selectedAgentId ?? null,
+	);
+	const getClineTaskSessionService = vi.fn((_workspaceId: string) => currentClineService);
+	const getOrCreateClineTaskSessionService = options.getOrCreateClineTaskSessionService
+		? vi.fn(async (workspaceId: string, workspacePath: string) => {
+				const service = await options.getOrCreateClineTaskSessionService!(workspaceId, workspacePath);
+				currentClineService = service;
+				return service;
+			})
+		: undefined;
+	const autoStartReadyDependentTasks = options.autoStartReadyDependentTasks
+		? vi.fn(options.autoStartReadyDependentTasks)
+		: undefined;
 
 	const dependencies: CreateAutoReviewReconcilerDependencies = {
 		listWorkspaces: () => [
@@ -226,15 +257,11 @@ function createHarness(options: HarnessOptions) {
 		],
 		getBoard,
 		mutateWorkspaceState: store.mutateWorkspaceState,
-		getPromptTemplates: async () =>
-			options.promptTemplates ?? {
-				commitPromptTemplate: "Commit the working changes onto {{base_ref}}.",
-				openPrPromptTemplate: "Open a pull request against {{base_ref}}.",
-				commitPromptTemplateDefault: null,
-				openPrPromptTemplateDefault: null,
-			},
-		getSelectedAgentId: async () => options.selectedAgentId ?? null,
-		getClineTaskSessionService: () => options.clineService ?? null,
+		getPromptTemplates,
+		getSelectedAgentId,
+		getClineTaskSessionService,
+		...(getOrCreateClineTaskSessionService ? { getOrCreateClineTaskSessionService } : {}),
+		...(autoStartReadyDependentTasks ? { autoStartReadyDependentTasks } : {}),
 		probeTaskWorkspace,
 		onBoardMutated,
 		...(options.now ? { now: options.now } : {}),
@@ -249,6 +276,11 @@ function createHarness(options: HarnessOptions) {
 		terminal,
 		probeTaskWorkspace,
 		getBoard,
+		getPromptTemplates,
+		getSelectedAgentId,
+		getClineTaskSessionService,
+		getOrCreateClineTaskSessionService,
+		autoStartReadyDependentTasks,
 		onBoardMutated,
 		warn,
 		setProbe(taskId: string, probe: AutoReviewTaskProbe) {
@@ -357,6 +389,50 @@ describe("auto-review reconciler", () => {
 		expect(harness.terminal.writeInput).not.toHaveBeenCalled();
 	});
 
+	it("triggers linked-task auto-start with the completion's before and after boards", async () => {
+		const armedCard = createArmedCard();
+		const dependentCard = createCard({ id: "task-2" });
+		const dependency = {
+			id: "task-2-task-1",
+			fromTaskId: "task-2",
+			toTaskId: "task-1",
+			createdAt: 0,
+		};
+		const autoStartReadyDependentTasks = vi.fn<
+			NonNullable<CreateAutoReviewReconcilerDependencies["autoStartReadyDependentTasks"]>
+		>(async () => ({
+			trashedTaskIds: ["task-1"],
+			readyTaskIds: ["task-2"],
+			started: [{ taskId: "task-2", ok: true, movedToInProgress: true }],
+			skipped: [],
+		}));
+		const harness = createHarness({
+			board: createBoard({ review: [armedCard], backlog: [dependentCard] }, [dependency]),
+			autoStartReadyDependentTasks,
+		});
+		harness.setProbe(
+			"task-1",
+			createProbe({
+				headCommit: "commit-2",
+				changedFiles: 0,
+				baseHeadCommit: "base-2",
+				commitsMissingFromBaseRef: 0,
+			}),
+		);
+
+		await harness.evaluate();
+
+		expect(autoStartReadyDependentTasks).toHaveBeenCalledTimes(1);
+		const [workspaceScope, autostartInput] = autoStartReadyDependentTasks.mock.calls[0] ?? [];
+		expect(workspaceScope).toEqual({ workspaceId: "ws-1", workspacePath: "/repo" });
+		expect(findCardInBoard(autostartInput.previousBoard, "task-1")?.columnId).toBe("review");
+		expect(findCardInBoard(autostartInput.previousBoard, "task-2")?.columnId).toBe("backlog");
+		expect(findCardInBoard(autostartInput.nextBoard, "task-1")?.columnId).toBe("trash");
+		expect(findCardInBoard(autostartInput.nextBoard, "task-2")?.columnId).toBe("backlog");
+		expect(autostartInput.previousBoard.dependencies).toEqual([dependency]);
+		expect(autostartInput.sessions).toEqual(harness.store.stored.sessions);
+	});
+
 	it("does not sweep interrupted tasks or worktrees on boot", async () => {
 		const interruptedCards = [
 			createCard({ id: "task-1" }),
@@ -399,6 +475,15 @@ describe("auto-review reconciler", () => {
 	});
 
 	it("performs zero git probes for a workspace with no auto-review candidates", async () => {
+		const getOrCreateClineTaskSessionService = vi.fn(async () => createFakeClineService().service);
+		const autoStartReadyDependentTasks = vi.fn<
+			NonNullable<CreateAutoReviewReconcilerDependencies["autoStartReadyDependentTasks"]>
+		>(async () => ({
+			trashedTaskIds: [],
+			readyTaskIds: [],
+			started: [],
+			skipped: [],
+		}));
 		const harness = createHarness({
 			board: createBoard({
 				backlog: [createCard({ id: "task-backlog" })],
@@ -409,6 +494,8 @@ describe("auto-review reconciler", () => {
 					createCard({ id: "task-review-default" }),
 				],
 			}),
+			getOrCreateClineTaskSessionService,
+			autoStartReadyDependentTasks,
 		});
 		harness.setProbe(
 			"task-running",
@@ -438,6 +525,13 @@ describe("auto-review reconciler", () => {
 		// must not touch a richer state reader that resolves git metadata.
 		expect(harness.getBoard).toHaveBeenCalledTimes(1);
 		expect(harness.getBoard).toHaveBeenCalledWith("ws-1");
+		// No review candidates means no session service creation, no prompt/config
+		// reads and no autostart work on any of the every-5s ticks.
+		expect(harness.getClineTaskSessionService).not.toHaveBeenCalled();
+		expect(harness.getOrCreateClineTaskSessionService).not.toHaveBeenCalled();
+		expect(harness.getPromptTemplates).not.toHaveBeenCalled();
+		expect(harness.getSelectedAgentId).not.toHaveBeenCalled();
+		expect(harness.autoStartReadyDependentTasks).not.toHaveBeenCalled();
 	});
 
 	it("starts exactly one git action when two evaluations race", async () => {
@@ -508,6 +602,53 @@ describe("auto-review reconciler", () => {
 		const completed = findCardInBoard(harness.store.stored.board, "task-1");
 		expect(completed?.columnId).toBe("trash");
 		expect(completed?.card.pendingGitAction ?? null).toBeNull();
+	});
+
+	it("obtains a Cline session service on startup without a browser request", async () => {
+		const cline = createFakeClineService();
+		let persistedSummary: RuntimeTaskSessionSummary | null = null;
+		const getSummary = vi.fn(() => persistedSummary);
+		const rebindPersistedTaskSession = vi.fn(async () => {
+			persistedSummary = { taskId: "task-1", state: "awaiting_review" } as unknown as RuntimeTaskSessionSummary;
+			return persistedSummary;
+		});
+		const service = {
+			sendTaskSessionInput: cline.sendTaskSessionInput,
+			rebindPersistedTaskSession,
+			getSummary,
+		} as unknown as ClineTaskSessionService;
+		const card = createCard({ id: "task-1", autoReviewEnabled: true });
+		const createClineService = vi.fn(async () => service);
+		const harness = createHarness({
+			board: createBoard({ review: [card] }),
+			selectedAgentId: "cline",
+			getOrCreateClineTaskSessionService: createClineService,
+		});
+		harness.setProbe(
+			"task-1",
+			createProbe({
+				headCommit: "commit-1",
+				changedFiles: 3,
+				baseHeadCommit: "base-1",
+				commitsMissingFromBaseRef: 0,
+			}),
+		);
+
+		await harness.evaluate();
+
+		expect(createClineService).toHaveBeenCalledTimes(1);
+		expect(createClineService).toHaveBeenCalledWith("ws-1", "/repo");
+		// The freshly created service starts empty; loading the persisted session
+		// gives the card a delivery channel without starting an agent.
+		expect(rebindPersistedTaskSession).toHaveBeenCalledWith("task-1");
+		expect(cline.sendTaskSessionInput).toHaveBeenCalledTimes(1);
+		expect(findCardInBoard(harness.store.stored.board, "task-1")?.card.pendingGitAction).not.toBeNull();
+		expect(harness.warn).not.toHaveBeenCalledWith(expect.stringContaining("waiting for a native Cline session"));
+
+		// The newly created service is reused on later ticks instead of being
+		// created again.
+		await harness.evaluate();
+		expect(createClineService).toHaveBeenCalledTimes(1);
 	});
 
 	it("never arms a native Cline card while no Cline session exists", async () => {

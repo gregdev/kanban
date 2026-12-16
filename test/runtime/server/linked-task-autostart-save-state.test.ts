@@ -193,4 +193,105 @@ describe("workspace.saveState linked-task auto-start", () => {
 			cleanupHome();
 		}
 	});
+
+	it("does not start the dependent twice when a reconciler race observes the same completion", async () => {
+		const { path: tempHome, cleanup: cleanupHome } = createTempDir("kanban-home-save-state-race-");
+		const { path: sandboxRoot, cleanup: cleanupSandbox } = createTempDir("kanban-save-state-race-");
+		const previousHome = process.env.HOME;
+		const previousUserProfile = process.env.USERPROFILE;
+		process.env.HOME = tempHome;
+		process.env.USERPROFILE = tempHome;
+		try {
+			const workspacePath = join(sandboxRoot, "project");
+			mkdirSync(workspacePath, { recursive: true });
+			initGitRepository(workspacePath);
+
+			const previousBoard = createBoard({ review: [PREREQUISITE_ID], backlog: [DEPENDENT_ID] }, [
+				createDependency(),
+			]);
+			const nextBoard = createBoard({ trash: [PREREQUISITE_ID], backlog: [DEPENDENT_ID] }, [createDependency()]);
+			const initial = await loadWorkspaceState(workspacePath);
+			await saveWorkspaceState(workspacePath, {
+				board: previousBoard,
+				sessions: {},
+				expectedRevision: initial.revision,
+			});
+			const workspaceId = (await loadWorkspaceContext(workspacePath)).workspaceId;
+
+			let loadGateCount = 0;
+			let releaseLoads: () => void = () => {};
+			const bothLoadsStarted = new Promise<void>((resolve) => {
+				releaseLoads = () => {
+					resolve();
+				};
+			});
+			const loadAutomationGates = async () => {
+				loadGateCount += 1;
+				if (loadGateCount === 2) {
+					releaseLoads();
+				}
+				await bothLoadsStarted;
+				return { dependencyHandoffContextEnabled: false, linkedTaskAutostartEnabled: true };
+			};
+			const isTaskSessionRunning = vi.fn(async () => {
+				await Promise.resolve();
+				return false;
+			});
+			const startTaskSession = vi.fn(
+				async (_scope: { workspaceId: string }, request: RuntimeTaskSessionStartRequest) => ({
+					ok: true as const,
+					summary: createRunningSummary(request.taskId),
+				}),
+			);
+			const log = vi.fn();
+			const deps = { startTaskSession, isTaskSessionRunning, loadAutomationGates, log };
+			const api = createWorkspaceApi({
+				ensureTerminalManagerForWorkspace: vi.fn(async () => ({ listSummaries: () => [] }) as never),
+				getScopedClineTaskSessionService: vi.fn(),
+				broadcastRuntimeWorkspaceStateUpdated: vi.fn(),
+				broadcastRuntimeProjectsUpdated: vi.fn(),
+				buildWorkspaceStateSnapshot: vi.fn(),
+				autoStartReadyDependentTasks: (workspaceScope, input) =>
+					startReadyDependentTasks(deps, { workspaceScope, ...input }),
+				warn: vi.fn(),
+			});
+
+			const beforeSave = await loadWorkspaceState(workspacePath);
+			const savePromise = api.saveState(
+				{ workspaceId, workspacePath },
+				{
+					board: nextBoard,
+					sessions: {},
+					expectedRevision: beforeSave.revision,
+				},
+			);
+			const reconcilerPromise = startReadyDependentTasks(deps, {
+				workspaceScope: { workspaceId, workspacePath },
+				previousBoard,
+				nextBoard,
+				sessions: {},
+			});
+			const [, reconcilerResult] = await Promise.all([savePromise, reconcilerPromise]);
+
+			expect(startTaskSession).toHaveBeenCalledTimes(1);
+			expect(log).toHaveBeenCalledTimes(1);
+			expect(log).toHaveBeenCalledWith(expect.stringContaining(`Started linked task "${DEPENDENT_ID}"`));
+			expect(reconcilerResult.started.length + reconcilerResult.skipped.length).toBeGreaterThan(0);
+			const afterRace = await loadWorkspaceState(workspacePath);
+			expect(afterRace.board.columns.find((column) => column.id === "in_progress")?.cards[0]?.id).toBe(DEPENDENT_ID);
+		} finally {
+			if (previousHome === undefined) {
+				delete process.env.HOME;
+			} else {
+				process.env.HOME = previousHome;
+			}
+			if (previousUserProfile === undefined) {
+				delete process.env.USERPROFILE;
+			} else {
+				process.env.USERPROFILE = previousUserProfile;
+			}
+			cleanupSandbox();
+			cleanupHome();
+		}
+	});
 });
